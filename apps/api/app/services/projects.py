@@ -1,0 +1,420 @@
+"""项目与分镜的业务逻辑（第一阶段垂直切片）。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import math
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app.models import Project, RenderJob, SceneVersion, Shot
+from app.schemas.api import ProjectCreate, ProjectUpdate, ShotCreate, ShotUpdate
+from app.schemas.scene import SceneIssue, SceneValidation, validate_scene
+from app.services import render as render_service
+from app.services import tts as tts_service
+from app.services.director import Director
+from app.services.llm import get_llm
+from app.services.storage import get_storage
+
+logger = logging.getLogger(__name__)
+
+
+class NotFoundError(Exception):
+    pass
+
+
+class SceneValidationError(Exception):
+    def __init__(self, issues: list[SceneIssue]) -> None:
+        super().__init__("Scene DSL 校验失败")
+        self.issues = issues
+
+
+# ---------------------------------------------------------------------------
+# 查询
+# ---------------------------------------------------------------------------
+
+
+async def get_project(db, project_id: str, *, with_shots: bool = False) -> Project:
+    stmt = select(Project).where(Project.id == project_id)
+    if with_shots:
+        stmt = stmt.options(selectinload(Project.shots))
+    project = (await db.execute(stmt)).scalar_one_or_none()
+    if project is None:
+        raise NotFoundError("项目不存在")
+    return project
+
+
+async def get_shot(db, shot_id: str) -> Shot:
+    shot = (await db.execute(select(Shot).where(Shot.id == shot_id))).scalar_one_or_none()
+    if shot is None:
+        raise NotFoundError("分镜不存在")
+    return shot
+
+
+async def get_render_job(db, job_id: str) -> RenderJob:
+    job = (await db.execute(select(RenderJob).where(RenderJob.id == job_id))).scalar_one_or_none()
+    if job is None:
+        raise NotFoundError("渲染任务不存在")
+    return job
+
+
+def _sync_scene_duration(shot: Shot) -> None:
+    """让 Scene 的 duration 覆盖所有动画且不短于分镜时长。
+
+    SQLAlchemy 的 JSON 列不跟踪原地修改，必须整体重新赋值才能持久化。
+    """
+    if not shot.scene:
+        return
+    max_end = max(
+        (float(a.get("end", 0)) for a in shot.scene.get("animations", []) if isinstance(a, dict)),
+        default=0,
+    )
+    duration = max(float(shot.duration), math.ceil(max_end * 10) / 10)
+    # 同步后分镜时长与场景时长恒相等：导出按场景时长渲染，检查器按分镜时长展示。
+    if float(shot.duration) != duration:
+        shot.duration = duration
+    if shot.scene.get("duration") != duration:
+        shot.scene = {**shot.scene, "duration": duration}
+
+
+def record_scene_version(db, shot: Shot, *, source: str, issues: list[dict] | None = None) -> None:
+    """显式 insert 而不是 shot.versions.append()，避免在 async 会话中触发隐式懒加载。"""
+    shot.scene_version += 1
+    db.add(
+        SceneVersion(
+            shot_id=shot.id,
+            version=shot.scene_version,
+            scene=shot.scene,
+            source=source,
+            issues=issues,
+        )
+    )
+
+
+def _reindex(project: Project) -> None:
+    for index, shot in enumerate(sorted(project.shots, key=lambda s: s.order_index)):
+        shot.order_index = index
+
+
+# ---------------------------------------------------------------------------
+# Project
+# ---------------------------------------------------------------------------
+
+
+async def create_project(db, data: ProjectCreate) -> Project:
+    project = Project(name=data.name, topic=data.topic, audience=data.audience)
+    db.add(project)
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def list_projects(db) -> list[Project]:
+    return list((await db.execute(select(Project).order_by(Project.updated_at.desc()))).scalars())
+
+
+async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
+    project = await get_project(db, project_id)
+    for key, value in data.model_dump(exclude_unset=True).items():
+        setattr(project, key, value)
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def delete_project(db, project_id: str) -> None:
+    project = await get_project(db, project_id)
+    await db.delete(project)
+    await db.commit()
+
+
+async def generate_plan(db, project_id: str) -> Project:
+    project = await get_project(db, project_id)
+    director = Director(get_llm())
+    plan = await director.plan(topic=project.topic, audience=project.audience, target_duration=60)
+    project.plan = plan
+    project.llm_provider = director.provider
+    if project.status == "draft":
+        project.status = "planned"
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def generate_script(db, project_id: str) -> Project:
+    project = await get_project(db, project_id, with_shots=True)
+    director = Director(get_llm())
+    plan = project.plan or await director.plan(
+        topic=project.topic, audience=project.audience, target_duration=60
+    )
+    target = int(plan.get("target_duration") or 60)
+    shots = await director.script(topic=project.topic, plan=plan, target_duration=target)
+
+    # 重新生成脚本会替换全部分镜（含已有的场景与配音）。
+    for shot in list(project.shots):
+        project.shots.remove(shot)
+    for index, item in enumerate(shots):
+        project.shots.append(
+            Shot(
+                order_index=index,
+                title=item["title"],
+                narration=item["narration"],
+                visual=item["visual"],
+                duration=item["duration"],
+                components=item["components"],
+                dsl_status="none",
+            )
+        )
+    project.plan = plan
+    project.llm_provider = director.provider
+    project.status = "scripted"
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) -> Project:
+    project = await get_project(db, project_id, with_shots=True)
+    if not project.shots:
+        raise ValueError("还没有分镜脚本，请先生成脚本")
+    director = Director(get_llm())
+
+    targets = [
+        (index, shot)
+        for index, shot in enumerate(project.shots)
+        if regenerate or shot.dsl_status != "ok" or not shot.scene
+    ]
+
+    # LLM 调用并发执行（限 3 路），结果再顺序写库：AsyncSession 不能跨任务并发使用。
+    semaphore = asyncio.Semaphore(3)
+
+    async def generate(index: int, shot: Shot):
+        async with semaphore:
+            return await director.scene(
+                shot_id=shot.id,
+                shot_title=shot.title,
+                narration=shot.narration,
+                visual=shot.visual,
+                duration=shot.duration,
+                components=shot.components or [],
+                index=index,
+                total=len(project.shots),
+                topic=project.topic,
+            )
+
+    results = await asyncio.gather(*(generate(index, shot) for index, shot in targets))
+
+    for (_, shot), result in zip(targets, results, strict=True):
+        if result.success:
+            shot.scene = result.scene
+            shot.dsl_status = "ok"
+            shot.dsl_errors = None
+            record_scene_version(db, shot, source="ai")
+        else:
+            # 失败时保留上一个可用版本，只记录错误（PRD §13「失败可恢复」）。
+            shot.dsl_status = "ok" if shot.scene else "error"
+            shot.dsl_errors = [issue.as_dict() for issue in result.issues]
+            logger.warning(
+                "分镜 %s 的场景生成失败：%s", shot.id, [i.message for i in result.issues][:3]
+            )
+        await db.commit()
+
+    project.llm_provider = director.provider
+    if all(shot.dsl_status == "ok" for shot in project.shots):
+        project.status = "storyboarded"
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def generate_tts(db, project_id: str, voice: str | None) -> Project:
+    project = await get_project(db, project_id, with_shots=True)
+    for shot in project.shots:
+        if not shot.narration.strip():
+            continue
+        await synthesize_shot(shot, voice=voice)
+        await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def create_export_job(db, project_id: str) -> RenderJob:
+    project = await get_project(db, project_id, with_shots=True)
+    if not any(shot.scene and shot.dsl_status == "ok" for shot in project.shots):
+        raise ValueError("没有可渲染的分镜，请先生成分镜场景")
+    job = RenderJob(project_id=project.id, status="pending")
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    from app.workers.tasks.export import export_project
+
+    export_project.delay(job.id)
+    return job
+
+
+# ---------------------------------------------------------------------------
+# Shot
+# ---------------------------------------------------------------------------
+
+
+async def add_shot(db, project_id: str, data: ShotCreate) -> Shot:
+    project = await get_project(db, project_id, with_shots=True)
+    shots = sorted(project.shots, key=lambda s: s.order_index)
+    position = len(shots)
+    if data.after_shot_id:
+        ids = [shot.id for shot in shots]
+        if data.after_shot_id in ids:
+            position = ids.index(data.after_shot_id) + 1
+    shot = Shot(
+        order_index=position,
+        title=data.title,
+        narration=data.narration,
+        visual=data.visual,
+        duration=data.duration,
+    )
+    project.shots.append(shot)
+    await db.flush()
+    ordered = [*shots[:position], shot, *shots[position:]]
+    for index, item in enumerate(ordered):
+        item.order_index = index
+    await db.commit()
+    await db.refresh(shot)
+    return shot
+
+
+async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
+    shot = await get_shot(db, shot_id)
+    changes = data.model_dump(exclude_unset=True)
+
+    scene_changed = False
+    # 只有旁白真正变化时才让旧配音/字幕失效（自动保存可能发送未变化的全量字段）。
+    narration_changed = "narration" in changes and changes["narration"] != shot.narration
+    if "scene" in changes and changes["scene"] is not None:
+        validation: SceneValidation = validate_scene(changes["scene"])
+        if not validation.success:
+            raise SceneValidationError(validation.issues)
+        shot.scene = validation.scene
+        shot.dsl_status = "ok"
+        shot.dsl_errors = None
+        scene_changed = True
+
+    for key in ("title", "narration", "visual", "duration", "subtitles"):
+        if key in changes:
+            setattr(shot, key, changes[key])
+
+    if narration_changed:
+        # 旁白变了，旧配音与字幕失效。
+        shot.audio_key = None
+        shot.audio_duration = None
+        shot.subtitles = None
+
+    _sync_scene_duration(shot)
+    if scene_changed:
+        record_scene_version(db, shot, source="user")
+    await db.commit()
+    await db.refresh(shot)
+    return shot
+
+
+async def delete_shot(db, shot_id: str) -> None:
+    shot = await get_shot(db, shot_id)
+    project = await get_project(db, shot.project_id, with_shots=True)
+    project.shots.remove(shot)
+    await db.flush()
+    _reindex(project)
+    await db.commit()
+
+
+async def reorder_shots(db, project_id: str, order: list[str]) -> Project:
+    project = await get_project(db, project_id, with_shots=True)
+    by_id = {shot.id: shot for shot in project.shots}
+    if set(order) != set(by_id):
+        raise ValueError("order 必须包含且仅包含项目的全部分镜 id")
+    for index, shot_id in enumerate(order):
+        by_id[shot_id].order_index = index
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[SceneIssue]]:
+    """返回 (分镜, 错误列表)。失败时保留原场景，只记录错误。"""
+    shot = await get_shot(db, shot_id)
+    if not shot.scene:
+        raise ValueError("该分镜还没有场景，请先生成分镜")
+    director = Director(get_llm())
+    result = await director.edit_scene(
+        scene=shot.scene,
+        instruction=instruction,
+        shot_id=shot.id,
+        shot_title=shot.title,
+        duration=shot.duration,
+    )
+    if not result.success:
+        shot.dsl_errors = [issue.as_dict() for issue in result.issues]
+        await db.commit()
+        await db.refresh(shot)
+        return shot, result.issues
+    shot.scene = result.scene
+    shot.dsl_status = "ok"
+    shot.dsl_errors = None
+    record_scene_version(db, shot, source="ai_edit")
+    await db.commit()
+    await db.refresh(shot)
+    return shot, []
+
+
+# ---------------------------------------------------------------------------
+# 配音
+# ---------------------------------------------------------------------------
+
+
+async def synthesize_shot(shot: Shot, *, voice: str | None) -> Shot:
+    """合成分镜旁白：生成音频、上传 MinIO、生成字幕，并按音频长度调整时长。"""
+    voice_id = tts_service.resolve_voice(voice or shot.voice)
+    if not shot.narration.strip():
+        raise ValueError("旁白为空，无法配音")
+
+    tmp_dir = render_service.renders_root() / "tmp" / "tts"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    local = tmp_dir / f"{shot.id}.mp3"
+    audio_duration = await tts_service.synthesize_speech(shot.narration, voice_id, local)
+
+    digest = hashlib.sha1(f"{shot.narration}|{voice_id}".encode()).hexdigest()[:12]
+    key = f"tts/{shot.id}/{digest}.mp3"
+    get_storage().put_file(key, local, content_type="audio/mpeg")
+
+    shot.audio_key = key
+    shot.audio_duration = round(audio_duration, 3)
+    shot.voice = voice_id
+    shot.subtitles = tts_service.build_cues(shot.narration, audio_duration)
+
+    needed = math.ceil(audio_duration + 0.6)
+    if needed > shot.duration:
+        shot.duration = float(needed)
+    _sync_scene_duration(shot)
+    return shot
+
+
+async def tts_shot(db, shot_id: str, voice: str | None) -> Shot:
+    shot = await get_shot(db, shot_id)
+    await synthesize_shot(shot, voice=voice)
+    await db.commit()
+    await db.refresh(shot)
+    return shot
+
+
+async def read_shot_audio(shot: Shot, tmp_dir: Path) -> Path:
+    """把配音放到本地（供渲染使用），返回本地路径。"""
+    if not shot.audio_key:
+        raise ValueError("该分镜还没有配音")
+    target = tmp_dir / f"{shot.id}.mp3"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        target.write_bytes(get_storage().get_bytes(shot.audio_key))
+    return target

@@ -1,0 +1,26 @@
+export {
+  DSL_VERSION,
+  ELEMENT_PROP_SCHEMAS,
+  ELEMENT_TYPES,
+  ANIMATION_TYPES,
+  EASING_TYPES,
+  TRANSITION_TYPES,
+  elementSchema,
+  sceneSchema,
+  transitionSchema,
+  parseScene,
+} from "./schema";
+export type {
+  AnimationType,
+  EasingType,
+  ElementOf,
+  ElementProps,
+  ElementType,
+  Scene,
+  SceneAnimation,
+  SceneElement,
+  SceneInput,
+  SceneIssue,
+  SceneParseResult,
+  TransitionType,
+} from "./schema";

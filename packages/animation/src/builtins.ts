@@ -1,0 +1,21 @@
+import { registerElement } from "./registry";
+import { BoundingBox, Shape } from "./components/Shapes";
+import { TextBox, Formula } from "./components/Text";
+import { Arrow } from "./components/Arrow";
+import { CoordinateSystem, FunctionCurve } from "./components/Charts";
+import { Flowchart } from "./components/Flowchart";
+import { BarChart, Matrix } from "./components/DataViz";
+import { ImageElement } from "./components/Image";
+
+// 内置组件注册。新增组件时在此登记，并与 scene-dsl 的 ELEMENT_PROP_SCHEMAS 保持同步。
+registerElement("text", TextBox);
+registerElement("formula", Formula);
+registerElement("bounding_box", BoundingBox);
+registerElement("shape", Shape);
+registerElement("arrow", Arrow);
+registerElement("coordinate_system", CoordinateSystem);
+registerElement("function_curve", FunctionCurve);
+registerElement("flowchart", Flowchart);
+registerElement("bar_chart", BarChart);
+registerElement("matrix", Matrix);
+registerElement("image", ImageElement);

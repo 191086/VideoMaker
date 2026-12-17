@@ -1,0 +1,61 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# apps/api/app/core/config.py → parents[4] 为仓库根目录
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+class Settings(BaseSettings):
+    """运行时配置。优先读取环境变量，其次读取 apps/api/.env。"""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "算法片场 API"
+    debug: bool = False
+
+    cors_origins: list[str] = ["http://localhost:3000"]
+
+    database_url: str = "postgresql+psycopg://@localhost:5432/videomaker"
+    redis_url: str = "redis://localhost:6379/0"
+
+    minio_endpoint: str = "localhost:9000"
+    minio_access_key: str = "minioadmin"
+    minio_secret_key: str = "minioadmin"
+    minio_bucket: str = "videomaker"
+    minio_secure: bool = False
+
+    # LLM（OpenAI 兼容接口）。provider=auto 时：有 api_key 走真实接口，否则使用 mock 导演。
+    llm_provider: str = "auto"  # auto | mock | openai_compatible
+    llm_api_key: str = ""
+    llm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
+    llm_model: str = "glm-5.3-flash"
+    llm_timeout: float = 240.0
+    llm_max_retries: int = 2
+    llm_max_repair_attempts: int = 3
+
+    # TTS（edge-tts）
+    tts_voice: str = "zh-CN-XiaoxiaoNeural"
+
+    # 渲染
+    render_app_dir: str = str(_REPO_ROOT / "apps" / "render")
+    renders_dir: str = str(_REPO_ROOT / "renders")
+    pnpm_bin: str = "pnpm"
+    ffmpeg_bin: str = "ffmpeg"
+    ffprobe_bin: str = "ffprobe"
+    render_concurrency: int = 4
+    render_timeout: int = 1800
+
+    @property
+    def repo_root(self) -> Path:
+        return _REPO_ROOT
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

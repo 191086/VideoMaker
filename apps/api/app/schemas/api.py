@@ -1,0 +1,125 @@
+"""HTTP API 的请求/响应模型。字段使用 snake_case，与前端 src/lib/types.ts 保持一致。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.scene import ANIMATION_TYPES, ELEMENT_TYPES
+
+
+class _ORM(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ---------------------------------------------------------------------------
+# Project
+# ---------------------------------------------------------------------------
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    topic: str = Field(min_length=1, max_length=500)
+    audience: str | None = Field(default=None, max_length=500)
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    topic: str | None = Field(default=None, min_length=1, max_length=500)
+    audience: str | None = Field(default=None, max_length=500)
+
+
+class ShotOut(_ORM):
+    id: str
+    project_id: str
+    order_index: int
+    title: str
+    narration: str
+    visual: str
+    duration: float
+    scene: dict | None
+    scene_version: int
+    dsl_status: str
+    dsl_errors: list | None
+    has_audio: bool
+    audio_duration: float | None
+    voice: str | None
+    subtitles: list | None
+    updated_at: datetime
+
+
+class ProjectOut(_ORM):
+    id: str
+    name: str
+    topic: str
+    audience: str | None
+    status: str
+    plan: dict | None
+    llm_provider: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectDetail(ProjectOut):
+    shots: list[ShotOut]
+
+
+# ---------------------------------------------------------------------------
+# Shot
+# ---------------------------------------------------------------------------
+
+
+class ShotUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    narration: str | None = Field(default=None, max_length=2000)
+    visual: str | None = Field(default=None, max_length=2000)
+    duration: float | None = Field(default=None, gt=0, le=120)
+    scene: dict | None = None
+    subtitles: list[dict] | None = None
+
+
+class ShotCreate(BaseModel):
+    title: str = Field(default="新分镜", min_length=1, max_length=120)
+    narration: str = Field(default="", max_length=2000)
+    visual: str = Field(default="", max_length=2000)
+    duration: float = Field(default=8, gt=0, le=120)
+    after_shot_id: str | None = None
+
+
+class ReorderRequest(BaseModel):
+    order: list[str] = Field(min_length=1)
+
+
+class AIEditRequest(BaseModel):
+    instruction: str = Field(min_length=1, max_length=2000)
+
+
+class TTSRequest(BaseModel):
+    voice: str | None = Field(default=None, max_length=64)
+
+
+class StoryboardRequest(BaseModel):
+    regenerate: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Render job / meta
+# ---------------------------------------------------------------------------
+
+
+class RenderJobOut(_ORM):
+    id: str
+    project_id: str
+    status: str
+    progress: float
+    current_step: str | None
+    error: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class ComponentMeta(BaseModel):
+    element_types: list[str] = ELEMENT_TYPES
+    animation_types: list[str] = ANIMATION_TYPES
+    canvas: dict = {"width": 1080, "height": 1920, "fps": 30}

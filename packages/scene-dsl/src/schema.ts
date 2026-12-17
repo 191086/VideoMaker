@@ -1,0 +1,304 @@
+import { z } from "zod";
+
+/**
+ * Scene DSL —— AI 内容导演与动画引擎之间的标准协议（PRD §5.5）。
+ *
+ * 约定：
+ * - 时间字段统一使用「秒」。
+ * - LLM 只负责产出符合本 Schema 的 JSON，不生成可执行代码。
+ * - Python 侧（apps/api/app/schemas/scene.py）维护等价校验模型，修改本文件时必须同步。
+ * - 修改 Schema 时必须同步提升 DSL_VERSION，并保持向后兼容或提供迁移。
+ */
+export const DSL_VERSION = "1.0" as const;
+
+const num = z.number();
+const positive = z.number().positive();
+const color = z.string().min(1);
+const opacity = z.number().min(0).max(1);
+const fontWeight = z.enum(["normal", "medium", "bold"]);
+const align = z.enum(["left", "center", "right"]);
+
+const xy = z.object({ x: num, y: num });
+
+/** 所有「盒状」元素共享的几何/样式 props，坐标为画布像素，(x,y) 为左上角。 */
+const baseProps = z.object({
+  x: num,
+  y: num,
+  width: positive,
+  height: positive,
+  stroke: color.optional(),
+  fill: color.optional(),
+  strokeWidth: positive.optional(),
+  opacity: opacity.optional(),
+  label: z.string().optional(),
+  text: z.string().optional(),
+  fontSize: positive.optional(),
+  fontWeight: fontWeight.optional(),
+  color: color.optional(),
+  align: align.optional(),
+  radius: num.optional(),
+});
+
+/** 文本类元素：text 为必填非空字符串。 */
+const textProps = baseProps.extend({ text: z.string().min(1) });
+
+/** 坐标范围（数据坐标系），用于坐标系、函数曲线等。 */
+const dataRange = {
+  xMin: num,
+  xMax: num,
+  yMin: num,
+  yMax: num,
+};
+
+/**
+ * 已注册的组件类型及其 props Schema（第一阶段第一批组件）。
+ * 新增组件时在此登记，并同步加入下方 elementSchema 的联合类型、
+ * packages/animation 的组件实现与 apps/api 的 Python 校验模型。
+ */
+export const ELEMENT_PROP_SCHEMAS = {
+  /** 文本 / 标题。 */
+  text: textProps,
+  /** 数学公式（第一阶段使用 Unicode 数学符号文本）。 */
+  formula: textProps,
+  /** 检测框 / 矩形区域。 */
+  bounding_box: baseProps,
+  /** 矩形、圆形、椭圆。 */
+  shape: baseProps.extend({
+    shape: z.enum(["rect", "circle", "ellipse"]).default("rect"),
+  }),
+  /** 箭头 / 连线，端点为画布坐标。 */
+  arrow: z.object({
+    x: num,
+    y: num,
+    width: positive.optional(),
+    height: positive.optional(),
+    x1: num,
+    y1: num,
+    x2: num,
+    y2: num,
+    stroke: color.optional(),
+    strokeWidth: positive.optional(),
+    opacity: opacity.optional(),
+    label: z.string().optional(),
+    head: z.enum(["end", "none", "both"]).default("end"),
+  }),
+  /** 坐标系（网格 + 轴 + 刻度）。 */
+  coordinate_system: baseProps.extend({
+    ...dataRange,
+    xLabel: z.string().optional(),
+    yLabel: z.string().optional(),
+    ticks: z.number().int().min(0).max(20).default(8),
+  }),
+  /** 函数曲线 / 折线，points 使用数据坐标。 */
+  function_curve: baseProps.extend({
+    ...dataRange,
+    points: z.array(xy).min(2),
+    smooth: z.boolean().default(false),
+    areaFill: z.boolean().default(false),
+  }),
+  /** 流程图：节点坐标相对元素盒。 */
+  flowchart: baseProps.extend({
+    nodes: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          label: z.string().min(1),
+          x: num,
+          y: num,
+          width: positive,
+          height: positive,
+        }),
+      )
+      .min(1),
+    edges: z
+      .array(z.object({ from: z.string().min(1), to: z.string().min(1), label: z.string().optional() }))
+      .default([]),
+    direction: z.enum(["right", "down"]).default("right"),
+  }),
+  /** 柱状图。 */
+  bar_chart: baseProps.extend({
+    data: z.array(num).min(1),
+    labels: z.array(z.string()).optional(),
+    yMax: positive.optional(),
+  }),
+  /** 矩阵 / Tensor。 */
+  matrix: baseProps.extend({
+    values: z.array(z.array(num)).min(1),
+    bracketColor: color.optional(),
+  }),
+  /** 图片（绝对 URL）。 */
+  image: baseProps.extend({
+    src: z.string().min(1),
+    fit: z.enum(["contain", "cover"]).default("contain"),
+  }),
+} satisfies Record<string, z.ZodType>;
+
+export type ElementType = keyof typeof ELEMENT_PROP_SCHEMAS;
+export const ELEMENT_TYPES = Object.keys(ELEMENT_PROP_SCHEMAS) as ElementType[];
+
+/** 按 `type` 区分的元素联合类型：未知 type 直接报错并列出可用类型，TS 可按类型精确推导 props。 */
+export const elementSchema = z.discriminatedUnion("type", [
+  z.object({ id: z.string().min(1), type: z.literal("text"), props: ELEMENT_PROP_SCHEMAS.text.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("formula"), props: ELEMENT_PROP_SCHEMAS.formula.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("bounding_box"), props: ELEMENT_PROP_SCHEMAS.bounding_box.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("shape"), props: ELEMENT_PROP_SCHEMAS.shape.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("arrow"), props: ELEMENT_PROP_SCHEMAS.arrow.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("coordinate_system"), props: ELEMENT_PROP_SCHEMAS.coordinate_system.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("function_curve"), props: ELEMENT_PROP_SCHEMAS.function_curve.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("flowchart"), props: ELEMENT_PROP_SCHEMAS.flowchart.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("bar_chart"), props: ELEMENT_PROP_SCHEMAS.bar_chart.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("matrix"), props: ELEMENT_PROP_SCHEMAS.matrix.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("image"), props: ELEMENT_PROP_SCHEMAS.image.loose() }),
+]);
+
+export type SceneElement = z.output<typeof elementSchema>;
+export type ElementOf<T extends ElementType> = Extract<SceneElement, { type: T }>;
+export type ElementProps<T extends ElementType = ElementType> = ElementOf<T>["props"];
+
+// ---------------------------------------------------------------------------
+// 动画（Animation）
+// ---------------------------------------------------------------------------
+
+export const EASING_TYPES = ["linear", "ease_in", "ease_out", "ease_in_out"] as const;
+export type EasingType = (typeof EASING_TYPES)[number];
+
+const animationBase = {
+  /** 目标元素 id。 */
+  target: z.string().min(1),
+  /** 开始时间（秒）。 */
+  start: num.min(0),
+  /** 结束时间（秒）。 */
+  end: num.positive(),
+  easing: z.enum(EASING_TYPES).default("ease_in_out"),
+};
+
+const textStep = z.object({
+  /** 切换到该文本的时间（秒）。 */
+  time: num.min(0),
+  text: z.string(),
+});
+
+export const animationSchema = z
+  .discriminatedUnion("type", [
+    z.object({ ...animationBase, type: z.literal("move"), to: xy }),
+    z.object({ ...animationBase, type: z.literal("scale"), to: z.object({ scale: positive }) }),
+    z.object({ ...animationBase, type: z.literal("fade_in") }),
+    z.object({ ...animationBase, type: z.literal("fade_out") }),
+    z.object({ ...animationBase, type: z.literal("highlight") }),
+    /** 线条绘制（曲线、箭头、坐标轴、柱状图）。 */
+    z.object({ ...animationBase, type: z.literal("draw") }),
+    /** 文本分段变化，例如迭代过程中参数值的更新。 */
+    z.object({ ...animationBase, type: z.literal("text_change"), steps: z.array(textStep).min(1) }),
+  ])
+  .refine((a) => a.end > a.start, { message: "动画 end 必须大于 start", path: ["end"] });
+
+export const ANIMATION_TYPES = ["move", "scale", "fade_in", "fade_out", "highlight", "draw", "text_change"] as const;
+export type AnimationType = (typeof ANIMATION_TYPES)[number];
+export type SceneAnimation = z.output<typeof animationSchema>;
+
+// ---------------------------------------------------------------------------
+// 转场（Transition）
+// ---------------------------------------------------------------------------
+
+export const TRANSITION_TYPES = ["none", "fade", "slide", "wipe"] as const;
+export type TransitionType = (typeof TRANSITION_TYPES)[number];
+
+export const transitionSchema = z.object({
+  type: z.enum(TRANSITION_TYPES),
+  /** 转场时长（秒）。 */
+  duration: num.min(0),
+});
+
+// ---------------------------------------------------------------------------
+// 场景（Scene）
+// ---------------------------------------------------------------------------
+
+export const sceneSchema = z
+  .object({
+    dsl_version: z.literal(DSL_VERSION).default(DSL_VERSION),
+    scene_id: z.string().min(1),
+    title: z.string().min(1),
+    /** 场景时长（秒）。 */
+    duration: num.positive(),
+    canvas: z.object({
+      width: positive,
+      height: positive,
+      background: color.default("#101827"),
+    }),
+    elements: z.array(elementSchema).min(1),
+    animations: z.array(animationSchema).default([]),
+    transition: transitionSchema.default({ type: "none", duration: 0 }),
+    /** 关联的旁白/分镜 id。 */
+    narration_ref: z.string().optional(),
+  })
+  .superRefine((scene, ctx) => {
+    const ids = new Set<string>();
+    for (const [i, el] of scene.elements.entries()) {
+      if (ids.has(el.id)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["elements", i, "id"], message: `元素 id 重复："${el.id}"` });
+      }
+      ids.add(el.id);
+      if (el.type === "flowchart") {
+        const nodeIds = new Set(el.props.nodes.map((n) => n.id));
+        for (const [j, edge] of el.props.edges.entries()) {
+          for (const end of [edge.from, edge.to]) {
+            if (!nodeIds.has(end)) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["elements", i, "props", "edges", j, end === edge.from ? "from" : "to"],
+                message: `流程图边引用了不存在的节点 "${end}"`,
+              });
+            }
+          }
+        }
+      }
+    }
+    for (const [i, anim] of scene.animations.entries()) {
+      if (!ids.has(anim.target)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["animations", i, "target"], message: `动画目标 "${anim.target}" 不存在` });
+      }
+      if (anim.end > scene.duration) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["animations", i, "end"], message: `动画结束时间 ${anim.end}s 超出场景时长 ${scene.duration}s` });
+      }
+      if (anim.type === "text_change") {
+        const target = scene.elements.find((el) => el.id === anim.target);
+        if (target && target.type !== "text" && target.type !== "formula") {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["animations", i, "target"], message: "text_change 只能作用于 text / formula 元素" });
+        }
+      }
+    }
+  });
+
+export type Scene = z.output<typeof sceneSchema>;
+/** LLM 产出（或用户编辑）的原始输入，允许省略有默认值的字段。 */
+export type SceneInput = z.input<typeof sceneSchema>;
+
+// ---------------------------------------------------------------------------
+// 校验入口
+// ---------------------------------------------------------------------------
+
+export interface SceneIssue {
+  /** 字段路径，例如 `elements[0].props.width`。 */
+  path: string;
+  message: string;
+}
+
+export type SceneParseResult = { success: true; data: Scene } | { success: false; issues: SceneIssue[] };
+
+const formatPath = (path: PropertyKey[]): string => {
+  if (path.length === 0) return "(root)";
+  return path.reduce<string>((acc, seg) => {
+    const key = String(seg);
+    return typeof seg === "number" ? `${acc}[${key}]` : acc ? `${acc}.${key}` : key;
+  }, "");
+};
+
+/** 校验并解析 Scene DSL。失败时返回可直接反馈给 LLM/用户的具体字段错误。 */
+export function parseScene(input: unknown): SceneParseResult {
+  const result = sceneSchema.safeParse(input);
+  if (result.success) return { success: true, data: result.data };
+  return {
+    success: false,
+    issues: result.error.issues.map((issue) => ({ path: formatPath(issue.path), message: issue.message })),
+  };
+}

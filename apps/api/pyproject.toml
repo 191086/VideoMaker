@@ -1,0 +1,53 @@
+[project]
+name = "videomaker-api"
+version = "0.1.0"
+description = "算法片场后端：业务服务、AI 内容导演、渲染任务编排"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.120",
+    "uvicorn[standard]>=0.40",
+    "pydantic-settings>=2.10",
+    "sqlalchemy[asyncio]>=2.0.40",
+    "psycopg[binary]>=3.2",
+    "alembic>=1.14",
+    "celery[redis]>=5.4",
+    "redis>=5.2",
+    "minio>=7.2",
+    "httpx>=0.28",
+    "edge-tts>=7.0",
+    "manim>=0.19",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "ruff>=0.9",
+]
+
+[tool.uv]
+# 应用而非库：不构建 wheel，直接以源码目录运行。
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI 的 Depends() 按惯例写在参数默认值里。
+extend-immutable-calls = ["fastapi.Depends", "fastapi.params.Depends"]
+
+[tool.ruff.lint.per-file-ignores]
+# 提示词与组件目录是自然语言长文本，不限制行宽。
+"app/services/prompts.py" = ["E501"]
+"app/services/catalog.py" = ["E501"]
+"scripts/acceptance.py" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

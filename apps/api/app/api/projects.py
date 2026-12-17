@@ -1,0 +1,93 @@
+from fastapi import APIRouter, Depends, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_db
+from app.schemas.api import (
+    ProjectCreate,
+    ProjectDetail,
+    ProjectOut,
+    ProjectUpdate,
+    RenderJobOut,
+    ShotCreate,
+    ShotOut,
+    StoryboardRequest,
+    TTSRequest,
+)
+from app.services import projects as svc
+
+router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+
+@router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
+async def create_project(payload: ProjectCreate, db: AsyncSession = Depends(get_db)):
+    return await svc.create_project(db, payload)
+
+
+@router.get("", response_model=list[ProjectOut])
+async def list_projects(db: AsyncSession = Depends(get_db)):
+    return await svc.list_projects(db)
+
+
+@router.get("/{project_id}", response_model=ProjectDetail)
+async def get_project(project_id: str, db: AsyncSession = Depends(get_db)):
+    return await svc.get_project(db, project_id, with_shots=True)
+
+
+@router.patch("/{project_id}", response_model=ProjectOut)
+async def update_project(
+    project_id: str, payload: ProjectUpdate, db: AsyncSession = Depends(get_db)
+):
+    return await svc.update_project(db, project_id, payload)
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_project(project_id: str, db: AsyncSession = Depends(get_db)):
+    await svc.delete_project(db, project_id)
+
+
+@router.post("/{project_id}/plan", response_model=ProjectOut)
+async def generate_plan(project_id: str, db: AsyncSession = Depends(get_db)):
+    return await svc.generate_plan(db, project_id)
+
+
+@router.post("/{project_id}/script", response_model=ProjectDetail)
+async def generate_script(project_id: str, db: AsyncSession = Depends(get_db)):
+    return await svc.generate_script(db, project_id)
+
+
+@router.post("/{project_id}/storyboard", response_model=ProjectDetail)
+async def generate_storyboard(
+    project_id: str,
+    payload: StoryboardRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    regenerate = bool(payload and payload.regenerate)
+    return await svc.generate_storyboard(db, project_id, regenerate=regenerate)
+
+
+@router.post("/{project_id}/tts", response_model=ProjectDetail)
+async def generate_tts(
+    project_id: str, payload: TTSRequest | None = None, db: AsyncSession = Depends(get_db)
+):
+    voice = payload.voice if payload else None
+    return await svc.generate_tts(db, project_id, voice)
+
+
+@router.post(
+    "/{project_id}/export", response_model=RenderJobOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def export_project(project_id: str, db: AsyncSession = Depends(get_db)):
+    return await svc.create_export_job(db, project_id)
+
+
+@router.post("/{project_id}/shots", response_model=ShotOut, status_code=status.HTTP_201_CREATED)
+async def add_shot(project_id: str, payload: ShotCreate, db: AsyncSession = Depends(get_db)):
+    return await svc.add_shot(db, project_id, payload)
+
+
+@router.post("/{project_id}/shots/reorder", response_model=ProjectDetail)
+async def reorder_shots(project_id: str, payload: dict, db: AsyncSession = Depends(get_db)):
+    order = payload.get("order")
+    if not isinstance(order, list) or not all(isinstance(item, str) for item in order):
+        raise ValueError("order 必须是分镜 id 数组")
+    return await svc.reorder_shots(db, project_id, order)

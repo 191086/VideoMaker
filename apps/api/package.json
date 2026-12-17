@@ -1,0 +1,13 @@
+{
+  "name": "@videomaker/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "uv run uvicorn app.main:app --reload --port 8000",
+    "worker": "uv run celery -A app.workers.celery_app worker --loglevel=info",
+    "migrate": "uv run alembic upgrade head",
+    "db:revision": "uv run alembic revision --autogenerate -m",
+    "test": "uv run pytest -q",
+    "check": "uv run ruff check app tests migrations && uv run ruff format --check app tests migrations && uv run python -c 'import app.main'"
+  }
+}

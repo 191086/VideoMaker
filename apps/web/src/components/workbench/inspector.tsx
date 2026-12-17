@@ -1,0 +1,414 @@
+"use client";
+
+import { useState } from "react";
+import type { Scene, SceneIssue } from "@videomaker/scene-dsl";
+import type { SubtitleCue } from "@videomaker/animation";
+import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
+import { cn } from "@/lib/utils";
+import type { Shot } from "@/lib/types";
+
+type Tab = "shot" | "element" | "ai" | "subtitles";
+
+export const TTS_VOICES = [
+  { value: "xiaoxiao", label: "晓晓（女声，温和）" },
+  { value: "xiaoyi", label: "晓伊（女声，活泼）" },
+  { value: "yunxi", label: "云希（男声，年轻）" },
+  { value: "yunyang", label: "云扬（男声，播报）" },
+];
+
+interface InspectorProps {
+  shot: Shot | null;
+  selectedElementId: string | null;
+  sceneIssues: SceneIssue[];
+  onSelectElement: (id: string | null) => void;
+  onPatchShot: (patch: Partial<Pick<Shot, "title" | "narration" | "visual" | "duration">>) => void;
+  onChangeElementProps: (elementId: string, props: Record<string, unknown>) => void;
+  onDeleteElement: (elementId: string) => void;
+  onChangeAnimations: (animations: unknown[]) => void;
+  onChangeSubtitles: (cues: SubtitleCue[]) => void;
+  onAiEdit: (instruction: string) => Promise<void>;
+  onTTS: (voice?: string) => Promise<void>;
+  busy: boolean;
+}
+
+export function Inspector(props: InspectorProps) {
+  const [tab, setTab] = useState<Tab>("shot");
+  const { shot, selectedElementId } = props;
+
+  // 画布上点选元素时切换到「元素」页（渲染期间根据 props 调整 state）。
+  const [prevSelected, setPrevSelected] = useState(selectedElementId);
+  if (prevSelected !== selectedElementId) {
+    setPrevSelected(selectedElementId);
+    if (selectedElementId) setTab("element");
+  }
+
+  if (!shot) {
+    return <div className="p-4 text-sm text-slate-500">选择一个分镜后在这里编辑。</div>;
+  }
+
+  const element = shot.scene?.elements.find((e) => e.id === selectedElementId) ?? null;
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="mb-3 flex gap-1 rounded-lg bg-slate-900 p-1 text-xs">
+        {(
+          [
+            ["shot", "分镜"],
+            ["element", "元素"],
+            ["ai", "AI 修改"],
+            ["subtitles", "字幕"],
+          ] as [Tab, string][]
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={cn("flex-1 rounded-md px-2 py-1.5", tab === key ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200")}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 space-y-4 overflow-y-auto pr-1">
+        {props.sceneIssues.length > 0 && (tab === "element") ? (
+          <Alert tone="error">
+            <div className="font-medium">场景校验未通过，修改暂未保存：</div>
+            <ul className="mt-1 list-disc pl-4">
+              {props.sceneIssues.slice(0, 6).map((issue, i) => (
+                <li key={i}>
+                  <span className="font-mono">{issue.path}</span>：{issue.message}
+                </li>
+              ))}
+            </ul>
+          </Alert>
+        ) : null}
+
+        {shot.dsl_status === "error" && shot.dsl_errors ? (
+          <Alert tone="error">
+            <div className="font-medium">AI 生成的场景未通过校验，已保留上一版本：</div>
+            <ul className="mt-1 list-disc pl-4">
+              {shot.dsl_errors.slice(0, 4).map((issue, i) => (
+                <li key={i}>
+                  <span className="font-mono">{issue.path}</span>：{issue.message}
+                </li>
+              ))}
+            </ul>
+          </Alert>
+        ) : null}
+
+        {tab === "shot" ? <ShotTab {...props} shot={shot} /> : null}
+        {tab === "element" ? (
+          <>
+            <Field label="选择元素">
+              <Select value={selectedElementId ?? ""} onChange={(e) => props.onSelectElement(e.target.value || null)}>
+                <option value="">— 在画布上点击或选择 —</option>
+                {shot.scene?.elements.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.id}（{e.type}）
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {element ? (
+              <ElementEditor
+                key={element.id}
+                element={element}
+                scene={shot.scene as Scene}
+                onChangeProps={(next) => props.onChangeElementProps(element.id, next)}
+                onDelete={() => props.onDeleteElement(element.id)}
+                onChangeAnimations={props.onChangeAnimations}
+              />
+            ) : (
+              <p className="text-xs text-slate-500">该分镜还没有场景，或尚未选择元素。</p>
+            )}
+          </>
+        ) : null}
+        {tab === "ai" ? <AiTab onAiEdit={props.onAiEdit} busy={props.busy} /> : null}
+        {tab === "subtitles" ? <SubtitlesTab shot={shot} onChangeSubtitles={props.onChangeSubtitles} /> : null}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 分镜
+// ---------------------------------------------------------------------------
+
+function ShotTab({
+  shot,
+  onPatchShot,
+  onTTS,
+  busy,
+}: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy">) {
+  const [voice, setVoice] = useState("xiaoxiao");
+  return (
+    <>
+      <Field label="标题">
+        <Input value={shot!.title} onChange={(e) => onPatchShot({ title: e.target.value })} />
+      </Field>
+      <Field label="旁白" hint="修改后需要重新配音">
+        <Textarea rows={5} value={shot!.narration} onChange={(e) => onPatchShot({ narration: e.target.value })} />
+      </Field>
+      <Field label="画面描述" hint="给 AI 的提示">
+        <Textarea rows={3} value={shot!.visual} onChange={(e) => onPatchShot({ visual: e.target.value })} />
+      </Field>
+      <Field label="时长（秒）">
+        <Input
+          type="number"
+          min={1}
+          max={120}
+          step={0.5}
+          value={shot!.duration}
+          onChange={(e) => onPatchShot({ duration: Math.max(1, Number(e.target.value) || 1) })}
+        />
+      </Field>
+      <div className="rounded-lg border border-slate-800 p-3">
+        <div className="mb-2 text-xs font-medium text-slate-400">配音</div>
+        <div className="flex items-center gap-2">
+          <Select value={voice} onChange={(e) => setVoice(e.target.value)} className="flex-1">
+            {TTS_VOICES.map((v) => (
+              <option key={v.value} value={v.value}>
+                {v.label}
+              </option>
+            ))}
+          </Select>
+          <Button variant="primary" size="sm" loading={busy} onClick={() => onTTS(voice)} disabled={!shot!.narration.trim()}>
+            {shot!.has_audio ? "重新配音" : "生成配音"}
+          </Button>
+        </div>
+        <p className="mt-2 text-xs text-slate-500">
+          {shot!.has_audio ? `已配音 ${shot!.audio_duration?.toFixed(1) ?? "?"}s · ${shot!.voice ?? ""}` : "尚未配音"}
+        </p>
+      </div>
+      <p className="text-xs text-slate-500">场景版本 v{shot!.scene_version} · 最近保存 {new Date(shot!.updated_at).toLocaleTimeString()}</p>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 元素
+// ---------------------------------------------------------------------------
+
+function NumberField({ label, value, onChange, step = 1 }: { label: string; value: unknown; onChange: (v: number | undefined) => void; step?: number }) {
+  return (
+    <Field label={label}>
+      <Input
+        type="number"
+        step={step}
+        value={typeof value === "number" ? value : ""}
+        onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))}
+      />
+    </Field>
+  );
+}
+
+function TextField({ label, value, onChange }: { label: string; value: unknown; onChange: (v: string | undefined) => void }) {
+  return (
+    <Field label={label}>
+      <Input value={typeof value === "string" ? value : ""} onChange={(e) => onChange(e.target.value || undefined)} />
+    </Field>
+  );
+}
+
+interface ElementEditorProps {
+  element: Scene["elements"][number];
+  scene: Scene;
+  onChangeProps: (next: Record<string, unknown>) => void;
+  onDelete: () => void;
+  onChangeAnimations: (animations: unknown[]) => void;
+}
+
+function ElementEditor({ element, scene, onChangeProps, onDelete, onChangeAnimations }: ElementEditorProps) {
+  const props = element.props as Record<string, unknown>;
+  const setProp = (key: string, value: unknown) => onChangeProps({ ...props, [key]: value });
+  const isArrow = element.type === "arrow";
+  const isText = element.type === "text" || element.type === "formula";
+  const animations = scene.animations.filter((a) => a.target === element.id);
+
+  const [animText, setAnimText] = useState(() => JSON.stringify(animations, null, 2));
+  // scene.animations 的引用只在场景真正变化时才变，用它判断是否需要刷新文本框。
+  const [prevSceneAnimations, setPrevSceneAnimations] = useState(scene.animations);
+  if (prevSceneAnimations !== scene.animations) {
+    setPrevSceneAnimations(scene.animations);
+    setAnimText(JSON.stringify(animations, null, 2));
+  }
+
+  const applyAnimations = () => {
+    try {
+      const parsed: unknown = JSON.parse(animText);
+      if (Array.isArray(parsed)) onChangeAnimations(parsed);
+    } catch {
+      // 保持原值，解析失败时不提交
+    }
+  };
+
+  return (
+    <>
+      <div className="rounded-lg border border-slate-800 p-3">
+        <div className="mb-3 flex items-center justify-between">
+          <span className="font-mono text-xs text-slate-400">
+            {element.id} <span className="text-slate-500">· {element.type}</span>
+          </span>
+          <Button size="sm" variant="danger" onClick={onDelete}>
+            删除元素
+          </Button>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {isArrow ? (
+            <>
+              <NumberField label="x1" value={props.x1} onChange={(v) => v !== undefined && setProp("x1", v)} />
+              <NumberField label="y1" value={props.y1} onChange={(v) => v !== undefined && setProp("y1", v)} />
+              <NumberField label="x2" value={props.x2} onChange={(v) => v !== undefined && setProp("x2", v)} />
+              <NumberField label="y2" value={props.y2} onChange={(v) => v !== undefined && setProp("y2", v)} />
+              <Field label="箭头">
+                <Select value={String(props.head ?? "end")} onChange={(e) => setProp("head", e.target.value)}>
+                  <option value="end">终点箭头</option>
+                  <option value="none">无箭头（连线）</option>
+                  <option value="both">两端箭头</option>
+                </Select>
+              </Field>
+            </>
+          ) : (
+            <>
+              <NumberField label="x" value={props.x} onChange={(v) => v !== undefined && setProp("x", v)} />
+              <NumberField label="y" value={props.y} onChange={(v) => v !== undefined && setProp("y", v)} />
+              <NumberField label="宽" value={props.width} onChange={(v) => v !== undefined && setProp("width", Math.max(1, v))} />
+              <NumberField label="高" value={props.height} onChange={(v) => v !== undefined && setProp("height", Math.max(1, v))} />
+            </>
+          )}
+          <TextField label="描边 stroke" value={props.stroke} onChange={(v) => setProp("stroke", v)} />
+          <TextField label="填充 fill" value={props.fill} onChange={(v) => setProp("fill", v)} />
+          <NumberField label="描边宽度" value={props.strokeWidth} onChange={(v) => setProp("strokeWidth", v)} />
+          <NumberField label="不透明度 0~1" value={props.opacity ?? 1} step={0.05} onChange={(v) => v !== undefined && setProp("opacity", Math.min(1, Math.max(0, v)))} />
+          {isText ? (
+            <>
+              <Field label="文本" className="col-span-2">
+                <Textarea rows={2} value={String(props.text ?? "")} onChange={(e) => setProp("text", e.target.value)} />
+              </Field>
+              <NumberField label="字号" value={props.fontSize} onChange={(v) => setProp("fontSize", v)} />
+              <TextField label="颜色 color" value={props.color} onChange={(v) => setProp("color", v)} />
+              <Field label="字重">
+                <Select value={String(props.fontWeight ?? "normal")} onChange={(e) => setProp("fontWeight", e.target.value)}>
+                  <option value="normal">normal</option>
+                  <option value="medium">medium</option>
+                  <option value="bold">bold</option>
+                </Select>
+              </Field>
+              <Field label="对齐">
+                <Select value={String(props.align ?? "left")} onChange={(e) => setProp("align", e.target.value)}>
+                  <option value="left">左对齐</option>
+                  <option value="center">居中</option>
+                  <option value="right">右对齐</option>
+                </Select>
+              </Field>
+            </>
+          ) : null}
+          {element.type === "shape" ? (
+            <Field label="形状" className="col-span-2">
+              <Select value={String(props.shape ?? "rect")} onChange={(e) => setProp("shape", e.target.value)}>
+                <option value="rect">矩形</option>
+                <option value="circle">圆</option>
+                <option value="ellipse">椭圆</option>
+              </Select>
+            </Field>
+          ) : null}
+          <TextField label="标注 label" value={props.label} onChange={(v) => setProp("label", v)} />
+        </div>
+
+        <details className="mt-3" open>
+          <summary className="cursor-pointer text-xs text-slate-400">动画（{animations.length}）· JSON，失焦后应用</summary>
+          <Textarea rows={Math.min(14, Math.max(4, animText.split("\n").length))} className="mt-2 font-mono text-[11px]" value={animText} onChange={(e) => setAnimText(e.target.value)} onBlur={applyAnimations} />
+        </details>
+      </div>
+      <p className="text-xs text-slate-500">提示：更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// AI 修改
+// ---------------------------------------------------------------------------
+
+function AiTab({ onAiEdit, busy }: { onAiEdit: (instruction: string) => Promise<void>; busy: boolean }) {
+  const [instruction, setInstruction] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const examples = ["把标题改成红色", "把损失曲线改成蓝色并更粗", "删掉矩阵，增加一段总结文字", "让点移动得慢一些"];
+
+  const submit = async () => {
+    if (!instruction.trim()) return;
+    setError(null);
+    try {
+      await onAiEdit(instruction.trim());
+      setInstruction("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <>
+      <p className="text-xs text-slate-400">用自然语言描述要修改的内容，AI 会在当前场景基础上修改并通过 Schema 校验；失败时保留原场景。</p>
+      <Textarea rows={5} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：把标题改成红色" />
+      <div className="flex flex-wrap gap-1">
+        {examples.map((example) => (
+          <button
+            key={example}
+            type="button"
+            onClick={() => setInstruction(example)}
+            className="rounded-full border border-slate-700 px-2 py-0.5 text-xs text-slate-400 hover:border-slate-500 hover:text-slate-200"
+          >
+            {example}
+          </button>
+        ))}
+      </div>
+      {error ? <Alert tone="error">{error}</Alert> : null}
+      <Button variant="primary" onClick={submit} loading={busy} disabled={!instruction.trim()}>
+        应用修改
+      </Button>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 字幕
+// ---------------------------------------------------------------------------
+
+function SubtitlesTab({ shot, onChangeSubtitles }: { shot: Shot; onChangeSubtitles: (cues: SubtitleCue[]) => void }) {
+  const cues = shot.subtitles ?? [];
+  const update = (index: number, patch: Partial<SubtitleCue>) => onChangeSubtitles(cues.map((c, i) => (i === index ? { ...c, ...patch } : c)));
+  return (
+    <>
+      <p className="text-xs text-slate-400">
+        配音时自动按旁白切分；可以单独修改文字和时间。{shot.has_audio ? "" : "（尚未配音，暂无字幕）"}
+      </p>
+      {cues.length === 0 ? <p className="text-xs text-slate-500">暂无字幕条目。</p> : null}
+      <div className="space-y-2">
+        {cues.map((cue, index) => (
+          <div key={index} className="rounded-lg border border-slate-800 p-2">
+            <Input value={cue.text} onChange={(e) => update(index, { text: e.target.value })} />
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <Field label="开始">
+                <Input type="number" step={0.05} value={cue.start} onChange={(e) => update(index, { start: Number(e.target.value) })} />
+              </Field>
+              <Field label="结束">
+                <Input type="number" step={0.05} value={cue.end} onChange={(e) => update(index, { end: Number(e.target.value) })} />
+              </Field>
+            </div>
+          </div>
+        ))}
+      </div>
+      <Button
+        size="sm"
+        onClick={() => {
+          const last = cues[cues.length - 1];
+          const start = last ? last.end : 0;
+          onChangeSubtitles([...cues, { start, end: start + 2, text: "新字幕" }]);
+        }}
+      >
+        + 添加字幕
+      </Button>
+    </>
+  );
+}

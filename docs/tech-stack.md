@@ -1,0 +1,176 @@
+# 算法片场 技术栈决策
+
+> 决策日期：2026-12-16 · 依据：`docs/PRD.md` §9 技术架构建议 · 状态：已落地为仓库脚手架
+
+## 1. 决策结论
+
+**沿用 PRD §9.2 的推荐方案（方案 A），以 pnpm monorepo 组织：**
+
+- 前端：Next.js（SPA 模式）+ React + TypeScript + Tailwind CSS + shadcn/ui
+- 动画/渲染：React/SVG 动画组件（自研，同源渲染）+ Remotion 视频合成 + Manim 数学动画 + FFmpeg 后处理
+- 后端：Python + FastAPI，SQLAlchemy + PostgreSQL，Celery + Redis，MinIO 对象存储
+- 本地基础设施：**不使用 Docker**，PostgreSQL / Redis / MinIO / FFmpeg / Cairo / Pango 全部通过 Homebrew 安装与运行
+
+备选方案 B（Vite SPA）与 C（全 TypeScript 后端）被否决：A 与 PRD 零偏差，且 Manim / AI 生态在 Python 侧最顺；代价是 Scene DSL 类型需要在 TS 与 Python 两侧维护（见 §8）。
+
+## 2. 整体架构
+
+```mermaid
+flowchart TB
+  subgraph Browser
+    WEB[apps/web · Next.js SPA<br/>工作台 / 画布 / 时间轴]
+  end
+  subgraph Node[Node 运行时]
+    RENDER[apps/render · Remotion<br/>Scene 合成 → MP4]
+    FFMPEG[FFmpeg]
+  end
+  subgraph Python[Python 运行时]
+    API[apps/api · FastAPI<br/>业务服务 / AI 内容导演]
+    WORKER[Celery Worker<br/>渲染任务 / Manim]
+    MANIM[Manim CE]
+  end
+  subgraph Infra[本地基础设施 · Homebrew]
+    PG[(PostgreSQL 17)]
+    REDIS[(Redis 8)]
+    MINIO[(MinIO)]
+  end
+  PKG[/packages/<br/>scene-dsl · animation/]
+
+  WEB -- HTTP/JSON --> API
+  API --> PG & REDIS & MINIO
+  API -- 入队 --> REDIS
+  REDIS --> WORKER
+  WORKER --> PG & MINIO
+  WORKER -- CLI --> RENDER
+  WORKER --> MANIM
+  RENDER --> FFMPEG
+  MANIM --> FFMPEG
+
+  WEB -. 画布预览 .-> PKG
+  RENDER -. 成片渲染 .-> PKG
+```
+
+**同源渲染原则的落地**：`packages/animation` 的 `SceneRenderer` 是 `time`（秒）的纯函数，不依赖 Next 或 Remotion。web 画布把本地时间轴的 `time` 传进去做预览；Remotion 合成把 `frame / fps` 传进去出成片。两者消费同一份 Scene DSL 和同一套组件实现。
+
+## 3. 选型清单
+
+| 层级 | 选型 | 版本基线（本机已验证） | 说明 |
+|---|---|---|---|
+| 运行时 | Node.js | 26.7.0 | `engines.node >= 22` |
+| 包管理 | pnpm workspaces | 10.32.0 | 单仓多包；`workspace:*` 协议互引 |
+| 语言 | TypeScript | 5.9 | `strict`，包以 TS 源码分发，由消费方转译 |
+| 前端框架 | Next.js（App Router，SPA 模式） | 16.5.2 | `cacheComponents: false`；页面全部为 client component，不依赖 SSR/SSG |
+| UI | React | 19.3.1 | 与 Remotion 4 兼容 |
+| 样式 | Tailwind CSS | 4.3.3 | 通过 `@tailwindcss/turbopack` 接入 |
+| 组件库 | shadcn/ui（`base-nova`，neutral） | CLI 4.x | `components.json` 已就位；组件按需 `shadcn add` |
+| 流程图 | React Flow（`@xyflow/react`） | 13.1.0 | PRD：流程图、节点连接 |
+| 公式 | KaTeX | 0.19.1 | 同步渲染、体积小，预览与成片一致 |
+| DSL 校验 | zod | 4.6.7 | Scene DSL Schema 与 TS 类型单一来源 |
+| 视频合成 | Remotion | 4.0.550 | 组合 `Scene`，`calculateMetadata` 从 DSL 推导尺寸/时长 |
+| 数学动画 | Manim CE | 0.22.1 | 产物作为素材嵌入场景，不维护第二套动画实现 |
+| 视频处理 | FFmpeg | 7.1.1（brew） | 编码、混音、字幕烧录 |
+| 矢量渲染依赖 | Cairo / Pango | 1.18.4 / 1.56.3（brew） | Manim / pycairo 运行时依赖 |
+| 后端语言 | Python | 3.12（uv 管理） | `apps/api/.python-version` |
+| Python 工具链 | uv | 0.7.4 | 依赖与虚拟环境；`uv.lock` 锁定 |
+| Web 框架 | FastAPI | 0.168.1 | Uvicorn 0.58 提供 ASGI |
+| 配置 | pydantic-settings | 2.16.4 | 环境变量优先，其次 `.env` |
+| ORM | SQLAlchemy 2（async）+ psycopg 3 | 2.1.10 / 3.3.10 | API 侧 async engine；Celery 任务内另建 sync engine |
+| 迁移 | Alembic | 1.20.1 | 首个模型落地时初始化 `migrations/` |
+| 任务队列 | Celery（Redis 作 broker + backend） | 5.7.0 | 长耗时渲染任务、重试、路由 |
+| 缓存 / 队列 | Redis | 8.12.2（brew） | 任务状态与缓存 |
+| 数据库 | PostgreSQL | 17.11（brew `postgresql@17`） | 结构化数据 |
+| 对象存储 | MinIO（S3 兼容） | 2025-10-15（brew） | 图片、音频、视频；生产切 S3 |
+| LLM 调用 | httpx → OpenAI 兼容接口（GLM） | 0.29.0 | 异步 HTTP；`LLM_API_KEY` 为空时自动回退到 Mock 导演 |
+| 配音 | edge-tts | ≥7.0 | 免费、中文自然、pip 直装、无需 key；后续可换付费 TTS |
+| 后端质量 | ruff + pytest(+asyncio) | 0.17.7 / 9.2.0 | lint、format、测试 |
+| 前端质量 | ESLint（`eslint-config-next`）+ `tsc` | ESLint 10 | `pnpm lint` / `pnpm typecheck` |
+
+## 4. PRD 中开放选项的定论
+
+| PRD 原文 | 定论 | 理由 |
+|---|---|---|
+| 任务队列：Celery / RQ | **Celery** | 渲染任务长耗时、需要重试/路由/结果后端；Celery 生态成熟，Redis 同时承担 broker 与 backend。 |
+| AI 编排：LangGraph 或轻量工作流 | **第一、二阶段用轻量自研工作流**（pydantic 模型 + 显式步骤函数），第三阶段再评估 LangGraph | 策划→脚本→分镜→DSL 是线性多步流程，带 Schema 校验与最多 3 次修复重试即可；先不引入图编排抽象。 |
+| 对象存储：MinIO / S3 | **本地 MinIO（brew），生产 S3** | 同一 S3 API，代码不区分。 |
+| 前端：Next.js | **保留 Next.js，但按 SPA 使用** | 工作台无 SEO/SSR 需求；关闭 `cacheComponents`/预取，页面全部 client component。 |
+| 图形画布：SVG / Canvas | **SVG 优先**（`SceneRenderer` 输出 SVG） | 元素可寻址、易做选中/编辑、与 Remotion 渲染一致；大数据量热力图等再局部用 Canvas。 |
+| 公式：KaTeX / MathJax | **KaTeX** | 同步渲染、无异步字体加载，视频帧确定性更好。 |
+
+## 5. Monorepo 结构与依赖方向
+
+```text
+VideoMaker/
+├── apps/
+│   ├── web/        @videomaker/web     Next.js 创作工作台（:3000）
+│   ├── api/        @videomaker/api     FastAPI 业务 + AI 服务（:8000），Celery worker 同目录
+│   └── render/     @videomaker/render  Remotion 合成（CLI / Studio）
+├── packages/
+│   ├── scene-dsl/  @videomaker/scene-dsl  Scene DSL zod Schema + TS 类型（无 React 依赖）
+│   └── animation/  @videomaker/animation  动画组件注册表 + SceneRenderer（仅依赖 React）
+├── scripts/
+│   └── services.sh                      Homebrew 服务管理（setup/start/stop/status/reset）
+├── docs/
+│   ├── PRD.md
+│   └── tech-stack.md                    本文
+├── package.json / pnpm-workspace.yaml / pnpm-lock.yaml
+└── README.md
+```
+
+依赖方向（只能单向）：
+
+```text
+apps/web ──► packages/animation ──► packages/scene-dsl
+apps/render ┘
+apps/api（Python，独立；通过 HTTP/JSON 与 web 交互，通过文件/CLI 与 render 交互）
+```
+
+规则：
+1. `packages/*` 不得依赖 `apps/*`，`animation` 不得依赖 `remotion` 或 `next`。
+2. 新增动画组件：在 `scene-dsl` 的 `ELEMENT_PROP_SCHEMAS` + `elementSchema` 登记 props Schema，在 `animation` 实现组件并用 `registerElement` 注册。
+3. Python 侧解析 LLM 输出的 Scene DSL 时，必须做等价校验（见 §8）。
+
+## 6. 本地环境（Homebrew，无 Docker）
+
+| 组件 | 安装 | 端口 / 凭据 | 管理方式 |
+|---|---|---|---|
+| PostgreSQL 17 | `brew install postgresql@17` | `localhost:5432`，用户=系统用户名，无密码，库 `videomaker` | `brew services start/stop postgresql@17` |
+| Redis 8 | `brew install redis` | `localhost:6379` | `brew services start/stop redis` |
+| MinIO | `brew install minio` | API `:9000`，控制台 `:9001`，`minioadmin / minioadmin` | `brew services start/stop minio`，数据目录 `/opt/homebrew/var/minio` |
+| FFmpeg / Cairo / Pango | `brew install ffmpeg cairo pango` | — | 可执行文件/动态库 |
+
+一键脚本：
+
+```bash
+scripts/services.sh setup    # 安装缺失的 brew 依赖
+scripts/services.sh start    # 启动 PG / Redis / MinIO，等待就绪，确保数据库 videomaker 存在
+scripts/services.sh status   # 查看服务与可达性
+scripts/services.sh stop     # 停止服务
+```
+
+应用端口：web `:3000`，API `:8000`（Swagger：`http://localhost:8000/docs`）。
+
+## 7. 关键约定
+
+- **时间单位**：Scene DSL 中所有时间字段统一为秒；fps 固定 30（`apps/render/src/SceneComposition.tsx` 的 `FPS`）。
+- **DSL 版本**：`DSL_VERSION = "1.0"`，`dsl_version` 字段随 Schema 变更提升。
+- **组件坐标系**：组件在自身局部坐标系以 `(0,0)` 为左上角绘制；位移、缩放（以中心为原点）、透明度由 `SceneRenderer` 根据 `ElementState` 统一施加。
+- **校验失败反馈**：`parseScene` 返回 `[{ path, message }]`，可直接回传给 LLM 修复；Remotion 合成在 `calculateMetadata` 阶段校验，不合法即报具体字段错误。
+- **配置**：`apps/api/.env.example` 为模板，实际 `.env` 已 gitignore。
+
+## 8. 已知事项与后续
+
+1. **Python 侧 DSL 校验**：已由 `apps/api/app/schemas/scene.py` 以 pydantic 镜像实现（结构 + 参数范围 + 交叉校验），与 zod Schema 手工同步；两侧任一修改必须同步另一侧（后续可考虑从 zod 导出 JSON Schema 自动生成）。
+2. **Alembic**：`apps/api/migrations/`，`uv run alembic upgrade head` 应用。
+3. **Remotion 接入后端**：Celery 任务 `videomaker.export_project` 逐分镜调用 Remotion CLI（`apps/render`，props 含 scene / audioSrc / subtitles），FFmpeg concat 拼接；分镜片段按内容哈希缓存在 `renders/shots/`，实现局部重渲。
+4. **shadcn 在线初始化失败**：`shadcn init` 对 `ui.shadcn.com` 的请求在当前网络下超时，已手工落地等价配置（`components.json`、`src/lib/utils.ts`、`globals.css` 主题）。工作台 UI 目前是手写 Tailwind 组件；后续 `shadcn add <component>` 需要网络可达。
+5. **ESLint peer 警告**：`eslint-config-next@16.5.2` 的 peer 声明未覆盖 ESLint 10（create-next-app 模板自带），仅警告，不影响 lint。
+6. **Manim 上游警告**：`screeninfo 0.8.1` 在 Python 3.12 下有一条 `DeprecationWarning`，不影响渲染。Manim 已可运行，尚未接入场景管线（按 PRD 作为素材嵌入）。
+7. **链式 move**：动画按 start 升序从当前状态插值，首尾相接的 move 可链式衔接；重叠动画以后开始者为准（近似）。
+8. **公式渲染**：第一阶段 `formula` 使用 Unicode 数学符号文本；KaTeX 渲染待后续接入（需处理 SVG/foreignObject 与 Remotion 字体加载）。
+9. **图片元素**：`image` 通过 SVG `<image>` 加载远程 URL，Remotion 不会自动等待图片加载完成，正式使用前需接入 `delayRender`。
+10. **Mock 导演**：`LLM_API_KEY` 为空时自动切换为确定性 Mock（按分镜序号轮换曲线 / 流程图 / 图表三类场景），用于开发与测试；界面与 API 响应中的 `llm_provider` 字段标明来源。
+11. **Next 生成文件**：已在 `apps/web/next.config.ts` 关闭 `agentRules`，避免在子目录生成与根目录冲突的 `AGENTS.md`。
+12. **数据模型简化**：第一阶段未建独立 Script 表（分镜直接挂在 Project 下），Asset / AudioTrack / Template 表待后续阶段。
+13. **LLM 延迟与重试**：真实 GLM（glm-5.3-flash）单次场景生成约 45s，分镜生成并发 3 路；HTTP 超时 240s，超时 / 5xx / 429 带退避重试 2 次（`LLM_TIMEOUT`、`LLM_MAX_RETRIES` 可调）。真实测试中偶发首版 `ticks` 非整数，由修复重试自动纠正。
+14. **渲染质量（第一阶段验收观察）**：刻度采用 nice step、文本按字符宽度换行、公式单行自动缩放已在引擎层修复；LLM 偶尔会把元素贴在坐标系刻度区，已通过提示词约束，仍建议在工作台预览后用「AI 修改」微调。
+15. **JSON 列持久化**：SQLAlchemy 不跟踪 JSON 列的原地修改，所有对 `shot.scene` 的更新都通过整体重新赋值完成（见 `_sync_scene_duration` 及其回归测试）。

@@ -1,0 +1,79 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api import health_router
+from app.api.projects import router as projects_router
+from app.api.render_jobs import router as render_jobs_router
+from app.api.shots import router as shots_router
+from app.core.config import get_settings
+from app.services.llm import LLMError
+from app.services.projects import NotFoundError, SceneValidationError
+from app.services.storage import get_storage
+from app.services.tts import TTSError
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        await asyncio.to_thread(get_storage().ensure_bucket)
+    except Exception as error:  # noqa: BLE001 - 存储不可用不应阻止 API 启动，健康检查会暴露问题
+        logger.warning("MinIO 暂不可用，跳过 bucket 初始化：%s", error)
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    application = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
+    )
+
+    application.include_router(health_router, prefix="/api")
+    application.include_router(projects_router)
+    application.include_router(shots_router)
+    application.include_router(render_jobs_router)
+
+    @application.exception_handler(NotFoundError)
+    async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @application.exception_handler(SceneValidationError)
+    async def _scene_invalid(_: Request, exc: SceneValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": {
+                    "message": "Scene DSL 校验失败",
+                    "issues": [i.as_dict() for i in exc.issues],
+                }
+            },
+        )
+
+    @application.exception_handler(ValueError)
+    async def _bad_request(_: Request, exc: ValueError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @application.exception_handler(LLMError)
+    async def _llm_error(_: Request, exc: LLMError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": f"LLM 调用失败：{exc}"})
+
+    @application.exception_handler(TTSError)
+    async def _tts_error(_: Request, exc: TTSError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": f"配音失败：{exc}"})
+
+    return application
+
+
+app = create_app()

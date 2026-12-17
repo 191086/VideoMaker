@@ -1,0 +1,38 @@
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# build output
+dist/
+*.tsbuildinfo
+/apps/render/build/
+
+# env
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# local runtime data (Homebrew services / renders)
+.minio-data/
+renders/
+
+# misc
+.DS_Store
+*.log
+# Remotion 渲染期间临时写入的音频
+/apps/render/public/audio/*
+!/apps/render/public/audio/.gitkeep
+
+# Next.js dev 会在 apps/web 下自动生成的 agent 规则文件（仓库根目录已有 AGENTS.md）
+apps/web/AGENTS.md

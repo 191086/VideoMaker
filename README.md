@@ -1,0 +1,114 @@
+# 算法片场（Algorithm Studio）
+
+AI 算法内容视频创作工作台。产品定义见 `docs/PRD.md`，技术栈与架构决策见 `docs/tech-stack.md`。
+
+当前进度：**第一阶段垂直切片已打通**——输入算法主题 → AI 策划 / 脚本 / 分镜（Scene DSL）→ 工作台预览与编辑（撤销重做、元素参数、AI 自然语言修改、字幕）→ AI 配音（edge-tts）→ Remotion 渲染 + FFmpeg 拼接 → 导出 1080×1920 MP4。
+
+## 仓库结构
+
+```text
+apps/web        Next.js 创作工作台（SPA）：项目列表、分镜、画布预览、检查器
+apps/api        FastAPI 业务服务 + Celery worker（Python 3.12，uv 管理）
+apps/render     Remotion 合成：Scene + 旁白音频 + 字幕 → 分镜 MP4
+packages/scene-dsl   Scene DSL Schema（zod）与 TS 类型
+packages/animation   动画组件注册表 + SceneRenderer + 字幕层（web 预览与成片同源）
+scripts/services.sh  Homebrew 服务管理（替代 docker-compose）
+```
+
+## 首次启动
+
+前置：macOS + Homebrew。本机不使用 Docker。
+
+```bash
+# 1. 系统依赖（node / pnpm / uv / postgresql@17 / redis / minio / ffmpeg / cairo / pango）
+scripts/services.sh setup
+
+# 2. 启动 PostgreSQL、Redis、MinIO，并创建数据库 videomaker
+scripts/services.sh start
+
+# 3. 前端依赖
+pnpm install
+
+# 4. 后端依赖、环境配置与数据库迁移
+cd apps/api && cp .env.example .env && uv sync && uv run alembic upgrade head && cd ../..
+```
+
+### 配置 LLM
+
+编辑 `apps/api/.env`：
+
+```dotenv
+LLM_PROVIDER=auto                                   # auto：有 key 走真实接口，否则使用 mock 导演
+LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 兼容接口（默认智谱 GLM）
+LLM_API_KEY=<你的 key>
+LLM_MODEL=glm-5.3-flash
+TTS_VOICE=zh-CN-XiaoxiaoNeural                      # xiaoxiao / xiaoyi / yunxi / yunyang
+```
+
+验证连通性（会真实调用一次策划与一个分镜场景）：
+
+```bash
+cd apps/api && uv run python -m scripts.llm_smoke
+```
+
+跑第一阶段验收（「梯度下降」→ 策划 → 脚本 → 分镜 → 配音 → 导出 MP4，约 5 分钟）：
+
+```bash
+cd apps/api && uv run python -m scripts.acceptance                   # 全新项目
+uv run python -m scripts.acceptance --resume <project_id>          # 从已有项目继续
+```
+
+真实 LLM 的典型耗时（glm-5.3-flash）：策划 ~20s、脚本 ~40s、6 个分镜并发 ~4 分钟、配音 ~30s、导出 ~40s。
+
+没有 key 时系统自动使用 **Mock 导演**（界面上会标注），可完整跑通全链路，便于开发与测试。
+
+## 日常开发
+
+```bash
+pnpm dev        # web :3000 + api :8000
+pnpm worker     # Celery worker：导出任务（Remotion 渲染 + FFmpeg 拼接）
+```
+
+打开 `http://localhost:3000`：新建项目 → 生成策划 → 生成脚本 → 生成分镜 → （可选）AI 配音 → 导出 MP4。API 文档在 `http://localhost:8000/docs`。
+
+| 命令 | 说明 |
+|---|---|
+| `pnpm dev` / `pnpm dev:web` / `pnpm dev:api` | 启动前端 / 后端开发服务 |
+| `pnpm worker` | 启动 Celery worker |
+| `pnpm build` / `pnpm typecheck` / `pnpm lint` | 构建、类型检查、lint |
+| `cd apps/api && uv run pytest` / `uv run ruff check app tests` | 后端测试 / lint |
+| `cd apps/api && uv run python -m scripts.acceptance` | 第一阶段验收全流程（真实 LLM） |
+| `cd apps/api && uv run alembic revision --autogenerate -m "..."` | 新增数据库迁移 |
+| `pnpm render:studio` | 打开 Remotion Studio 预览合成 |
+| `scripts/services.sh status` / `stop` | 查看 / 停止本地服务 |
+
+## 工作流与数据
+
+```text
+Project ──1:N── Shot（分镜：旁白 / 画面描述 / 当前 Scene DSL / 配音 / 字幕）
+                    └──1:N── SceneVersion（每次 AI 生成、AI 修改、用户修改都留版本）
+Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希缓存，改一个分镜只重渲一个）
+```
+
+- LLM 只产出受 Schema 约束的 Scene JSON；校验失败时把字段错误回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
+- 画布预览与成片使用同一个 `SceneRenderer`（`packages/animation`），字幕层同样共用，保证预览一致。
+- 分镜旁白修改后，旧配音与字幕自动失效，需要重新配音。
+
+## Scene DSL
+
+最小示例与字段说明见 `packages/scene-dsl/src/schema.ts`（TS，前端与渲染引擎的事实来源）与 `apps/api/app/schemas/scene.py`（Python 校验镜像）。校验入口：`parseScene()` / `validate_scene()`，失败时返回 `[{ path, message }]`。
+
+可用元素：`text` `formula` `bounding_box` `shape` `arrow` `coordinate_system` `function_curve` `flowchart` `bar_chart` `matrix` `image`；动画：`move` `scale` `fade_in` `fade_out` `highlight` `draw` `text_change`。
+
+```json
+{
+  "scene_id": "shot_001",
+  "title": "IoU 基本原理",
+  "duration": 8,
+  "canvas": { "width": 1080, "height": 1920 },
+  "elements": [
+    { "id": "box_a", "type": "bounding_box", "props": { "x": 200, "y": 400, "width": 300, "height": 300 } }
+  ],
+  "animations": [{ "type": "fade_in", "target": "box_a", "start": 0, "end": 0.8 }]
+}
+```

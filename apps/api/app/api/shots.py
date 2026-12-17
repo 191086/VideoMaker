@@ -1,0 +1,51 @@
+from fastapi import APIRouter, Depends, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_db
+from app.schemas.api import AIEditRequest, ShotOut, ShotUpdate, TTSRequest
+from app.services import projects as svc
+from app.services.storage import get_storage
+
+router = APIRouter(prefix="/api/shots", tags=["shots"])
+
+
+@router.patch("/{shot_id}", response_model=ShotOut)
+async def update_shot(shot_id: str, payload: ShotUpdate, db: AsyncSession = Depends(get_db)):
+    return await svc.update_shot(db, shot_id, payload)
+
+
+@router.delete("/{shot_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_shot(shot_id: str, db: AsyncSession = Depends(get_db)):
+    await svc.delete_shot(db, shot_id)
+
+
+@router.post("/{shot_id}/ai-edit", response_model=ShotOut)
+async def ai_edit_scene(shot_id: str, payload: AIEditRequest, db: AsyncSession = Depends(get_db)):
+    shot, issues = await svc.ai_edit_scene(db, shot_id, payload.instruction)
+    if issues:
+        from app.services.projects import SceneValidationError
+
+        raise SceneValidationError(issues)
+    return shot
+
+
+@router.post("/{shot_id}/tts", response_model=ShotOut)
+async def tts_shot(
+    shot_id: str, payload: TTSRequest | None = None, db: AsyncSession = Depends(get_db)
+):
+    return await svc.tts_shot(db, shot_id, payload.voice if payload else None)
+
+
+@router.get("/{shot_id}/audio")
+async def get_shot_audio(shot_id: str, db: AsyncSession = Depends(get_db)):
+    shot = await svc.get_shot(db, shot_id)
+    if not shot.audio_key:
+        raise ValueError("该分镜还没有配音")
+    storage = get_storage()
+    stat = storage.stat(shot.audio_key)
+    return StreamingResponse(
+        storage.open_stream(shot.audio_key),
+        media_type="audio/mpeg",
+        headers={"Content-Length": str(stat.size), "Cache-Control": "no-store"},
+    )

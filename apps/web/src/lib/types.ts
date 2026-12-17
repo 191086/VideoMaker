@@ -1,0 +1,66 @@
+import type { Scene } from "@videomaker/scene-dsl";
+import type { SubtitleCue } from "@videomaker/animation";
+
+/** 与 apps/api/app/schemas/api.py 的响应结构保持一致（snake_case）。 */
+
+export type ProjectStatus = "draft" | "planned" | "scripted" | "storyboarded" | "exported";
+
+export interface Plan {
+  title: string;
+  core_points: string[];
+  outline: { title: string; goal: string }[];
+  target_duration: number;
+}
+
+export interface SceneIssue {
+  path: string;
+  message: string;
+}
+
+export interface Shot {
+  id: string;
+  project_id: string;
+  order_index: number;
+  title: string;
+  narration: string;
+  visual: string;
+  duration: number;
+  scene: Scene | null;
+  scene_version: number;
+  dsl_status: "none" | "ok" | "error";
+  dsl_errors: SceneIssue[] | null;
+  has_audio: boolean;
+  audio_duration: number | null;
+  voice: string | null;
+  subtitles: SubtitleCue[] | null;
+  updated_at: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  topic: string;
+  audience: string | null;
+  status: ProjectStatus;
+  plan: Plan | null;
+  llm_provider: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectDetail extends Project {
+  shots: Shot[];
+}
+
+export type RenderJobStatus = "pending" | "running" | "succeeded" | "failed";
+
+export interface RenderJob {
+  id: string;
+  project_id: string;
+  status: RenderJobStatus;
+  progress: number;
+  current_step: string | null;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+}

@@ -1,0 +1,76 @@
+"""LLM 客户端抽象：OpenAI 兼容接口（GLM 等）与用于开发/测试的 Mock。"""
+
+from __future__ import annotations
+
+import json
+from typing import Protocol
+
+from app.core.config import get_settings
+
+
+class LLMError(Exception):
+    """LLM 调用失败（网络、鉴权、限流等）。"""
+
+
+class LLMParseError(LLMError):
+    """LLM 输出不是合法 JSON。"""
+
+
+class LLMClient(Protocol):
+    provider: str
+
+    async def complete_json(
+        self,
+        *,
+        task: str,
+        system: str,
+        payload: dict,
+        temperature: float = 0.4,
+    ) -> dict: ...
+
+
+def extract_json(text: str) -> dict:
+    """从模型输出中提取第一个 JSON 对象，容忍 ```json 代码块与前后说明文字。"""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.strip("`")
+        if stripped.lower().startswith("json"):
+            stripped = stripped[4:]
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if start == -1 or end <= start:
+        raise LLMParseError(f"LLM 输出中没有 JSON 对象：{text[:200]!r}")
+    try:
+        data = json.loads(stripped[start : end + 1])
+    except json.JSONDecodeError as error:
+        raise LLMParseError(f"LLM 输出的 JSON 无法解析：{error}") from error
+    if not isinstance(data, dict):
+        raise LLMParseError("LLM 输出的 JSON 不是对象")
+    return data
+
+
+def _user_message(payload: dict) -> str:
+    return (
+        "输入数据（JSON）：\n```json\n"
+        f"{json.dumps(payload, ensure_ascii=False, indent=1)}\n```\n\n"
+        "请只输出一个 JSON 对象，不要输出任何其他文字。"
+    )
+
+
+def get_llm() -> LLMClient:
+    from app.services.llm.mock import MockLLMClient
+    from app.services.llm.openai_compatible import OpenAICompatibleClient
+
+    settings = get_settings()
+    provider = settings.llm_provider
+    if provider == "mock":
+        return MockLLMClient()
+    if provider == "openai_compatible" or (provider == "auto" and settings.llm_api_key):
+        return OpenAICompatibleClient(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model=settings.llm_model,
+            timeout=settings.llm_timeout,
+            max_retries=settings.llm_max_retries,
+        )
+    return MockLLMClient()
