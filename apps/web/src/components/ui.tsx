@@ -63,11 +63,15 @@ export function Textarea({ className, ...rest }: TextareaHTMLAttributes<HTMLText
   return <textarea className={cn(fieldClass, "py-2.5", className)} {...rest} />;
 }
 
+/** 下拉框：原生箭头贴边且位置不可控，改用 appearance-none + 绝对定位的 chevron。 */
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cn(fieldClass, "cursor-pointer pr-8", className)} {...rest}>
-      {children}
-    </select>
+    <span className={cn("relative block", className)}>
+      <select className={cn(fieldClass, "cursor-pointer appearance-none pr-9")} {...rest}>
+        {children}
+      </select>
+      <Icon name="down" size={16} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
+    </span>
   );
 }
 
