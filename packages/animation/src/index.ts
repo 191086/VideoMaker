@@ -2,6 +2,8 @@ import "./builtins";
 
 export { SceneRenderer } from "./SceneRenderer";
 export type { SceneRendererProps } from "./SceneRenderer";
+export { translateElement } from "./edit";
+export type { Point } from "./edit";
 export { SubtitleLayer, activeCue } from "./subtitles";
 export type { SubtitleCue } from "./subtitles";
 export { registerElement, getElementComponent, listElementComponents, elementBounds } from "./registry";

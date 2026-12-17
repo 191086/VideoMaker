@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { SceneRenderer, sampleScene } from "@videomaker/animation";
+import { SceneRenderer, sampleScene, type Point } from "@videomaker/animation";
 import { api } from "@/lib/api";
 import type { Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -10,6 +10,10 @@ interface ScenePlayerProps {
   shot: Shot | null;
   selectedElementId: string | null;
   onSelectElement: (id: string) => void;
+  /** 拖动开始（位移已超过阈值）：用于让宿主选中被拖元素。 */
+  onDragStartElement?: (id: string) => void;
+  /** 拖动结束：提交累计位移（画布坐标）。 */
+  onDragElement: (id: string, delta: Point) => void;
 }
 
 const FALLBACK_SCENE = sampleScene;
@@ -20,7 +24,7 @@ export function ScenePlayer(props: ScenePlayerProps) {
   return <PlayerInner key={props.shot?.id ?? "none"} {...props} />;
 }
 
-function PlayerInner({ shot, selectedElementId, onSelectElement }: ScenePlayerProps) {
+function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement }: ScenePlayerProps) {
   const scene = shot?.scene ?? FALLBACK_SCENE;
   const duration = shot?.scene ? shot.scene.duration : 0;
   // 选中分镜时显示末帧（完整画面），按播放时从头开始。
@@ -76,6 +80,12 @@ function PlayerInner({ shot, selectedElementId, onSelectElement }: ScenePlayerPr
               subtitles={shot.subtitles ?? undefined}
               selectedElementId={selectedElementId ?? undefined}
               onElementClick={onSelectElement}
+              onElementDragStart={(id) => {
+                // 播放中拖动会让元素自己走位，先暂停再拖。
+                setPlaying(false);
+                onDragStartElement?.(id);
+              }}
+              onElementDragEnd={onDragElement}
             />
           ) : (
             <div className="flex h-full w-[280px] items-center justify-center text-sm text-slate-500">选择或新增一个分镜</div>

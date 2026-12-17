@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import type { SubtitleCue } from "@videomaker/animation";
+import { translateElement, type Point, type SubtitleCue } from "@videomaker/animation";
 import { parseScene, type Scene, type SceneInput, type SceneIssue } from "@videomaker/scene-dsl";
 import { ApiError, api } from "@/lib/api";
 import { useHistory, useUndoShortcuts } from "@/lib/history";
@@ -215,6 +215,14 @@ export function Workbench({ projectId }: { projectId: string }) {
       patchShot({ subtitles: cues });
     },
     [patchShot],
+  );
+
+  // 画布拖动：整条运动轨迹随元素平移，一次拖动 = 一条撤销记录 + 一次自动保存。
+  const dragElement = useCallback(
+    (elementId: string, delta: Point) => {
+      mutateScene((scene) => translateElement(scene as Scene, elementId, delta));
+    },
+    [mutateScene],
   );
 
   const aiEdit = useCallback(
@@ -451,6 +459,8 @@ export function Workbench({ projectId }: { projectId: string }) {
             shot={selectedShot}
             selectedElementId={selectedElementId}
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
+            onDragStartElement={setSelectedElementId}
+            onDragElement={dragElement}
           />
         </section>
 
