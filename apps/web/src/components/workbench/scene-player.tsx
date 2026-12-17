@@ -57,14 +57,23 @@ function SafeAreaGuides({ width, height }: { width: number; height: number }) {
   );
 }
 
+/** 把画面时间轴的位置同步到配音音频；音频未加载完或比画面短时，钳在音频末尾之前。 */
+function syncAudioTime(audio: HTMLAudioElement, time: number) {
+  if (!audio.duration || !Number.isFinite(audio.duration)) return;
+  audio.currentTime = Math.min(time, Math.max(audio.duration - 0.01, 0));
+}
+
 function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement, guides, onToggleGuides }: PlayerProps) {
   const scene = shot?.scene ?? FALLBACK_SCENE;
   const duration = shot?.scene ? shot.scene.duration : 0;
+  const shotId = shot?.id;
+  const hasAudio = shot?.has_audio ?? false;
   // 选中分镜时显示末帧（完整画面），按播放时从头开始。
   const [time, setTime] = useState(duration);
   const [playing, setPlaying] = useState(false);
   const timeRef = useRef(duration);
   const lastRef = useRef<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
 
   useEffect(() => {
     if (!playing) {
@@ -79,6 +88,12 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
       lastRef.current = now;
       if (timeRef.current >= duration) {
         timeRef.current = 0;
+        // 画面循环时配音一起回到起点；配音若已自然播完（ended），重置位置后要重新触发播放。
+        const audio = audioRef.current;
+        if (audio) {
+          audio.currentTime = 0;
+          audio.play().catch(() => {});
+        }
       }
       setTime(timeRef.current);
       raf = requestAnimationFrame(tick);
@@ -87,15 +102,36 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
     return () => cancelAnimationFrame(raf);
   }, [playing, duration]);
 
+  // audioUrl 带防缓存时间戳，按分镜标量依赖设置一次即可：播放中每帧重渲染，
+  // src 属性若随之重算会让 audio 不断重新加载、永远播不出声。
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !hasAudio || !shotId) return;
+    audio.src = api.audioUrl(shotId);
+  }, [hasAudio, shotId]);
+
+  // 预览 = 画面 + 旁白配音，与成片一致；音频缺失或加载失败时静默降级为纯画面。
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (playing) {
+      syncAudioTime(audio, timeRef.current);
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [playing]);
+
   const seek = (value: number) => {
     timeRef.current = value;
     setTime(value);
+    const audio = audioRef.current;
+    if (audio) syncAudioTime(audio, value);
   };
 
   const togglePlay = () => {
     if (!playing && timeRef.current >= duration) {
-      timeRef.current = 0;
-      setTime(0);
+      seek(0);
     }
     setPlaying((p) => !p);
   };
@@ -163,11 +199,8 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
           <Icon name="frame" />
         </button>
       </div>
-      {shot?.has_audio ? (
-        <div className="mt-2 flex items-center text-xs text-muted">
-          <audio controls src={api.audioUrl(shot.id)} aria-label="分镜旁白" className="h-8 flex-1" preload="none" />
-        </div>
-      ) : null}
+      {/* 配音随主时间轴播放（见上方联动逻辑），原生 audio 控件不再单独露出。 */}
+      {shot?.has_audio ? <audio ref={audioRef} preload="auto" className="hidden" aria-label="分镜旁白" /> : null}
     </div>
   );
 }
