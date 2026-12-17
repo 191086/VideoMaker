@@ -1,50 +1,71 @@
 # AGENTS.md — 算法片场（Algorithm Studio）
 
-AI 算法内容视频创作工作台：输入算法主题 → AI 策划 / 脚本 / 分镜（Scene DSL）→ 工作台预览编辑 → AI 配音（edge-tts）→ Remotion 渲染 + FFmpeg 拼接导出 1080×1920 MP4。第一阶段垂直切片已打通。
+AI 算法内容视频创作工作台：输入算法主题 → AI 策划 / 脚本 / 分镜（Scene DSL）→ 工作台预览编辑 → AI 配音（edge-tts）→ Remotion 渲染 + FFmpeg 拼接 → 导出 1080×1920 MP4。
 
-深入资料：`docs/PRD.md`（产品定义）、`docs/tech-stack.md`（选型与架构决策，含已知事项清单）、`README.md`（启动与验收流程）。
+详细文档：产品定义 `docs/PRD.md`；技术栈与架构决策 `docs/tech-stack.md`；启动与验收流程 `README.md`。本仓库只维护根级这一份 agent 指令，不创建嵌套副本。
+
+## 仓库结构
+
+pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管理）。
+
+| 目录 | 职责 |
+|---|---|
+| `apps/web` | Next.js 创作工作台（React 19 + Tailwind 4），端口 3000 |
+| `apps/api` | FastAPI 业务服务 + Celery worker，端口 8000；代码在 `app/{api,services,schemas,models,workers,db,core}` |
+| `apps/render` | Remotion 合成：分镜 Scene + 配音 + 字幕 → MP4 |
+| `packages/scene-dsl` | Scene DSL zod Schema（TS），前后端契约的唯一事实来源 |
+| `packages/animation` | 动画组件注册表 + `SceneRenderer` + 字幕层，web 预览与成片共用 |
+| `scripts/services.sh` | Homebrew 本地服务管理（PostgreSQL / Redis / MinIO），本仓库不用 Docker |
 
 ## 常用命令
 
-| 用途 | 命令 |
+| 命令 | 用途 |
 |---|---|
-| 前端 + 后端 dev | `pnpm dev`（web :3000 + api :8000） |
-| Celery worker | `pnpm worker`（导出任务） |
-| TS 侧 build / typecheck / lint | `pnpm build` / `pnpm typecheck` / `pnpm lint` |
-| 后端测试 / lint | `cd apps/api && uv run pytest`；`uv run ruff check app tests` |
-| 数据库迁移 | `uv run alembic upgrade head`；新增：`uv run alembic revision --autogenerate -m "..."` |
-| 本地基础设施 | `scripts/services.sh start\|stop\|status\|setup`（Homebrew 跑 PG / Redis / MinIO，**本机不用 Docker**） |
-| Remotion Studio | `pnpm render:studio` |
-| 全链路验收 | `cd apps/api && uv run python -m scripts.acceptance`（真实 LLM，约 5 分钟） |
+| `pnpm dev` | web :3000 + api :8000 并行启动 |
+| `pnpm worker` | Celery worker（导出任务：Remotion 渲染 + FFmpeg 拼接） |
+| `pnpm typecheck` / `pnpm lint` / `pnpm build` | 全 workspace 类型检查 / lint / 构建 |
+| `pnpm --filter @videomaker/api test` | 后端 pytest（`uv run pytest -q`） |
+| `pnpm --filter @videomaker/api check` | ruff check + ruff format --check + `import app.main` 冒烟（含 migrations） |
+| `pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
+| `pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
+| `pnpm render:studio` | Remotion Studio 预览合成 |
+| `scripts/services.sh start / stop / status` | 本地 PG / Redis / MinIO |
 
-Node ≥22 + pnpm@10；Python 3.12 由 uv 管理（`uv sync` 装依赖，`package = false` 直接源码运行）。后端配置在 `apps/api/.env`（模板 `.env.example`）；`LLM_API_KEY` 为空时自动回退确定性 Mock 导演。
+后端命令也可 `cd apps/api && uv run ...` 直接执行。LLM 连通性冒烟：`uv run python -m scripts.llm_smoke`；第一阶段验收全流程：`uv run python -m scripts.acceptance`（真实 LLM，约 5 分钟）。
 
-## 结构与依赖方向（只能单向）
+## 关键规则
 
-```text
-apps/web（Next.js 16 SPA，页面全为 client component）──► packages/animation ──► packages/scene-dsl
-apps/render（Remotion 4 合成）────────────────────────────────┘
-apps/api（FastAPI + SQLAlchemy async + Celery；Python，独立）
-```
+### Scene DSL（前后端契约）
 
-1. `packages/*` 不得依赖 `apps/*`；`animation` 不得依赖 `remotion` 或 `next`。
-2. `SceneRenderer`（`packages/animation`）是 `time`（秒）的纯函数：web 画布预览与 Remotion 成片消费同一实现，改动必须保证两边都可运行。
-3. 包以 TS 源码分发（`main` 指向 `src/index.ts`），由消费方转译（web 侧经 `transpilePackages`），无构建产物。
+- `packages/scene-dsl/src/schema.ts` 是唯一事实来源；修改它时必须同步 `apps/api/app/schemas/scene.py` 的 Python 校验模型，并提升 `DSL_VERSION`。
+- 新增元素组件需登记四处：`ELEMENT_PROP_SCHEMAS`、`elementSchema` 联合类型、`packages/animation` 的组件实现、`apps/api/app/schemas/scene.py`。
+- 时间字段单位统一为「秒」，fps 固定 30（`apps/render` 的 `FPS`），画布 1080×1920。
+- 校验入口 `parseScene()` / `validate_scene()`，失败返回 `[{ path, message }]`；该结构可直接回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
 
-## Scene DSL 双侧同步（最容易踩的坑）
+### 渲染与预览
 
-- 事实来源：`packages/scene-dsl/src/schema.ts`（zod）；Python 镜像：`apps/api/app/schemas/scene.py`（pydantic）。**任一侧改动必须手工同步另一侧**，两侧均有测试（`tests/test_scene_schema.py`）。
-- 新增元素 / 动画：在 `schema.ts` 的 `ELEMENT_PROP_SCHEMAS` + `elementSchema` 登记 Schema，在 `animation` 实现组件并 `registerElement` 注册。
-- 时间单位一律秒；fps 固定 30（`apps/render/src/SceneComposition.tsx`）；改 Schema 时同步提升 `DSL_VERSION`。
-- 校验失败返回 `[{ path, message }]`，该结构会直接回传给 LLM 做修复重试（最多 3 次），不要改变其形状。
-- 组件在自身局部坐标系以 (0,0) 为左上角绘制；位移 / 缩放（以中心为原点）/ 透明度由 `SceneRenderer` 统一施加。
+- web 预览与 Remotion 成片必须共用 `packages/animation` 的 `SceneRenderer` 与字幕层；不要在 `apps/web` 或 `apps/render` 内另写渲染逻辑。
+- 分镜旁白修改后，旧配音与字幕自动失效，需重新配音；不要绕过该状态判断。
 
-## 其他关键约定与已知坑
+### LLM
 
-- **JSON 列**：SQLAlchemy 不跟踪 `shot.scene` 的原地修改——更新必须整体重新赋值（见 `app/services/projects.py` 的 `_sync_scene_duration` 及回归测试）。
-- **数据模型**：Project 1:N Shot 1:N SceneVersion（每次 AI 生成、AI 修改、用户修改都留版本）；RenderJob 分镜片段按内容哈希缓存于 `renders/shots/`，改一个分镜只重渲一个；修改旁白后旧配音与字幕自动失效。
-- **Next.js**：SPA 模式（`cacheComponents: false`）；`next.config.ts` 已设 `agentRules: false` 以免在子目录生成冲突的 AGENTS.md，不要重新打开。
-- shadcn/ui 为手工落地配置（在线 init 超时）；工作台 UI 目前是手写 Tailwind 组件（`apps/web/src/components/ui.tsx`）。
-- LLM 走 OpenAI 兼容接口（httpx，超时 240s、超时/5xx/429 退避重试 2 次）；AI 编排是轻量自研工作流（pydantic + 显式步骤函数），暂不引入 LangGraph。
-- `image` 元素经 SVG `<image>` 加载远程 URL，Remotion 不等待图片加载完成，正式使用需接 `delayRender`。
-- ruff 行宽 100；`app/services/prompts.py`、`catalog.py`、`scripts/acceptance.py` 豁免 E501（自然语言长文本）。
+- LLM 只产出符合 Scene DSL 的 JSON，不生成可执行代码；提示词集中在 `apps/api/app/services/prompts.py`。
+- `LLM_API_KEY` 为空时自动切换确定性 Mock 导演，全链路可不依赖真实 key 开发测试；`llm_provider` 字段标明来源。
+
+### 数据库与持久化
+
+- Schema 变更一律走 Alembic 迁移；不要手改已应用的迁移文件，需要变更就新增迁移。
+- SQLAlchemy 不跟踪 JSON 列的原地修改：更新 `shot.scene` 必须整体重新赋值（见 `_sync_scene_duration` 及回归测试 `tests/test_shot_sync.py`）。
+
+### 工具链与环境
+
+- JS/TS 一律 pnpm（勿用 npm / yarn）；workspace 内部依赖写 `workspace:*`。
+- Python 一律 `uv run`，勿直接用 pip。
+- 本地依赖服务用 `scripts/services.sh` 管理，不使用 Docker / docker-compose。
+- `apps/api/.env` 从 `.env.example` 复制，已被 gitignore；不要提交任何密钥。
+
+## 完成前验证
+
+1. TS 侧改动：`pnpm typecheck && pnpm lint`。
+2. Python 侧改动：`pnpm --filter @videomaker/api test && pnpm --filter @videomaker/api check`。
+3. 改了 Scene DSL、动画组件或渲染管线：`pnpm render:studio` 目视确认，必要时跑 `uv run python -m scripts.acceptance` 验收全流程。
