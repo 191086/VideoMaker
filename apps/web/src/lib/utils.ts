@@ -4,3 +4,15 @@ import { twMerge } from "tailwind-merge";
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
+
+export function relativeTime(iso: string): string {
+  const elapsed = Math.max(0, Date.now() - new Date(iso).getTime());
+  if (elapsed < 3600_000) return "刚刚编辑";
+  if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3600_000)} 小时前`;
+  return `${Math.floor(elapsed / 86_400_000)} 天前`;
+}
+
+export function formatClock(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+  return `${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(Math.floor(safe % 60)).padStart(2, "0")}`;
+}

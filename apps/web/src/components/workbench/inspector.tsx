@@ -43,14 +43,14 @@ export function Inspector(props: InspectorProps) {
   }
 
   if (!shot) {
-    return <div className="p-4 text-sm text-slate-500">选择一个分镜后在这里编辑。</div>;
+    return <div className="p-4 text-sm text-muted">选择一个分镜后在这里编辑。</div>;
   }
 
   const element = shot.scene?.elements.find((e) => e.id === selectedElementId) ?? null;
 
   return (
     <div className="flex h-full flex-col">
-      <div className="mb-3 flex gap-1 rounded-lg bg-slate-900 p-1 text-xs">
+      <div className="mb-3 flex gap-1 rounded-lg bg-background p-1 text-xs">
         {(
           [
             ["shot", "分镜"],
@@ -63,7 +63,7 @@ export function Inspector(props: InspectorProps) {
             key={key}
             type="button"
             onClick={() => setTab(key)}
-            className={cn("flex-1 rounded-md px-2 py-1.5", tab === key ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200")}
+            className={cn("flex-1 rounded-md px-2 py-1.5", tab === key ? "bg-hover text-ink" : "text-muted hover:text-ink")}
           >
             {label}
           </button>
@@ -120,7 +120,7 @@ export function Inspector(props: InspectorProps) {
                 onChangeAnimations={props.onChangeAnimations}
               />
             ) : (
-              <p className="text-xs text-slate-500">该分镜还没有场景，或尚未选择元素。</p>
+              <p className="text-xs text-muted/70">该分镜还没有场景，或尚未选择元素。</p>
             )}
           </>
         ) : null}
@@ -163,8 +163,8 @@ function ShotTab({
           onChange={(e) => onPatchShot({ duration: Math.max(1, Number(e.target.value) || 1) })}
         />
       </Field>
-      <div className="rounded-lg border border-slate-800 p-3">
-        <div className="mb-2 text-xs font-medium text-slate-400">配音</div>
+      <div className="rounded-lg border border-line bg-background p-3">
+        <div className="mb-2 text-xs font-medium text-muted">配音</div>
         <div className="flex items-center gap-2">
           <Select value={voice} onChange={(e) => setVoice(e.target.value)} className="flex-1">
             {TTS_VOICES.map((v) => (
@@ -177,11 +177,11 @@ function ShotTab({
             {shot!.has_audio ? "重新配音" : "生成配音"}
           </Button>
         </div>
-        <p className="mt-2 text-xs text-slate-500">
+        <p className="mt-2 text-xs text-muted/70">
           {shot!.has_audio ? `已配音 ${shot!.audio_duration?.toFixed(1) ?? "?"}s · ${shot!.voice ?? ""}` : "尚未配音"}
         </p>
       </div>
-      <p className="text-xs text-slate-500">场景版本 v{shot!.scene_version} · 最近保存 {new Date(shot!.updated_at).toLocaleTimeString()}</p>
+      <p className="text-xs text-muted/70">场景版本 v{shot!.scene_version} · 最近保存 {new Date(shot!.updated_at).toLocaleTimeString()}</p>
     </>
   );
 }
@@ -245,10 +245,10 @@ function ElementEditor({ element, scene, onChangeProps, onDelete, onChangeAnimat
 
   return (
     <>
-      <div className="rounded-lg border border-slate-800 p-3">
+      <div className="rounded-lg border border-line bg-background p-3">
         <div className="mb-3 flex items-center justify-between">
-          <span className="font-mono text-xs text-slate-400">
-            {element.id} <span className="text-slate-500">· {element.type}</span>
+          <span className="font-mono text-xs text-muted">
+            {element.id} <span className="text-muted/70">· {element.type}</span>
           </span>
           <Button size="sm" variant="danger" onClick={onDelete}>
             删除元素
@@ -317,11 +317,11 @@ function ElementEditor({ element, scene, onChangeProps, onDelete, onChangeAnimat
         </div>
 
         <details className="mt-3" open>
-          <summary className="cursor-pointer text-xs text-slate-400">动画（{animations.length}）· JSON，失焦后应用</summary>
+          <summary className="cursor-pointer text-xs text-muted">动画（{animations.length}）· JSON，失焦后应用</summary>
           <Textarea rows={Math.min(14, Math.max(4, animText.split("\n").length))} className="mt-2 font-mono text-[11px]" value={animText} onChange={(e) => setAnimText(e.target.value)} onBlur={applyAnimations} />
         </details>
       </div>
-      <p className="text-xs text-slate-500">提示：更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
+      <p className="text-xs text-muted/70">提示：更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
     </>
   );
 }
@@ -349,7 +349,7 @@ function AiTab({ onAiEdit, busy }: { onAiEdit: (instruction: string) => Promise<
 
   return (
     <>
-      <p className="text-xs text-slate-400">用自然语言描述要修改的内容，AI 会在当前场景基础上修改并通过 Schema 校验；失败时保留原场景。</p>
+      <p className="text-xs text-muted">用自然语言描述要修改的内容，AI 会在当前场景基础上修改并通过 Schema 校验；失败时保留原场景。</p>
       <Textarea rows={5} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：把标题改成红色" />
       <div className="flex flex-wrap gap-1">
         {examples.map((example) => (
@@ -357,7 +357,7 @@ function AiTab({ onAiEdit, busy }: { onAiEdit: (instruction: string) => Promise<
             key={example}
             type="button"
             onClick={() => setInstruction(example)}
-            className="rounded-full border border-slate-700 px-2 py-0.5 text-xs text-slate-400 hover:border-slate-500 hover:text-slate-200"
+            className="rounded-full border border-line px-2 py-0.5 text-xs text-muted hover:bg-hover hover:text-ink"
           >
             {example}
           </button>
@@ -380,13 +380,13 @@ function SubtitlesTab({ shot, onChangeSubtitles }: { shot: Shot; onChangeSubtitl
   const update = (index: number, patch: Partial<SubtitleCue>) => onChangeSubtitles(cues.map((c, i) => (i === index ? { ...c, ...patch } : c)));
   return (
     <>
-      <p className="text-xs text-slate-400">
+      <p className="text-xs text-muted">
         配音时自动按旁白切分；可以单独修改文字和时间。{shot.has_audio ? "" : "（尚未配音，暂无字幕）"}
       </p>
-      {cues.length === 0 ? <p className="text-xs text-slate-500">暂无字幕条目。</p> : null}
+      {cues.length === 0 ? <p className="text-xs text-muted/70">暂无字幕条目。</p> : null}
       <div className="space-y-2">
         {cues.map((cue, index) => (
-          <div key={index} className="rounded-lg border border-slate-800 p-2">
+          <div key={index} className="rounded-lg border border-line bg-background p-2">
             <Input value={cue.text} onChange={(e) => update(index, { text: e.target.value })} />
             <div className="mt-2 grid grid-cols-2 gap-2">
               <Field label="开始">

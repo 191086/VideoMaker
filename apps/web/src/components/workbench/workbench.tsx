@@ -7,7 +7,9 @@ import { parseScene, type Scene, type SceneInput, type SceneIssue } from "@video
 import { ApiError, api } from "@/lib/api";
 import { useHistory, useUndoShortcuts } from "@/lib/history";
 import type { ProjectDetail, RenderJob, Shot } from "@/lib/types";
-import { Alert, Badge, Button, ProgressBar, Spinner } from "@/components/ui";
+import { Alert, Badge, Button, ProgressBar, Spinner, iconButton } from "@/components/ui";
+import { Icon } from "@/components/icon";
+import { Shell } from "@/components/shell";
 import { Inspector } from "./inspector";
 import { ScenePlayer } from "./scene-player";
 import { ShotList } from "./shot-list";
@@ -317,47 +319,54 @@ export function Workbench({ projectId }: { projectId: string }) {
 
   if (loadError) {
     return (
-      <main className="mx-auto max-w-3xl px-6 py-10 text-slate-100">
-        <Alert tone="error">{loadError}</Alert>
-        <Link href="/" className="mt-4 inline-block text-sm text-indigo-400">
-          ← 返回项目列表
-        </Link>
-      </main>
+      <Shell>
+        <main className="mx-auto max-w-3xl px-6 py-10">
+          <Alert>{loadError}</Alert>
+          <Link href="/" className="mt-4 inline-flex items-center gap-2 text-sm text-accent-ink hover:underline">
+            <Icon name="back" size={16} /> 返回工作台
+          </Link>
+        </main>
+      </Shell>
     );
   }
 
   if (!project) {
     return (
-      <main className="flex h-screen items-center justify-center text-slate-400">
-        <Spinner className="h-6 w-6" />
-      </main>
+      <Shell>
+        <div className="flex h-screen items-center justify-center text-muted">
+          <Spinner className="h-6 w-6" />
+        </div>
+      </Shell>
     );
   }
 
   return (
-    <main className="flex h-screen flex-col bg-slate-950 text-slate-100">
-      <header className="flex items-center gap-3 border-b border-slate-800 px-4 py-2">
-        <Link href="/" className="text-slate-500 hover:text-slate-200" title="返回项目列表">
-          ←
+    <Shell>
+      <div className="flex h-screen flex-col">
+      <header className="flex min-h-[65px] flex-wrap items-center gap-2 border-b border-line px-4 sm:px-7 xl:px-9">
+        <Link href="/" className={iconButton} aria-label="返回工作台" title="返回工作台">
+          <Icon name="back" />
         </Link>
-        <div className="min-w-0">
-          <h1 className="truncate text-sm font-semibold">{project.name}</h1>
-          <p className="truncate text-xs text-slate-500">{project.topic}</p>
+        <div className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+          <Icon name="film" />
+          <span>编辑器</span>
+          <Icon name="right" size={14} className="text-muted" />
+          <span className="truncate text-muted">{project.name}</span>
         </div>
-        <Badge status={project.status} />
-        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">
+        <Badge status={project.status} className="ml-1" />
+        <span className="rounded bg-hover px-1.5 py-0.5 text-[11px] text-muted">
           {project.llm_provider === "mock" ? "Mock 导演" : "AI 导演"}
         </span>
-        <div className="ml-auto flex items-center gap-2">
-          {saveState === "saving" ? <span className="text-xs text-slate-500">保存中…</span> : null}
-          {saveState === "saved" ? <span className="text-xs text-emerald-400/80">已保存</span> : null}
-          <Button size="sm" variant="ghost" onClick={history.undo} disabled={!history.canUndo || !!busy} title="撤销 (⌘Z)">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          {saveState === "saving" ? <span className="text-xs text-muted">保存中…</span> : null}
+          {saveState === "saved" ? <span className="text-xs text-success/80">已保存</span> : null}
+          <Button size="sm" variant="ghost" onClick={history.undo} disabled={!history.canUndo || !!busy} title="撤销 (⌘Z)" aria-label="撤销">
             ↶
           </Button>
-          <Button size="sm" variant="ghost" onClick={history.redo} disabled={!history.canRedo || !!busy} title="重做 (⇧⌘Z)">
+          <Button size="sm" variant="ghost" onClick={history.redo} disabled={!history.canRedo || !!busy} title="重做 (⇧⌘Z)" aria-label="重做">
             ↷
           </Button>
-          <span className="mx-1 h-5 w-px bg-slate-800" />
+          <span className="mx-1 h-5 w-px bg-line" />
           <Button size="sm" variant="ghost" onClick={() => setShowPlan((v) => !v)}>
             策划
           </Button>
@@ -374,55 +383,60 @@ export function Workbench({ projectId }: { projectId: string }) {
             AI 配音
           </Button>
           <Button size="sm" variant="primary" onClick={exportVideo} loading={busy === "导出"} disabled={!!busy || shots.length === 0 || !!job}>
+            <Icon name="upload" size={15} />
             导出 MP4
           </Button>
         </div>
       </header>
 
       {error ? (
-        <div className="px-4 pt-3">
-          <Alert tone="error">
+        <div className="px-4 pt-3 sm:px-7 xl:px-9">
+          <Alert>
             <pre className="whitespace-pre-wrap font-sans">{error}</pre>
           </Alert>
         </div>
       ) : null}
 
       {job ? (
-        <div className="flex items-center gap-3 px-4 pt-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3 px-4 pt-3 text-xs sm:px-7 xl:px-9">
           {job.status === "succeeded" ? (
             <>
               <Badge status="succeeded" />
-              <a href={api.downloadUrl(job.id)} className="text-emerald-300 underline">
+              <a href={api.downloadUrl(job.id)} className="inline-flex items-center gap-1 text-success underline">
+                <Icon name="upload" size={14} />
                 下载 MP4
               </a>
-              <button type="button" className="text-slate-500 hover:text-slate-300" onClick={() => setJob(null)}>
-                关闭
+              <button type="button" className={iconButton} onClick={() => setJob(null)} aria-label="关闭">
+                <Icon name="close" size={15} />
               </button>
             </>
           ) : job.status === "failed" ? (
             <>
               <Badge status="failed" />
-              <span className="text-rose-300">{job.error}</span>
-              <button type="button" className="text-slate-500 hover:text-slate-300" onClick={() => setJob(null)}>
-                关闭
+              <span className="text-danger">{job.error}</span>
+              <button type="button" className={iconButton} onClick={() => setJob(null)} aria-label="关闭">
+                <Icon name="close" size={15} />
               </button>
             </>
           ) : (
             <>
               <Badge status={job.status} />
               <ProgressBar value={job.progress} className="max-w-xs" />
-              <span className="text-slate-400">{job.current_step}</span>
+              <span className="text-muted">{job.current_step}</span>
             </>
           )}
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)_360px] gap-4 p-4">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-4 xl:grid-cols-[280px_minmax(0,1fr)_360px]">
         <aside className="flex min-h-0 flex-col gap-3">
           {showPlan && project.plan ? (
-            <div className="max-h-[40%] overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs">
-              <div className="mb-1 font-medium text-slate-200">{project.plan.title}</div>
-              <ul className="list-disc pl-4 text-slate-400">
+            <div className="max-h-[40%] overflow-y-auto rounded-xl border border-line bg-panel p-3 text-xs">
+              <div className="mb-1 flex items-center gap-1.5 font-medium text-ink">
+                <Icon name="sparkle" size={13} className="text-accent-ink" />
+                {project.plan.title}
+              </div>
+              <ul className="list-disc pl-4 text-muted">
                 {project.plan.core_points.map((point, i) => (
                   <li key={i}>{point}</li>
                 ))}
@@ -430,8 +444,8 @@ export function Workbench({ projectId }: { projectId: string }) {
               <div className="mt-2 space-y-1">
                 {project.plan.outline.map((section, i) => (
                   <div key={i}>
-                    <span className="text-slate-300">{section.title}</span>
-                    <span className="text-slate-500"> — {section.goal}</span>
+                    <span className="text-ink/80">{section.title}</span>
+                    <span className="text-muted"> — {section.goal}</span>
                   </div>
                 ))}
               </div>
@@ -481,6 +495,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           />
         </aside>
       </div>
-    </main>
+      </div>
+    </Shell>
   );
 }

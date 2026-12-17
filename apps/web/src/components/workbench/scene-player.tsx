@@ -5,6 +5,8 @@ import { SceneRenderer, sampleScene, type Point } from "@videomaker/animation";
 import { api } from "@/lib/api";
 import type { Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { Icon } from "@/components/icon";
+import { iconButton } from "@/components/ui";
 
 interface ScenePlayerProps {
   shot: Shot | null;
@@ -68,8 +70,8 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex flex-1 items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-slate-950 p-4">
+    <div className="flex h-full flex-col rounded-xl border border-line bg-sidebar p-3">
+      <div className="flex flex-1 items-center justify-center overflow-hidden rounded-lg border border-line bg-[#1a1e20] p-4">
         <div className="h-full max-h-full">
           {shot ? (
             <SceneRenderer
@@ -88,19 +90,19 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
               onElementDragEnd={onDragElement}
             />
           ) : (
-            <div className="flex h-full w-[280px] items-center justify-center text-sm text-slate-500">选择或新增一个分镜</div>
+            <div className="flex h-full w-[280px] items-center justify-center text-sm text-muted">选择或新增一个分镜</div>
           )}
         </div>
       </div>
-      <div className="mt-3 flex items-center gap-3">
+      <div className="mt-3 flex items-center gap-2">
         <button
           type="button"
           onClick={togglePlay}
-          className={cn("flex h-9 w-9 items-center justify-center rounded-full bg-slate-800 text-sm hover:bg-slate-700", !shot && "opacity-40")}
+          className={cn(iconButton, "border border-line bg-panel hover:bg-hover", !shot && "opacity-40")}
           disabled={!shot}
           aria-label={playing ? "暂停" : "播放"}
         >
-          {playing ? "❚❚" : "▶"}
+          <Icon name={playing ? "pause" : "play"} />
         </button>
         <input
           type="range"
@@ -110,15 +112,15 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
           value={Math.min(time, duration)}
           onChange={(e) => seek(Number(e.target.value))}
           disabled={!shot}
-          className="flex-1"
+          className="min-h-11 min-w-0 flex-1 accent-accent"
           aria-label="时间轴"
         />
-        <span className="w-24 text-right font-mono text-xs text-slate-400">
+        <span className="w-28 text-right font-mono text-sm text-muted">
           {time.toFixed(2)}s / {duration.toFixed(2)}s
         </span>
       </div>
       {shot?.has_audio ? (
-        <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
+        <div className="mt-2 flex items-center gap-2 text-xs text-muted">
           <span>旁白</span>
           <audio controls src={api.audioUrl(shot.id)} className="h-8 flex-1" preload="none" />
         </div>
