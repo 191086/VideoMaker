@@ -28,6 +28,8 @@ __pycache__/
 renders/
 
 # misc
+.codegraph/
+.playwright-mcp/
 .DS_Store
 *.log
 # Remotion 渲染期间临时写入的音频
