@@ -9,7 +9,7 @@ import { useHistory, useUndoShortcuts } from "@/lib/history";
 import type { ProjectDetail, RenderJob, Shot } from "@/lib/types";
 import { Alert, Badge, Button, ProgressBar, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
-import { Shell } from "@/components/shell";
+import { Shell, SidebarMenuButton } from "@/components/shell";
 import { Inspector } from "./inspector";
 import { ScenePlayer } from "./scene-player";
 import { ShotList } from "./shot-list";
@@ -344,6 +344,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     <Shell>
       <div className="flex h-screen flex-col">
       <header className="flex min-h-[65px] flex-wrap items-center gap-2 border-b border-line px-4 sm:px-7 xl:px-9">
+        <SidebarMenuButton />
         <Link href="/" className={iconButton} aria-label="返回工作台" title="返回工作台">
           <Icon name="back" />
         </Link>

@@ -7,7 +7,7 @@ import type { Project, ProjectStatus } from "@/lib/types";
 import { Icon } from "@/components/icon";
 import { ProjectCard } from "@/components/project-card";
 import { CreateProjectDialog, RenameProjectDialog, DeleteProjectDialog } from "@/components/project-dialogs";
-import { Shell } from "@/components/shell";
+import { Shell, SidebarMenuButton } from "@/components/shell";
 import { Alert, Button, Select, Spinner, STATUS_LABELS, quietButton } from "@/components/ui";
 
 const STATUS_OPTIONS: (ProjectStatus | "全部状态")[] = ["全部状态", "draft", "planned", "scripted", "storyboarded", "exported"];
@@ -68,6 +68,7 @@ export default function AllProjectsPage() {
     <Shell>
       <header className="flex min-h-[65px] flex-wrap items-center justify-between gap-2 border-b border-line px-4 sm:px-7 xl:px-9">
         <div className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+          <SidebarMenuButton />
           <Icon name="folder" />
           <span>全部项目</span>
         </div>

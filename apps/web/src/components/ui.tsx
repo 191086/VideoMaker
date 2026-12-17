@@ -2,6 +2,7 @@
 
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
+import { Icon } from "./icon";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -79,6 +80,60 @@ export function Field({ label, hint, children, className }: { label: string; hin
       </span>
       {children}
     </label>
+  );
+}
+
+/** 分段单选（原生 radio 包在 label 里，键盘与读屏语义免费）。 */
+export function Segmented<T extends string>({ name, value, options, onChange, className }: {
+  name: string;
+  value: T;
+  options: { value: T; label: string; icon?: string }[];
+  onChange: (value: T) => void;
+  className?: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={name} className={cn("grid gap-2.5", className)}>
+      {options.map((option) => {
+        const selected = option.value === value;
+        return (
+          <label
+            key={option.value}
+            className={cn(
+              "flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border px-4 text-sm font-medium transition has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-current",
+              selected ? "border-accent/40 bg-selected text-accent-ink" : "border-line text-ink hover:bg-hover",
+            )}
+          >
+            <input type="radio" name={name} value={option.value} checked={selected} onChange={() => onChange(option.value)} className="sr-only" />
+            {option.icon ? <Icon name={option.icon} /> : null}
+            <span>{option.label}</span>
+            {selected ? <Icon name="check" size={16} className="ml-auto" /> : null}
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 开关：role=switch 的按钮，可选文字标签（如「开启 / 关闭」）。 */
+export function Switch({ checked, onCheckedChange, label, className }: {
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onCheckedChange(!checked)}
+      className={cn("inline-flex min-h-11 items-center justify-center gap-2.5 rounded-lg border border-line bg-background px-3.5 text-sm font-medium text-ink", className)}
+    >
+      {label ? <span>{label}</span> : null}
+      <span aria-hidden className={cn("relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors", checked ? "bg-accent" : "bg-muted/30")}>
+        <span className={cn("absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow-sm transition-transform", checked && "translate-x-4")} />
+      </span>
+    </button>
   );
 }
 

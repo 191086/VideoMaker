@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SceneRenderer, sampleScene, type Point } from "@videomaker/animation";
 import { api } from "@/lib/api";
+import { useSettings } from "@/lib/settings";
 import type { Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Icon } from "@/components/icon";
@@ -18,15 +19,45 @@ interface ScenePlayerProps {
   onDragElement: (id: string, delta: Point) => void;
 }
 
+interface PlayerProps extends ScenePlayerProps {
+  guides: boolean;
+  onToggleGuides: () => void;
+}
+
 const FALLBACK_SCENE = sampleScene;
 
 /** 画布预览与本地时间轴。与 Remotion 成片共用 SceneRenderer 与字幕层。 */
 export function ScenePlayer(props: ScenePlayerProps) {
+  const { settings } = useSettings();
+  // null = 跟随工作区设置；用户在播放器里切换后以本次选择为准。放在外层，切分镜不重置。
+  const [guidesOverride, setGuidesOverride] = useState<boolean | null>(null);
+  const guides = guidesOverride ?? settings.safeArea;
   // 以分镜 id 作为 key 重挂载，切换分镜时时间轴自然归零。
-  return <PlayerInner key={props.shot?.id ?? "none"} {...props} />;
+  return <PlayerInner key={props.shot?.id ?? "none"} {...props} guides={guides} onToggleGuides={() => setGuidesOverride(!guides)} />;
 }
 
-function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement }: ScenePlayerProps) {
+/** 竖屏平台 UI 遮挡区与安全边距参考线：仅预览用，不进成片。顶部 12% 为状态栏 / 标题区，底部与字幕层下沿对齐。 */
+function SafeAreaGuides({ width, height }: { width: number; height: number }) {
+  const inset = width * 0.05;
+  const top = height * 0.12;
+  const bottom = height * 0.855;
+  const mid = width / 2;
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+      <g fill="#ffffff" fillOpacity={0.08}>
+        <rect x={0} y={0} width={width} height={top} />
+        <rect x={0} y={bottom} width={width} height={height - bottom} />
+      </g>
+      <g fill="none" stroke="#ffffff" strokeOpacity={0.7} strokeWidth={1.5}>
+        <rect x={inset} y={inset} width={width - inset * 2} height={height - inset * 2} strokeDasharray="24 16" vectorEffect="non-scaling-stroke" />
+        <path d={`M0 ${top}h${width}M0 ${bottom}h${width}`} vectorEffect="non-scaling-stroke" />
+        <path d={`M${mid} ${height / 2 - 48}v96M${mid - 48} ${height / 2}h96`} vectorEffect="non-scaling-stroke" />
+      </g>
+    </svg>
+  );
+}
+
+function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement, guides, onToggleGuides }: PlayerProps) {
   const scene = shot?.scene ?? FALLBACK_SCENE;
   const duration = shot?.scene ? shot.scene.duration : 0;
   // 选中分镜时显示末帧（完整画面），按播放时从头开始。
@@ -72,23 +103,26 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
   return (
     <div className="flex h-full flex-col rounded-xl border border-line bg-sidebar p-3">
       <div className="flex flex-1 items-center justify-center overflow-hidden rounded-lg border border-line bg-[#1a1e20] p-4">
-        <div className="h-full max-h-full">
+        <div className="relative h-full max-h-full">
           {shot ? (
-            <SceneRenderer
-              scene={scene}
-              time={time}
-              height="100%"
-              className="max-w-full rounded-lg shadow-2xl"
-              subtitles={shot.subtitles ?? undefined}
-              selectedElementId={selectedElementId ?? undefined}
-              onElementClick={onSelectElement}
-              onElementDragStart={(id) => {
-                // 播放中拖动会让元素自己走位，先暂停再拖。
-                setPlaying(false);
-                onDragStartElement?.(id);
-              }}
-              onElementDragEnd={onDragElement}
-            />
+            <>
+              <SceneRenderer
+                scene={scene}
+                time={time}
+                height="100%"
+                className="max-w-full rounded-lg shadow-2xl"
+                subtitles={shot.subtitles ?? undefined}
+                selectedElementId={selectedElementId ?? undefined}
+                onElementClick={onSelectElement}
+                onElementDragStart={(id) => {
+                  // 播放中拖动会让元素自己走位，先暂停再拖。
+                  setPlaying(false);
+                  onDragStartElement?.(id);
+                }}
+                onElementDragEnd={onDragElement}
+              />
+              {guides ? <SafeAreaGuides width={scene.canvas.width} height={scene.canvas.height} /> : null}
+            </>
           ) : (
             <div className="flex h-full w-[280px] items-center justify-center text-sm text-muted">选择或新增一个分镜</div>
           )}
@@ -118,6 +152,16 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
         <span className="w-28 text-right font-mono text-sm text-muted">
           {time.toFixed(2)}s / {duration.toFixed(2)}s
         </span>
+        <button
+          type="button"
+          onClick={onToggleGuides}
+          className={cn(iconButton, "border border-line bg-panel hover:bg-hover", guides && "border-accent/50 text-accent-ink")}
+          aria-pressed={guides}
+          aria-label="安全区参考线"
+          title="安全区参考线"
+        >
+          <Icon name="frame" />
+        </button>
       </div>
       {shot?.has_audio ? (
         <div className="mt-2 flex items-center gap-2 text-xs text-muted">

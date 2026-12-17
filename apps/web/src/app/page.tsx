@@ -9,7 +9,7 @@ import { Artwork } from "@/components/artwork";
 import { Icon } from "@/components/icon";
 import { ProjectCard } from "@/components/project-card";
 import { CreateProjectDialog, RenameProjectDialog, DeleteProjectDialog } from "@/components/project-dialogs";
-import { Shell } from "@/components/shell";
+import { Shell, SidebarMenuButton } from "@/components/shell";
 import { TemplateSection, type Template } from "@/components/templates";
 import { Alert, Button, Select, Spinner } from "@/components/ui";
 
@@ -53,6 +53,7 @@ export default function Dashboard() {
     <Shell>
       <header className="flex min-h-[65px] flex-wrap items-center justify-between gap-2 border-b border-line px-4 sm:px-7 xl:px-9">
         <div className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+          <SidebarMenuButton />
           <Icon name="grid" />
           <span>工作台</span>
         </div>
