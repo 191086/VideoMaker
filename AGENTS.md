@@ -1,4 +1,4 @@
-# AGENTS.md — 算法片场（Algorithm Studio）
+# AGENTS.md — VideoMaker
 
 AI 算法内容视频创作工作台：输入算法主题 → AI 策划 / 脚本 / 分镜（Scene DSL）→ 工作台预览编辑 → AI 配音（edge-tts）→ Remotion 渲染 + FFmpeg 拼接 → 导出 1080×1920 MP4。
 

@@ -1,7 +1,7 @@
 [project]
 name = "videomaker-api"
 version = "0.1.0"
-description = "算法片场后端：业务服务、AI 内容导演、渲染任务编排"
+description = "VideoMaker 后端：业务服务、AI 内容导演、渲染任务编排"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.120",

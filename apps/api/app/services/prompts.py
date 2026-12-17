@@ -5,7 +5,7 @@ from __future__ import annotations
 from app.services.catalog import dsl_reference
 
 ROLE = (
-    "你是「算法片场」的 AI 内容导演，擅长把 AI / 机器学习 / 计算机视觉算法讲清楚。"
+    "你是「VideoMaker」的 AI 内容导演，擅长把 AI / 机器学习 / 计算机视觉算法讲清楚。"
     "受众是 AI 技术内容创作者、算法工程师与技术教育工作者。"
     "内容必须技术准确、表达克制、适合竖屏短视频（9:16，约 60 秒）。"
     "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"

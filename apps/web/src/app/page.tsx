@@ -63,7 +63,7 @@ export default function Dashboard() {
     <main className="mx-auto max-w-6xl px-6 py-10 text-slate-100">
       <header className="mb-8 flex items-end justify-between">
         <div>
-          <h1 className="text-2xl font-semibold">算法片场</h1>
+          <h1 className="text-2xl font-semibold">VideoMaker</h1>
           <p className="mt-1 text-sm text-slate-400">从一个算法主题出发，生成可编辑、可导出的科普视频。</p>
         </div>
       </header>

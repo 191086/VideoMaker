@@ -27,7 +27,7 @@ async def download_render(job_id: str, db: AsyncSession = Depends(get_db)):
         raise ValueError("渲染尚未完成")
     storage = get_storage()
     stat = storage.stat(job.output_key)
-    filename = f"algorithm-studio-{job.project_id[:8]}.mp4"
+    filename = f"videomaker-{job.project_id[:8]}.mp4"
     return StreamingResponse(
         storage.open_stream(job.output_key),
         media_type="video/mp4",

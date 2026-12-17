@@ -1,4 +1,4 @@
-# 算法片场（Algorithm Studio）
+# VideoMaker
 
 AI 算法内容视频创作工作台。产品定义见 `docs/PRD.md`，技术栈与架构决策见 `docs/tech-stack.md`。
 

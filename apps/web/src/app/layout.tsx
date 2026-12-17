@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "算法片场",
+  title: "VideoMaker",
   description: "AI 算法内容视频创作工作台",
 };
 

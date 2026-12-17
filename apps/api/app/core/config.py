@@ -16,7 +16,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "算法片场 API"
+    app_name: str = "VideoMaker API"
     debug: bool = False
 
     cors_origins: list[str] = ["http://localhost:3000"]
