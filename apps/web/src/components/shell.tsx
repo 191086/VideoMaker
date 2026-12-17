@@ -79,7 +79,7 @@ function SidebarContent({ mode }: { mode: SidebarMode }) {
   const labels = mode !== "collapsed";
 
   return (
-    <div className={cn("flex h-full flex-col gap-6 overflow-hidden pb-5 pt-6", labels ? "px-4" : "px-2.5")}>
+    <div className={cn("flex h-full flex-col gap-6 overflow-hidden pb-5 pt-6", labels ? "px-4" : "items-center px-2.5")}>
       {/* 品牌：折叠态下应用图标即展开按钮（悬停换成展开图标）；抽屉内没有折叠开关。 */}
       {mode === "collapsed" ? (
         <button
@@ -87,7 +87,7 @@ function SidebarContent({ mode }: { mode: SidebarMode }) {
           aria-label="展开侧栏"
           title="展开侧栏"
           onClick={() => setSidebarCollapsed(false)}
-          className="group relative mx-auto grid size-9 shrink-0 place-items-center rounded-[9px] bg-accent text-[#1b240e]"
+          className="group relative grid size-9 shrink-0 place-items-center rounded-[9px] bg-accent text-[#1b240e]"
         >
           <Icon name="logo" size={24} className="transition-opacity group-hover:opacity-0" />
           <Icon name="panel-open" size={18} className="absolute opacity-0 transition-opacity group-hover:opacity-100" />
@@ -140,8 +140,9 @@ function NavLink({ href, icon, name, active, labels, onNavigate }: { href: strin
       title={labels ? undefined : name}
       onClick={onNavigate}
       className={cn(
-        "flex h-11 items-center rounded-lg text-sm font-medium transition-colors",
-        labels ? "gap-2.5 px-3" : "w-full justify-center",
+        "flex items-center text-sm font-medium transition-colors",
+        // 折叠态与「展开侧栏」按钮同规格：36×36 圆角方块，视觉统一。
+        labels ? "h-11 gap-2.5 rounded-lg px-3" : "size-9 shrink-0 justify-center rounded-[9px]",
         active ? "bg-selected text-accent-ink" : "text-muted hover:bg-hover hover:text-ink",
       )}
     >
