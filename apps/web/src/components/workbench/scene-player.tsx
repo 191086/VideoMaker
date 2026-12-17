@@ -149,7 +149,7 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
           className="min-h-11 min-w-0 flex-1 accent-accent"
           aria-label="时间轴"
         />
-        <span className="w-28 text-right font-mono text-sm text-muted">
+        <span className="w-32 whitespace-nowrap text-right font-mono text-sm text-muted">
           {time.toFixed(2)}s / {duration.toFixed(2)}s
         </span>
         <button
@@ -164,9 +164,8 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
         </button>
       </div>
       {shot?.has_audio ? (
-        <div className="mt-2 flex items-center gap-2 text-xs text-muted">
-          <span>旁白</span>
-          <audio controls src={api.audioUrl(shot.id)} className="h-8 flex-1" preload="none" />
+        <div className="mt-2 flex items-center text-xs text-muted">
+          <audio controls src={api.audioUrl(shot.id)} aria-label="分镜旁白" className="h-8 flex-1" preload="none" />
         </div>
       ) : null}
     </div>
