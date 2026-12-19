@@ -54,6 +54,12 @@ export interface Project {
   plan: Plan | null;
   llm_provider: string;
   style_preset: StylePreset | null;
+  /** 项目描述、全部分镜总时长（秒）、画幅比例（如 9:16）。 */
+  description: string | null;
+  duration: number;
+  aspect_ratio: string;
+  /** 封面图的相对地址（相对 API 根），经 api.mediaUrl 解析；没有封面时为 null。 */
+  cover_url: string | null;
   created_at: string;
   updated_at: string;
 }

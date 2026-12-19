@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 from app.db.session import SessionLocal
 from app.services import projects as svc
@@ -27,7 +28,7 @@ def _content_hash(payload: dict) -> str:
     ).hexdigest()[:24]
 
 
-async def _export(db, job) -> str:
+async def _export(db, job) -> tuple[str, Path]:
     project = await svc.get_project(db, job.project_id, with_shots=True)
     shots = sorted(project.shots, key=lambda s: s.order_index)
     if not shots:
@@ -90,7 +91,7 @@ async def _export(db, job) -> str:
 
     key = f"renders/{project.id}/{job.id}.mp4"
     get_storage().put_file(key, final_local, content_type="video/mp4")
-    return key
+    return key, final_local
 
 
 async def _run(job_id: str) -> None:
@@ -102,7 +103,7 @@ async def _run(job_id: str) -> None:
         job.current_step = "准备渲染"
         await db.commit()
         try:
-            output_key = await _export(db, job)
+            output_key, final_local = await _export(db, job)
         except Exception as error:  # noqa: BLE001 - 任务内任何异常都要落到任务状态上
             logger.exception("导出任务 %s 失败", job_id)
             job.status = "failed"
@@ -117,6 +118,14 @@ async def _run(job_id: str) -> None:
         job.finished_at = datetime.now(UTC)
         project = await svc.get_project(db, job.project_id)
         project.status = "exported"
+        # 成片首帧作为项目封面；失败只记日志，不影响已经成功的导出。
+        try:
+            cover = render_service.extract_cover(final_local, final_local.with_suffix(".cover.jpg"))
+            project.cover_key = get_storage().put_file(
+                f"covers/{project.id}/{job.id}.jpg", cover, content_type="image/jpeg"
+            )
+        except Exception as error:  # noqa: BLE001 - 封面是附加产物
+            logger.warning("导出任务 %s 生成封面失败：%s", job_id, error)
         await db.commit()
 
 

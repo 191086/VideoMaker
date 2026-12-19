@@ -11,7 +11,7 @@ import shutil
 import uuid
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 from app.models import Project, RenderJob, SceneVersion, Shot
@@ -117,8 +117,29 @@ def _reindex(project: Project) -> None:
 # ---------------------------------------------------------------------------
 
 
+async def refresh_project_duration(db, project_id: str) -> None:
+    """把项目总时长同步为全部分镜时长之和（SQL 聚合，不依赖内存里是否加载了分镜）。
+
+    原生 SQL 的 UPDATE 不会让会话里的 Project 对象失效：同一个请求里之后再读这个对象，
+    要显式刷新 duration，否则拿到的是旧值。
+    """
+    await db.execute(
+        text(
+            "UPDATE projects SET duration = COALESCE("
+            "(SELECT SUM(duration) FROM shots WHERE shots.project_id = projects.id), 0) "
+            "WHERE projects.id = :project_id"
+        ),
+        {"project_id": project_id},
+    )
+    project = await db.get(Project, project_id)
+    if project is not None:
+        await db.refresh(project, attribute_names=["duration"])
+
+
 async def create_project(db, data: ProjectCreate) -> Project:
-    project = Project(name=data.name, topic=data.topic, audience=data.audience)
+    project = Project(
+        name=data.name, topic=data.topic, audience=data.audience, description=data.description
+    )
     db.add(project)
     await db.commit()
     await db.refresh(project)
@@ -199,6 +220,77 @@ async def delete_project(db, project_id: str) -> None:
     await db.commit()
 
 
+async def duplicate_project(db, project_id: str) -> Project:
+    """复制项目：策划、样式、封面、分镜（含场景、配音引用、字幕）与版本历史一并带上。
+
+    副本的分镜是独立的新记录：场景里的 scene_id / narration_ref 改写成新分镜 id，
+    之后在副本上的修改不会影响原项目。配音与 Manim 片段按对象 key 引用同一份存储，不重复上传。
+    """
+    stmt = (
+        select(Project)
+        .where(Project.id == project_id)
+        .options(selectinload(Project.shots).selectinload(Shot.versions))
+    )
+    source = (await db.execute(stmt)).scalar_one_or_none()
+    if source is None:
+        raise NotFoundError("项目不存在")
+
+    clone_project = Project(
+        name=f"{source.name} 副本",
+        topic=source.topic,
+        audience=source.audience,
+        description=source.description,
+        plan=copy.deepcopy(source.plan),
+        llm_provider=source.llm_provider,
+        style_preset=copy.deepcopy(source.style_preset),
+        settings=copy.deepcopy(source.settings),
+        cover_key=source.cover_key,
+        duration=source.duration,
+        status=source.status,
+    )
+    db.add(clone_project)
+    for src in sorted(source.shots, key=lambda item: item.order_index):
+        clone = Shot(
+            order_index=src.order_index,
+            title=src.title,
+            narration=src.narration,
+            visual=src.visual,
+            components=copy.deepcopy(src.components),
+            duration=src.duration,
+            layout=copy.deepcopy(src.layout),
+            locked_elements=copy.deepcopy(src.locked_elements),
+            scene_version=src.scene_version,
+            dsl_status=src.dsl_status,
+            dsl_errors=copy.deepcopy(src.dsl_errors),
+            audio_key=src.audio_key,
+            audio_duration=src.audio_duration,
+            voice=src.voice,
+            subtitles=copy.deepcopy(src.subtitles),
+            narration_cues=copy.deepcopy(src.narration_cues),
+        )
+        clone_project.shots.append(clone)
+        await db.flush()
+        if src.scene:
+            clone.scene = _rebind_scene(copy.deepcopy(src.scene), clone.id)
+        for version in src.versions:
+            db.add(
+                SceneVersion(
+                    shot_id=clone.id,
+                    version=version.version,
+                    scene=_rebind_scene(copy.deepcopy(version.scene), clone.id),
+                    source=version.source,
+                    issues=copy.deepcopy(version.issues),
+                )
+            )
+    await db.commit()
+    return await get_project(db, clone_project.id, with_shots=True)
+
+
+def _rebind_scene(scene: dict, shot_id: str) -> dict:
+    """让复制出来的场景指向新的分镜 id。"""
+    return {**scene, "scene_id": shot_id, "narration_ref": shot_id}
+
+
 async def generate_plan(db, project_id: str) -> Project:
     project = await get_project(db, project_id)
     director = Director(get_llm())
@@ -239,6 +331,8 @@ async def generate_script(db, project_id: str) -> Project:
     project.plan = plan
     project.llm_provider = director.provider
     project.status = "scripted"
+    await db.flush()
+    await refresh_project_duration(db, project.id)
     await db.commit()
     await db.refresh(project)
     return project
@@ -309,6 +403,9 @@ async def generate_tts(db, project_id: str, voice: str | None) -> Project:
             continue
         await synthesize_shot(shot, voice=voice)
         await db.commit()
+    # 配音可能把分镜拉长到不短于音频：项目总时长跟着更新。
+    await refresh_project_duration(db, project.id)
+    await db.commit()
     await db.refresh(project)
     return project
 
@@ -353,6 +450,7 @@ async def add_shot(db, project_id: str, data: ShotCreate) -> Shot:
     ordered = [*shots[:position], shot, *shots[position:]]
     for index, item in enumerate(ordered):
         item.order_index = index
+    await refresh_project_duration(db, project.id)
     await db.commit()
     await db.refresh(shot)
     return shot
@@ -404,6 +502,7 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
     _sync_scene_duration(shot)
     if scene_changed:
         record_scene_version(db, shot, source="user")
+    await refresh_project_duration(db, shot.project_id)
     await db.commit()
     await db.refresh(shot)
     return shot
@@ -415,6 +514,7 @@ async def delete_shot(db, shot_id: str) -> None:
     project.shots.remove(shot)
     await db.flush()
     _reindex(project)
+    await refresh_project_duration(db, project.id)
     await db.commit()
 
 
@@ -678,6 +778,7 @@ async def render_shot_media(db, shot_id: str) -> Shot:
 async def tts_shot(db, shot_id: str, voice: str | None) -> Shot:
     shot = await get_shot(db, shot_id)
     await synthesize_shot(shot, voice=voice)
+    await refresh_project_duration(db, shot.project_id)
     await db.commit()
     await db.refresh(shot)
     return shot

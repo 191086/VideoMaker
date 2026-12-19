@@ -22,12 +22,14 @@ class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     topic: str = Field(min_length=1, max_length=500)
     audience: str | None = Field(default=None, max_length=500)
+    description: str | None = Field(default=None, max_length=2000)
 
 
 class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     topic: str | None = Field(default=None, min_length=1, max_length=500)
     audience: str | None = Field(default=None, max_length=500)
+    description: str | None = Field(default=None, max_length=2000)
     style_preset: dict | None = None
 
 
@@ -62,6 +64,10 @@ class ProjectOut(_ORM):
     plan: dict | None
     llm_provider: str
     style_preset: dict | None
+    description: str | None
+    duration: float
+    aspect_ratio: str
+    cover_url: str | None
     created_at: datetime
     updated_at: datetime
 

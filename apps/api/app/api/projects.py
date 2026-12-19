@@ -45,6 +45,14 @@ async def apply_style(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.apply_style_preset(db, project_id)
 
 
+@router.post(
+    "/{project_id}/duplicate", response_model=ProjectDetail, status_code=status.HTTP_201_CREATED
+)
+async def duplicate_project(project_id: str, db: AsyncSession = Depends(get_db)):
+    """复制项目：分镜、场景、配音引用与版本历史一并带上，原项目不受影响。"""
+    return await svc.duplicate_project(db, project_id)
+
+
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(project_id: str, db: AsyncSession = Depends(get_db)):
     await svc.delete_project(db, project_id)

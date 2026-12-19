@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime
 
@@ -32,6 +33,12 @@ class Project(Base):
     llm_provider: Mapped[str] = mapped_column(String(32), default="mock")
     """项目级样式预设：配色 / 字号缩放 / 动效强度。"""
     style_preset: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """项目描述（可选）。"""
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """封面图的对象存储 key：导出成功后自动取成片首帧，也可以手动指定。"""
+    cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    """全部分镜时长之和（秒），分镜变化时由服务层同步；列表与卡片展示用。"""
+    duration: Mapped[float] = mapped_column(Float, default=0.0)
     settings: Mapped[dict] = mapped_column(
         JSON, default=lambda: {"width": 1080, "height": 1920, "fps": 30}
     )
@@ -43,6 +50,19 @@ class Project(Base):
     shots: Mapped[list[Shot]] = relationship(
         back_populates="project", cascade="all, delete-orphan", order_by="Shot.order_index"
     )
+
+    @property
+    def aspect_ratio(self) -> str:
+        """画幅比例（如 9:16），由画布尺寸约分得到。"""
+        width = int((self.settings or {}).get("width") or 1080)
+        height = int((self.settings or {}).get("height") or 1920)
+        divisor = math.gcd(width, height) or 1
+        return f"{width // divisor}:{height // divisor}"
+
+    @property
+    def cover_url(self) -> str | None:
+        """封面图的相对地址（相对 API 根）；没有封面时为 None。"""
+        return f"/api/media/{self.cover_key}" if self.cover_key else None
 
 
 class Shot(Base):

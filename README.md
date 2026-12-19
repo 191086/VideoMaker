@@ -72,6 +72,8 @@ pnpm worker     # Celery worker：导出任务（Remotion 渲染 + FFmpeg 拼接
 
 打开 `http://localhost:3000`：新建项目 → 生成策划 → 生成脚本 → 生成分镜 → （可选）AI 配音 → 导出 MP4。API 文档在 `http://localhost:8000/docs`。
 
+项目卡片展示基本信息：状态、全部分镜总时长、画幅比例与封面。导出成功后自动取成片首帧作为封面（存在 MinIO 的 `covers/` 下，经 `GET /api/media/{key}` 读取）。项目菜单里的「复制项目」（`POST /api/projects/{id}/duplicate`）会带上策划、样式、封面、全部分镜（场景、配音引用、字幕）与版本历史，副本的场景指向新的分镜 id，两边互不影响。
+
 | 命令 | 说明 |
 |---|---|
 | `pnpm dev` / `pnpm dev:web` / `pnpm dev:api` | 启动前端 / 后端开发服务 |

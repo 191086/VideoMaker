@@ -255,6 +255,37 @@ def render_still(props: dict, out_path: Path, frame: int) -> None:
     )
 
 
+def extract_cover(video_path: Path, out_path: Path, *, at: float = 0.0, width: int = 540) -> Path:
+    """从成片里取一帧作为封面图（JPEG，按宽度等比缩放）。"""
+    settings = get_settings()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            settings.ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{max(0.0, at):.3f}",
+            "-i",
+            str(video_path),
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale={width}:-2",
+            "-q:v",
+            "3",
+            str(out_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 0 or not out_path.exists():
+        raise RenderError(f"提取封面失败：{result.stderr[-400:]}")
+    return out_path
+
+
 def concat_videos(files: list[Path], out_path: Path) -> None:
     """用 FFmpeg concat 拼接分镜视频；流参数不一致时回退到重编码。"""
     settings = get_settings()

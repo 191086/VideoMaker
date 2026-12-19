@@ -179,7 +179,7 @@ scripts/services.sh stop     # 停止服务
 9. **图片与视频元素**：`image` 通过 SVG `<image>` 加载 `media://` 引用或远程 URL，Remotion 不会自动等待图片加载完成，正式使用前需接入 `delayRender`。`video` 不画在 SVG 里（Remotion 不支持原生 `<video>` 的确定性逐帧）。`SceneRenderer` 把视频交给宿主注入的 `videoRenderer`，画在 SVG 下方的视频层，位置由 `video.ts` 的 `videoOverlayBox` 换算（与 SVG 元素的 `translate(cx cy) scale(s) translate(-w/2 -h/2)` 对应）；SVG 在该模式下是定位元素，否则会被绝对定位的视频层盖住。画布预览用 `HtmlVideo`（跟随场景时间轴播放 / 暂停），成片用 `OffthreadVideo`。`media://key` 在预览解析到 `/api/media/{key}`，在成片解析到 `staticFile("media/<mediaFileName(key)>")`——导出任务 `install_media_for_render` 负责把对象放到那里。
 10. **Mock 导演**：`LLM_API_KEY` 为空时自动切换为确定性 Mock（按分镜序号轮换 hero_statement / curve_annotation / bar_comparison / pipeline / token_attention 五个布局原型），用于开发与测试；界面与 API 响应中的 `llm_provider` 字段标明来源。
 11. **Next 生成文件**：已在 `apps/web/next.config.ts` 关闭 `agentRules`，避免在子目录生成与根目录冲突的 `AGENTS.md`。
-12. **数据模型简化**：第一阶段未建独立 Script 表（分镜直接挂在 Project 下），Asset / AudioTrack / Template 表待后续阶段。
+12. **数据模型简化**：第一阶段未建独立 Script 表（分镜直接挂在 Project 下），AudioTrack / Template 表待后续阶段。Project 的 `duration` 是全部分镜时长之和的冗余列，由 `refresh_project_duration`（SQL 聚合 + 显式刷新会话对象）在每条改变分镜时长的路径上同步；`cover_key` 在导出成功后由成片首帧生成。
 13. **LLM 延迟与重试**：真实 GLM（glm-5.3-flash）单次场景生成约 45s，分镜生成并发 3 路；HTTP 超时 240s，超时 / 5xx / 429 带退避重试 2 次（`LLM_TIMEOUT`、`LLM_MAX_RETRIES` 可调）。真实测试中偶发首版 `ticks` 非整数，由修复重试自动纠正。
 14. **渲染质量**：布局原型把坐标 / 字号 / 间距 / 注释落点收回到代码；文本使用真实字体度量（canvas measureText，SSR 回退估算）+ `textLength` 兜底；公式单行自动缩放；布局 lint 在 LLM 修复回路中检查安全区 / 重叠 / 文本溢出 / 字号 / 对比度。绝对坐标元素在渲染前由 `clampToSafeArea()` 推回安全区。
 15. **JSON 列持久化**：SQLAlchemy 不跟踪 JSON 列的原地修改，所有对 `shot.scene` 的更新都通过整体重新赋值完成（见 `_sync_scene_duration` 及其回归测试）。

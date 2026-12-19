@@ -53,6 +53,7 @@ export const api = {
   updateProject: (id: string, body: Partial<Pick<Project, "name" | "topic" | "audience" | "style_preset">>) =>
     request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
+  duplicateProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}/duplicate`, { method: "POST" }),
 
   generatePlan: (id: string) => request<Project>(`/api/projects/${id}/plan`, { method: "POST" }),
   generateScript: (id: string) => request<ProjectDetail>(`/api/projects/${id}/script`, { method: "POST" }),
@@ -79,6 +80,10 @@ export const api = {
   getRenderJob: (id: string) => request<RenderJob>(`/api/render-jobs/${id}`),
   downloadUrl: (jobId: string) => `${API_BASE}/api/render-jobs/${jobId}/download`,
   audioUrl: (shotId: string) => `${API_BASE}/api/shots/${shotId}/audio?t=${Date.now()}`,
+  /** 后端返回的相对媒体地址（如封面 cover_url）→ 可直接用于 <img> / background-image 的绝对地址。 */
+  mediaUrl: (path: string) => `${API_BASE}${path}`,
 };
 
 export type { Plan };
+
+export const mediaUrl = api.mediaUrl;

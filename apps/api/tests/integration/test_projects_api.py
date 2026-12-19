@@ -290,3 +290,125 @@ async def test_add_shot_appends_to_end_or_after_given_shot(
     detail = (await client.get(f"/api/projects/{project_id}")).json()
     assert [shot["title"] for shot in detail["shots"]] == ["一", "一点五", "二"]
     assert [shot["order_index"] for shot in detail["shots"]] == [0, 1, 2]
+
+
+# ---------------------------------------------------------------------------
+# 项目基本信息：描述、总时长、画幅比例
+# ---------------------------------------------------------------------------
+
+
+async def test_new_project_reports_basic_info(client: AsyncClient, project: dict) -> None:
+    """PRD §5.1 的项目基本信息：描述、时长、画幅比例与封面都从同一个响应里读。"""
+    assert project["description"] is None
+    assert project["duration"] == 0
+    assert project["aspect_ratio"] == "9:16"
+    assert project["cover_url"] is None
+
+    updated = await client.patch(
+        f"/api/projects/{project['id']}", json={"description": "给初学者讲清楚梯度下降"}
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["description"] == "给初学者讲清楚梯度下降"
+
+    created = await client.post(
+        "/api/projects",
+        json={"name": "带描述的项目", "topic": "Attention", "description": "创建时就带上描述"},
+    )
+    assert created.status_code == 201
+    assert created.json()["description"] == "创建时就带上描述"
+
+
+async def test_project_duration_tracks_its_shots(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """项目总时长 = 全部分镜时长之和；改分镜时长、增删分镜后跟着更新。"""
+    pid = storyboarded_project["id"]
+    expected = sum(shot["duration"] for shot in storyboarded_project["shots"])
+    detail = (await client.get(f"/api/projects/{pid}")).json()
+    assert detail["duration"] == pytest.approx(expected)
+    # 列表接口也带总时长，卡片不必逐个拉详情。
+    listed = next(item for item in (await client.get("/api/projects")).json() if item["id"] == pid)
+    assert listed["duration"] == pytest.approx(expected)
+
+    shot = detail["shots"][0]
+    rescaled = await client.patch(
+        f"/api/shots/{shot['id']}", json={"duration": shot["duration"] + 7.5}
+    )
+    assert rescaled.status_code == 200, rescaled.text
+    after_edit = (await client.get(f"/api/projects/{pid}")).json()["duration"]
+    assert after_edit == pytest.approx(expected + 7.5)
+
+    added = await client.post(f"/api/projects/{pid}/shots", json={"title": "新分镜", "duration": 5})
+    assert added.status_code == 201
+    assert (await client.get(f"/api/projects/{pid}")).json()["duration"] == pytest.approx(
+        expected + 7.5 + 5
+    )
+
+    assert (await client.delete(f"/api/shots/{added.json()['id']}")).status_code == 204
+    assert (await client.get(f"/api/projects/{pid}")).json()["duration"] == pytest.approx(
+        expected + 7.5
+    )
+
+
+async def test_duplicate_project_clones_shots_scenes_and_history(
+    client: AsyncClient, db: AsyncSession, storyboarded_project: dict
+) -> None:
+    """复制是独立的副本：分镜、场景、配音引用与版本历史都在，原项目不受影响。"""
+    source = storyboarded_project
+    await client.patch(f"/api/projects/{source['id']}", json={"description": "原项目的描述"})
+
+    response = await client.post(f"/api/projects/{source['id']}/duplicate")
+    assert response.status_code == 201, response.text
+    clone = response.json()
+
+    assert clone["id"] != source["id"]
+    assert clone["name"] == f"{source['name']} 副本"
+    assert clone["status"] == source["status"]
+    assert clone["description"] == "原项目的描述"
+    assert clone["plan"] == source["plan"]
+    assert clone["duration"] == pytest.approx(source["duration"])
+    assert len(clone["shots"]) == len(source["shots"])
+
+    for original, copied in zip(source["shots"], clone["shots"], strict=True):
+        assert copied["id"] != original["id"]
+        assert copied["project_id"] == clone["id"]
+        assert copied["order_index"] == original["order_index"]
+        assert copied["title"] == original["title"]
+        assert copied["narration"] == original["narration"]
+        assert copied["duration"] == original["duration"]
+        assert copied["scene_version"] == original["scene_version"]
+        assert copied["dsl_status"] == original["dsl_status"]
+        # 场景内容逐项相同，只是指向新的分镜 id。
+        assert copied["scene"] == {
+            **original["scene"],
+            "scene_id": copied["id"],
+            "narration_ref": copied["id"],
+        }
+
+    # 版本历史一并复制，且同样指向新的分镜 id。
+    for original, copied in zip(source["shots"], clone["shots"], strict=True):
+        old_versions = (
+            (await db.execute(select(SceneVersion).where(SceneVersion.shot_id == original["id"])))
+            .scalars()
+            .all()
+        )
+        new_versions = (
+            (await db.execute(select(SceneVersion).where(SceneVersion.shot_id == copied["id"])))
+            .scalars()
+            .all()
+        )
+        assert len(new_versions) == len(old_versions) == 1
+        assert new_versions[0].source == old_versions[0].source
+        assert new_versions[0].scene["scene_id"] == copied["id"]
+
+    # 在副本上的修改不会波及原项目。
+    first = clone["shots"][0]
+    assert (
+        await client.patch(f"/api/shots/{first['id']}", json={"title": "只在副本里改"})
+    ).status_code == 200
+    assert (await client.get(f"/api/projects/{source['id']}")).json()["shots"][0][
+        "title"
+    ] == source["shots"][0]["title"]
+
+    missing = await client.post("/api/projects/nope/duplicate")
+    assert missing.status_code == 404

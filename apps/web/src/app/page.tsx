@@ -130,6 +130,15 @@ export default function Dashboard() {
                   onOpen={(p) => router.push(`/projects/${p.id}`)}
                   onRename={(p) => setDialog({ type: "rename", project: p })}
                   onDelete={(p) => setDialog({ type: "delete", project: p })}
+                  onDuplicate={(p) => {
+                    api
+                      .duplicateProject(p.id)
+                      .then(() => {
+                        setToast(`已复制「${p.name}」`);
+                        load();
+                      })
+                      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err)));
+                  }}
                 />
               ))}
             </div>
