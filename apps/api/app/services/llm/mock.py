@@ -9,7 +9,10 @@ import copy
 import re
 from collections.abc import Sequence
 
-CANVAS = {"width": 1080, "height": 1920, "background": "background"}
+from app.core.tokens import design_tokens
+
+# 画布尺寸取自设计令牌；背景用令牌名，渲染时按项目配色解析。
+CANVAS = {**design_tokens()["canvas"], "background": "background"}
 
 _CURVE_POINTS = [
     {"x": -5, "y": 15.4},
