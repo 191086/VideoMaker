@@ -1,7 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import type { LayoutArchetype, LayoutDensity, Scene, SceneIssue, SceneLayout } from "@videomaker/scene-dsl";
+import {
+  COLOR_TOKEN_NAMES,
+  DESIGN_TOKENS,
+  TYPE_TOKEN_NAMES,
+  isColorToken,
+  type LayoutArchetype,
+  type LayoutDensity,
+  type Scene,
+  type SceneIssue,
+  type SceneLayout,
+} from "@videomaker/scene-dsl";
 import type { SubtitleCue } from "@videomaker/animation";
 import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
 import { Icon } from "@/components/icon";
@@ -624,6 +634,99 @@ function TextField({ label, value, onChange }: { label: string; value: unknown; 
   );
 }
 
+/** 下拉里的「自定义」哨兵：表示当前值不是令牌（或要改成非令牌值）。 */
+const CUSTOM = "__custom__";
+const EMPTY = "";
+const HEX6 = /^#[0-9a-fA-F]{6}$/;
+
+const COLOR_OPTIONS = COLOR_TOKEN_NAMES.map((name) => ({
+  value: name,
+  label: `${DESIGN_TOKENS.color[name].label} · ${name}`,
+}));
+const TYPE_OPTIONS = TYPE_TOKEN_NAMES.map((name) => ({
+  value: name,
+  label: `${DESIGN_TOKENS.type[name].label} · ${name}（${DESIGN_TOKENS.type[name].value}px）`,
+}));
+
+/** 颜色字段：优先选设计令牌（随项目配色变化、全片一致），令牌表达不了时用取色器自定义。 */
+function ColorField({ label, value, onChange }: { label: string; value: unknown; onChange: (v: string | undefined) => void }) {
+  const current = typeof value === "string" ? value : undefined;
+  const token = current !== undefined && isColorToken(current) ? current : undefined;
+  const custom = current !== undefined && HEX6.test(current) ? current : "#000000";
+  const selectValue = token ?? (current === undefined ? EMPTY : CUSTOM);
+  return (
+    <Field label={label}>
+      <div className="flex gap-1">
+        <Select
+          wrapperClassName="min-w-0 flex-1"
+          value={selectValue}
+          onChange={(e) => {
+            const next = e.target.value;
+            onChange(next === EMPTY ? undefined : next === CUSTOM ? custom : next);
+          }}
+        >
+          <option value={EMPTY}>默认</option>
+          {COLOR_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+          <option value={CUSTOM}>自定义…</option>
+        </Select>
+        {current !== undefined && token === undefined ? (
+          <Input
+            type="color"
+            aria-label={`${label} 自定义色值`}
+            className="w-9 shrink-0 px-1"
+            value={custom}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        ) : null}
+      </div>
+    </Field>
+  );
+}
+
+/** 字号字段：字阶令牌随项目的字号缩放一起变化；也可以填具体像素值。 */
+function FontSizeField({ label, value, onChange }: { label: string; value: unknown; onChange: (v: number | string | undefined) => void }) {
+  const token = typeof value === "string" ? value : undefined;
+  const selectValue = token ?? (value === undefined ? EMPTY : CUSTOM);
+  return (
+    <Field label={label}>
+      <div className="flex gap-1">
+        <Select
+          wrapperClassName="min-w-0 flex-1"
+          value={selectValue}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (next === EMPTY) onChange(undefined);
+            // 切到自定义时给一个正文字号作为起点，用户再微调。
+            else if (next === CUSTOM) onChange(32);
+            else onChange(next);
+          }}
+        >
+          <option value={EMPTY}>默认</option>
+          {TYPE_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+          <option value={CUSTOM}>自定义…</option>
+        </Select>
+        {typeof value === "number" ? (
+          <Input
+            type="number"
+            aria-label={`${label} 自定义像素值`}
+            className="w-20 shrink-0"
+            value={value}
+            onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))}
+          />
+        ) : null}
+      </div>
+    </Field>
+  );
+}
+
 interface ElementEditorProps {
   element: Scene["elements"][number];
   scene: Scene;
@@ -705,8 +808,8 @@ function ElementEditor({
               <NumberField label="高" value={props.height} onChange={(v) => v !== undefined && setProp("height", Math.max(1, v))} />
             </>
           )}
-          <TextField label="描边 stroke" value={props.stroke} onChange={(v) => setProp("stroke", v)} />
-          <TextField label="填充 fill" value={props.fill} onChange={(v) => setProp("fill", v)} />
+          <ColorField label="描边 stroke" value={props.stroke} onChange={(v) => setProp("stroke", v)} />
+          <ColorField label="填充 fill" value={props.fill} onChange={(v) => setProp("fill", v)} />
           <NumberField label="描边宽度" value={props.strokeWidth} onChange={(v) => setProp("strokeWidth", v)} />
           <NumberField label="不透明度 0~1" value={props.opacity ?? 1} step={0.05} onChange={(v) => v !== undefined && setProp("opacity", Math.min(1, Math.max(0, v)))} />
           {isText ? (
@@ -714,8 +817,8 @@ function ElementEditor({
               <Field label="文本" className="col-span-2">
                 <Textarea rows={2} value={String(props.text ?? "")} onChange={(e) => setProp("text", e.target.value)} />
               </Field>
-              <NumberField label="字号" value={props.fontSize} onChange={(v) => setProp("fontSize", v)} />
-              <TextField label="颜色 color" value={props.color} onChange={(v) => setProp("color", v)} />
+              <FontSizeField label="字号" value={props.fontSize} onChange={(v) => setProp("fontSize", v)} />
+              <ColorField label="颜色 color" value={props.color} onChange={(v) => setProp("color", v)} />
               <Field label="字重">
                 <Select value={String(props.fontWeight ?? "normal")} onChange={(e) => setProp("fontWeight", e.target.value)}>
                   <option value="normal">normal</option>

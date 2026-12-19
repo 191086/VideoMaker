@@ -1,9 +1,14 @@
 import type { ReactElement } from "react";
 
-import { FONT } from "./theme";
+import { BASE_TOKENS } from "./theme";
 
-export const SANS_FONT = FONT.sans;
-export const MATH_FONT = FONT.math;
+/**
+ * 与场景无关的默认字体 / 行高，供没有传入令牌的工具函数兜底。
+ * 组件内请显式传入 tokens.font / tokens.lineHeight，这样令牌才能随场景预设生效。
+ */
+export const SANS_FONT = BASE_TOKENS.font.sans;
+export const MATH_FONT = BASE_TOKENS.font.math;
+export const DEFAULT_LINE_HEIGHT = BASE_TOKENS.lineHeight.normal;
 
 const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/;
 const WIDE_SYMBOL = /[\u2190-\u21ff\u2200-\u22ff\u27f0-\u27ff]/;
@@ -129,7 +134,7 @@ export function MultilineText({
   fontFamily,
   fontWeight = "normal",
   textAnchor = "start",
-  lineHeight = 1.3,
+  lineHeight = DEFAULT_LINE_HEIGHT,
 }: MultilineTextProps): ReactElement {
   const lines = splitLines(text, maxWidth, fontSize, fontWeight, fontFamily);
   return (

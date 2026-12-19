@@ -1,13 +1,15 @@
 import type { ElementComponent } from "../registry";
-import { SANS_FONT, arrowHead } from "../draw";
-import { TYPE } from "../theme";
+import { arrowHead } from "../draw";
+
+/** 箭头头部的最小长度：细线的箭头太小会看不清。 */
+const MIN_HEAD_LENGTH = 12;
 
 /** 箭头 / 连线组件（DSL type: `arrow`），端点为画布绝对坐标。 */
-export const Arrow: ElementComponent<"arrow"> = ({ element, state }) => {
+export const Arrow: ElementComponent<"arrow"> = ({ element, state, tokens }) => {
   const { props } = element;
-  const stroke = props.stroke ?? "#94A3B8";
-  const strokeWidth = props.strokeWidth ?? 4;
-  const headLen = Math.max(12, strokeWidth * 4);
+  const stroke = props.stroke ?? tokens.color.muted;
+  const strokeWidth = props.strokeWidth ?? tokens.stroke.thick;
+  const headLen = Math.max(MIN_HEAD_LENGTH, strokeWidth * 4);
   const headW = headLen * 0.7;
   const angle = Math.atan2(props.y2 - props.y1, props.x2 - props.x1);
   const showEndHead = props.head !== "none";
@@ -38,10 +40,10 @@ export const Arrow: ElementComponent<"arrow"> = ({ element, state }) => {
       {props.label ? (
         <text
           x={(props.x1 + props.x2) / 2}
-          y={(props.y1 + props.y2) / 2 - 12}
-          fontSize={TYPE.body}
+          y={(props.y1 + props.y2) / 2 - tokens.space.labelSm}
+          fontSize={tokens.type.body}
           fill={stroke}
-          fontFamily={SANS_FONT}
+          fontFamily={tokens.font.sans}
           textAnchor="middle"
         >
           {props.label}

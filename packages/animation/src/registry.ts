@@ -1,12 +1,19 @@
 import type { ComponentType } from "react";
 import type { ElementOf, ElementType, SceneElement } from "@videomaker/scene-dsl";
 import type { ElementState } from "./state";
+import type { DesignTokens, ResolvedElement } from "./tokens";
 
 export interface ElementComponentProps<T extends ElementType = ElementType> {
-  element: ElementOf<T>;
+  /** 元素的令牌引用已解析：颜色是具体色值，fontSize 是具体像素（未设置时为 undefined）。 */
+  element: ResolvedElement<ElementOf<T>>;
   state: ElementState;
   /** 当前时间（秒），供需要自行做时间相关计算的组件使用。 */
   time: number;
+  /**
+   * 由 SceneRenderer 按场景样式预设注入的设计令牌。
+   * 组件的默认颜色、字号、间距、圆角、描边宽度只能来自这里，不得硬编码。
+   */
+  tokens: DesignTokens;
 }
 
 /**
@@ -30,7 +37,7 @@ export function listElementComponents(): string[] {
   return [...registry.keys()];
 }
 
-/** 元素的包围盒（画布坐标）。 */
+/** 元素的包围盒（画布坐标）。几何不受令牌影响，解析前后均可传入。 */
 export function elementBounds(element: SceneElement): { x: number; y: number; width: number; height: number } {
   if (element.type === "arrow") {
     return {

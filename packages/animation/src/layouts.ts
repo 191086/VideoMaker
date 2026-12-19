@@ -1,97 +1,77 @@
 import type {
   ElementProps,
+  LayoutDensity,
   MotionType,
   Scene,
   SceneAnimation,
   SceneElement,
   SceneLayout,
-  StylePreset,
+  TypeTokenName,
 } from "@videomaker/scene-dsl";
 import { layoutElementIds } from "@videomaker/scene-dsl";
-import { MATH_FONT, SANS_FONT, measureTextWidth, rectBorderPoint, splitLines } from "./draw";
-import { CANVAS_WIDTH, COLOR, EASING, SAFE_AREA, SPACE, TYPE, ZONES } from "./theme";
+import { measureTextWidth, rectBorderPoint, splitLines } from "./draw";
+import { BASE_TOKENS, resolveTokens } from "./theme";
+import { resolveSceneTokens, type DesignTokens } from "./tokens";
 
 /**
  * 布局原型引擎。
  *
  * LLM 只负责选择 archetype 并填写内容槽位；这里把槽位展开为带确定几何的元素。
  * 坐标、字号、间距、注释落点全部由代码计算，模型物理上做不出「标签压在曲线上」。
- * 绝对坐标 elements 仍然保留为 escape hatch。
+ * 颜色与字号一律写成设计令牌名：配色在渲染时跟随场景的样式预设，
+ * 不再在物化时把色值烙进元素。绝对坐标 elements 仍然保留为 escape hatch。
+ *
+ * 与 apps/api/app/services/layouts.py 保持等价：服务端在 LLM 输出进入系统时物化
+ * （并做布局 lint），客户端在渲染 layout-only 场景时展开。两侧的几何必须一致。
  */
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
 
 export interface LayoutExpansion {
   elements: SceneElement[];
   animations: SceneAnimation[];
 }
 
-const DENSITY_SCALE = { compact: 0.9, normal: 1, comfortable: 1.1 } as const;
+type DurationToken = keyof DesignTokens["duration"];
 
-const PALETTES = {
-  emerald: { accent: "#34D399", warm: "#F59E0B", blue: "#60A5FA", warmLight: "#FBBF24", danger: "#F87171", dangerLight: "#FCA5A5" },
-  blue: { accent: "#60A5FA", warm: "#FBBF24", blue: "#93C5FD", warmLight: "#FDE68A", danger: "#F87171", dangerLight: "#FCA5A5" },
-  violet: { accent: "#A78BFA", warm: "#F472B6", blue: "#C4B5FD", warmLight: "#FBCFE8", danger: "#FB7185", dangerLight: "#FECDD3" },
-  amber: { accent: "#FBBF24", warm: "#F97316", blue: "#FCD34D", warmLight: "#FDE68A", danger: "#FB923C", dangerLight: "#FED7AA" },
-} as const;
+/** 默认动画的时长一律取自动效令牌；开始时间是编排时间轴，按内容节奏手写。 */
+const fade = (tokens: DesignTokens, target: string, start: number, duration: DurationToken): SceneAnimation => ({
+  type: "fade_in",
+  target,
+  start,
+  end: round2(start + tokens.duration[duration]),
+  easing: tokens.easing.enter,
+});
+const draw = (tokens: DesignTokens, target: string, start: number, duration: DurationToken): SceneAnimation => ({
+  type: "draw",
+  target,
+  start,
+  end: round2(start + tokens.duration[duration]),
+  easing: tokens.easing.standard,
+});
 
-/** 把默认配色替换为项目 palette；只替换已知的默认色，不碰用户显式指定的其他颜色。 */
-function applyStyle(elements: SceneElement[], style: StylePreset | undefined): SceneElement[] {
-  if (!style) return elements;
-  const palette = PALETTES[style.palette];
-  const map = new Map<string, string>([
-    ["#34D399", palette.accent],
-    ["#60A5FA", palette.blue],
-    ["#F59E0B", palette.warm],
-    ["#FBBF24", palette.warmLight],
-    ["#F87171", palette.danger],
-    ["#FCA5A5", palette.dangerLight],
-  ]);
-  return elements.map((element) => {
-    const props = { ...element.props };
-    let changed = false;
-    for (const key of ["color", "stroke", "fill"] as const) {
-      const value = props[key];
-      if (typeof value === "string" && value.startsWith("#")) {
-        const next = map.get(value.toUpperCase());
-        if (next) {
-          props[key] = next;
-          changed = true;
-        }
-      }
-    }
-    return changed ? ({ ...element, props } as SceneElement) : element;
-  });
-}
-
-/** 信息密度：目前作用于文本/公式字号，容器几何保持稳定。 */
-function applyDensity(
-  elements: SceneElement[],
-  density: "compact" | "normal" | "comfortable",
-  fontScale = 1,
-): SceneElement[] {
-  const scale = DENSITY_SCALE[density] * fontScale;
+/**
+ * 信息密度目前作用于文本 / 公式字号，容器几何保持稳定。
+ * 默认密度与字号缩放下保留字阶令牌名（渲染时解析，跟随项目预设）；否则物化为具体像素。
+ */
+function applyDensity(elements: SceneElement[], density: LayoutDensity, tokens: DesignTokens): SceneElement[] {
+  const scale = tokens.density[density] * tokens.fontScale;
   if (scale === 1) return elements;
   return elements.map((element) => {
-    if ((element.type === "text" || element.type === "formula") && typeof element.props.fontSize === "number") {
-      return {
-        ...element,
-        props: { ...element.props, fontSize: Math.round(element.props.fontSize * scale) },
-      } as SceneElement;
-    }
-    return element;
+    if ((element.type !== "text" && element.type !== "formula") || element.props.fontSize === undefined) return element;
+    const size = element.props.fontSize;
+    const base = typeof size === "string" ? tokens.typeBase[size] : size;
+    return { ...element, props: { ...element.props, fontSize: Math.round(base * scale) } } as SceneElement;
   });
 }
 
 /** 动效强度：缩放原型默认动画的时间窗口。 */
-function applyMotion(animations: SceneAnimation[], motion: MotionType | undefined): SceneAnimation[] {
-  const scale = motion === "calm" ? 1.15 : motion === "energetic" ? 0.85 : 1;
+function applyMotion(animations: SceneAnimation[], tokens: DesignTokens, motion: MotionType | undefined): SceneAnimation[] {
+  const scale = tokens.motion[motion ?? "normal"];
   if (scale === 1) return animations;
-  return animations.map((animation) => ({
-    ...animation,
-    start: Math.round(animation.start * scale * 100) / 100,
-    end: Math.round(animation.end * scale * 100) / 100,
-  }));
+  return animations.map((animation) => ({ ...animation, start: round2(animation.start * scale), end: round2(animation.end * scale) }));
 }
 
 const text = (id: string, props: ElementProps<"text">): SceneElement => ({ id, type: "text", props });
@@ -103,33 +83,21 @@ const curve = (id: string, props: ElementProps<"function_curve">): SceneElement 
 const flow = (id: string, props: ElementProps<"flowchart">): SceneElement => ({ id, type: "flowchart", props });
 const barChart = (id: string, props: ElementProps<"bar_chart">): SceneElement => ({ id, type: "bar_chart", props });
 
-const fade = (target: string, start: number, end: number): SceneAnimation => ({
-  type: "fade_in",
-  target,
-  start,
-  end,
-  easing: EASING.enter,
-});
-const draw = (target: string, start: number, end: number): SceneAnimation => ({
-  type: "draw",
-  target,
-  start,
-  end,
-  easing: EASING.standard,
-});
+/** 关键点标记的边长：曲线与柱状图注释共用。 */
+const MARKER = 24;
 
-function titleElement(scene: Scene, textValue: string): SceneElement {
+function titleElement(scene: Scene, tokens: DesignTokens): SceneElement {
   return text("title", {
-    x: ZONES.title.x,
+    x: tokens.zones.title.x,
     y: 220,
-    width: ZONES.title.width,
+    width: tokens.zones.title.width,
     height: 90,
-    text: textValue,
-    fontSize: TYPE.title,
-    fontWeight: "bold",
+    text: scene.title,
+    fontSize: "title",
+    fontWeight: tokens.weight.strong,
     align: "center",
     valign: "middle",
-    color: COLOR.text,
+    color: "text",
   });
 }
 
@@ -137,53 +105,53 @@ function titleElement(scene: Scene, textValue: string): SceneElement {
 // hero_statement
 // ---------------------------------------------------------------------------
 
-function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "hero_statement" }>): LayoutExpansion {
+function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "hero_statement" }>, tokens: DesignTokens): LayoutExpansion {
   const { kicker, headline, sub } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, scene.title)];
+  const elements: SceneElement[] = [titleElement(scene, tokens)];
 
   if (kicker) {
     elements.push(
       text("kicker", {
-        x: ZONES.body.x,
+        x: tokens.zones.body.x,
         y: 330,
-        width: ZONES.body.width,
+        width: tokens.zones.body.width,
         height: 48,
         text: kicker,
-        fontSize: 30,
-        fontWeight: "medium",
+        fontSize: "label",
+        fontWeight: tokens.weight.medium,
         align: "center",
         valign: "middle",
-        color: COLOR.muted,
+        color: "muted",
       }),
     );
   }
 
-  const headlineSize = headline.length > 48 ? TYPE.title : headline.length > 28 ? 72 : TYPE.display;
+  const headlineSize: TypeTokenName = headline.length > 48 ? "title" : headline.length > 28 ? "headline" : "display";
   elements.push(
     text("headline", {
-      x: ZONES.body.x,
+      x: tokens.zones.body.x,
       y: 390,
-      width: ZONES.body.width,
+      width: tokens.zones.body.width,
       height: 600,
       text: headline,
       fontSize: headlineSize,
-      fontWeight: "bold",
+      fontWeight: tokens.weight.strong,
       align: "center",
       valign: "middle",
-      color: COLOR.text,
+      color: "text",
     }),
   );
 
   if (sub) {
     elements.push(
       shape("rule", {
-        x: CANVAS_WIDTH / 2 - 100,
+        x: tokens.canvas.width / 2 - 100,
         y: 1000,
         width: 200,
         height: 4,
         shape: "rect",
-        fill: COLOR.accent,
-        radius: 2,
+        fill: "accent",
+        radius: tokens.radius.rule,
       }),
       text("sub", {
         x: 120,
@@ -191,20 +159,20 @@ function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "
         width: 840,
         height: 280,
         text: sub,
-        fontSize: TYPE.subtitle,
+        fontSize: "subtitle",
         align: "center",
         valign: "top",
-        color: COLOR.muted,
+        color: "muted",
       }),
     );
   }
 
-  const animations: SceneAnimation[] = [fade("title", 0, 0.4)];
-  if (kicker) animations.push(fade("kicker", 0.1, 0.5));
-  animations.push(fade("headline", 0.15, 0.85));
+  const animations: SceneAnimation[] = [fade(tokens, "title", 0, "short")];
+  if (kicker) animations.push(fade(tokens, "kicker", 0.1, "short"));
+  animations.push(fade(tokens, "headline", 0.15, "medium"));
   if (sub) {
-    animations.push(fade("rule", 0.65, 0.95));
-    animations.push(fade("sub", 0.85, 1.5));
+    animations.push(fade(tokens, "rule", 0.65, "micro"));
+    animations.push(fade(tokens, "sub", 0.85, "medium"));
   }
   return { elements, animations };
 }
@@ -216,9 +184,10 @@ function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "
 function curveAnnotation(
   scene: Scene,
   layout: Extract<SceneLayout, { archetype: "curve_annotation" }>,
+  tokens: DesignTokens,
 ): LayoutExpansion {
   const { title, chart, annotation, formula: formulaText, caption } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, title)];
+  const elements: SceneElement[] = [titleElement(scene, tokens)];
 
   const box = { x: 100, y: 360, width: 880, height: 780 };
   const rangeProps = {
@@ -230,16 +199,8 @@ function curveAnnotation(
     yLabel: chart.yLabel,
   };
   elements.push(
-    axes("axes", { ...box, ...rangeProps, ticks: 8, stroke: COLOR.border, color: COLOR.muted }),
-    curve("curve", {
-      ...box,
-      ...rangeProps,
-      points: chart.points,
-      smooth: chart.smooth,
-      areaFill: chart.areaFill,
-      stroke: COLOR.accent,
-      strokeWidth: 5,
-    }),
+    axes("axes", { ...box, ...rangeProps, ticks: 8, stroke: "border", color: "muted" }),
+    curve("curve", { ...box, ...rangeProps, points: chart.points, smooth: chart.smooth, areaFill: chart.areaFill, stroke: "accent", strokeWidth: tokens.stroke.heavy }),
   );
 
   // 数据坐标 → 画布坐标。
@@ -247,28 +208,28 @@ function curveAnnotation(
   const ySpan = Math.max(1e-6, chart.yMax - chart.yMin);
   const px = box.x + ((annotation.at.x - chart.xMin) / xSpan) * box.width;
   const py = box.y + ((chart.yMax - annotation.at.y) / ySpan) * box.height;
-  const markerX = clamp(px - 12, box.x, box.x + box.width - 24);
-  const markerY = clamp(py - 12, box.y, box.y + box.height - 24);
+  const markerX = clamp(px - MARKER / 2, box.x, box.x + box.width - MARKER);
+  const markerY = clamp(py - MARKER / 2, box.y, box.y + box.height - MARKER);
   elements.push(
     shape("marker", {
       x: markerX,
       y: markerY,
-      width: 24,
-      height: 24,
+      width: MARKER,
+      height: MARKER,
       shape: "circle",
-      fill: COLOR.accentWarm,
-      stroke: "#FBBF24",
-      strokeWidth: 3,
+      fill: "warm",
+      stroke: "warmLight",
+      strokeWidth: tokens.stroke.medium,
     }),
   );
 
   // 注释卡片优先放在数据点上方；空间不足时放到下方。
   const annW = 360;
   const annH = 110;
-  let ax = clamp(px - annW / 2, SAFE_AREA.left, CANVAS_WIDTH - SAFE_AREA.right - annW);
-  let ay = py - annH - 140;
-  const above = ay >= box.y + 10;
-  if (!above) ay = py + 70;
+  let ax = clamp(px - annW / 2, tokens.safeArea.left, tokens.canvas.width - tokens.safeArea.right - annW);
+  let ay = py - annH - tokens.space.calloutLead;
+  const above = ay >= box.y + tokens.space.calloutClear;
+  if (!above) ay = py + tokens.space.calloutDrop;
   ay = clamp(ay, box.y, box.y + box.height - annH);
   elements.push(
     text("annotation", {
@@ -277,14 +238,14 @@ function curveAnnotation(
       width: annW,
       height: annH,
       text: annotation.text,
-      fontSize: 34,
+      fontSize: "callout",
       align: "center",
       valign: "middle",
-      color: "#FCA5A5",
-      fill: "#111827",
-      stroke: "#F87171",
-      strokeWidth: 2,
-      radius: 14,
+      color: "dangerLight",
+      fill: "inset",
+      stroke: "danger",
+      strokeWidth: tokens.stroke.thin,
+      radius: tokens.radius.card,
     }),
   );
   elements.push(
@@ -293,10 +254,10 @@ function curveAnnotation(
       y: above ? ay + annH : ay,
       x1: ax + annW / 2,
       y1: above ? ay + annH : ay,
-      x2: markerX + 12,
-      y2: markerY + 12,
-      stroke: "#F87171",
-      strokeWidth: 3,
+      x2: markerX + MARKER / 2,
+      y2: markerY + MARKER / 2,
+      stroke: "danger",
+      strokeWidth: tokens.stroke.medium,
       head: "end",
     }),
   );
@@ -304,12 +265,12 @@ function curveAnnotation(
   if (formulaText) {
     elements.push(
       formula("formula", {
-        x: ZONES.body.x,
+        x: tokens.zones.body.x,
         y: 1200,
-        width: ZONES.body.width,
+        width: tokens.zones.body.width,
         height: 90,
         text: formulaText,
-        fontSize: 52,
+        fontSize: "formula",
         align: "center",
         valign: "middle",
       }),
@@ -318,29 +279,29 @@ function curveAnnotation(
   if (caption) {
     elements.push(
       text("caption", {
-        x: ZONES.body.x,
+        x: tokens.zones.body.x,
         y: 1310,
-        width: ZONES.body.width,
+        width: tokens.zones.body.width,
         height: 80,
         text: caption,
-        fontSize: TYPE.body,
+        fontSize: "body",
         align: "center",
         valign: "middle",
-        color: COLOR.muted,
+        color: "muted",
       }),
     );
   }
 
   const animations: SceneAnimation[] = [
-    fade("title", 0, 0.4),
-    draw("axes", 0.3, 1.0),
-    draw("curve", 0.8, 2.6),
-    fade("marker", 2.4, 2.8),
-    fade("annotation", 2.8, 3.4),
-    draw("annotation_arrow", 3.2, 3.7),
+    fade(tokens, "title", 0, "short"),
+    draw(tokens, "axes", 0.3, "medium"),
+    draw(tokens, "curve", 0.8, "long"),
+    fade(tokens, "marker", 2.4, "short"),
+    fade(tokens, "annotation", 2.8, "medium"),
+    draw(tokens, "annotation_arrow", 3.2, "short"),
   ];
-  if (formulaText) animations.push(fade("formula", 1.4, 2.2));
-  if (caption) animations.push(fade("caption", 3.4, 4.0));
+  if (formulaText) animations.push(fade(tokens, "formula", 1.4, "medium"));
+  if (caption) animations.push(fade(tokens, "caption", 3.4, "medium"));
   return { elements, animations };
 }
 
@@ -348,27 +309,22 @@ function curveAnnotation(
 // bar_comparison
 // ---------------------------------------------------------------------------
 
-function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "bar_comparison" }>): LayoutExpansion {
+function barComparison(
+  scene: Scene,
+  layout: Extract<SceneLayout, { archetype: "bar_comparison" }>,
+  tokens: DesignTokens,
+): LayoutExpansion {
   const { title, chart, annotation, formula: formulaText, caption } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, title)];
+  const elements: SceneElement[] = [titleElement(scene, tokens)];
 
   const box = { x: 100, y: 360, width: 880, height: 780 };
   const n = chart.data.length;
   const maxAbs = Math.max(...chart.data.map(Math.abs), 1);
   const yMax = maxAbs * 1.15;
-  elements.push(
-    barChart("chart", {
-      ...box,
-      data: chart.data,
-      labels: chart.labels,
-      yMax,
-      fill: COLOR.accentBlue,
-      stroke: "none",
-    }),
-  );
+  elements.push(barChart("chart", { ...box, data: chart.data, labels: chart.labels, yMax, fill: "blue", stroke: "none" }));
 
   // 与 BarChart 组件的内部布局保持一致，计算被注释柱子的顶部。
-  const labelFont = Math.max(TYPE.tick, Math.min(TYPE.caption, Math.round((box.width / n) * 0.22)));
+  const labelFont = Math.max(tokens.type.tick, Math.min(tokens.type.caption, Math.round((box.width / n) * 0.22)));
   const bottomPad = chart.labels ? labelFont * 1.9 : labelFont * 0.6;
   const baseline = box.y + box.height - bottomPad;
   const plotH = box.height - bottomPad;
@@ -377,27 +333,27 @@ function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "
   const barH = (Math.max(chart.data[index], 0) / yMax) * plotH;
   const barCx = box.x + index * slot + slot / 2;
   const barTop = baseline - barH;
-  const markerX = clamp(barCx - 12, box.x, box.x + box.width - 24);
-  const markerY = clamp(barTop - 12, box.y, box.y + box.height - 24);
+  const markerX = clamp(barCx - MARKER / 2, box.x, box.x + box.width - MARKER);
+  const markerY = clamp(barTop - MARKER / 2, box.y, box.y + box.height - MARKER);
   elements.push(
     shape("marker", {
       x: markerX,
       y: markerY,
-      width: 24,
-      height: 24,
+      width: MARKER,
+      height: MARKER,
       shape: "circle",
-      fill: COLOR.accentWarm,
-      stroke: "#FBBF24",
-      strokeWidth: 3,
+      fill: "warm",
+      stroke: "warmLight",
+      strokeWidth: tokens.stroke.medium,
     }),
   );
 
   const annW = 360;
   const annH = 110;
-  const ax = clamp(barCx - annW / 2, SAFE_AREA.left, CANVAS_WIDTH - SAFE_AREA.right - annW);
-  let ay = barTop - annH - 40;
-  const above = ay >= box.y + 10;
-  if (!above) ay = barTop + 40;
+  const ax = clamp(barCx - annW / 2, tokens.safeArea.left, tokens.canvas.width - tokens.safeArea.right - annW);
+  let ay = barTop - annH - tokens.space.calloutGap;
+  const above = ay >= box.y + tokens.space.calloutClear;
+  if (!above) ay = barTop + tokens.space.calloutGap;
   ay = clamp(ay, box.y, box.y + box.height - annH);
   elements.push(
     text("annotation", {
@@ -406,14 +362,14 @@ function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "
       width: annW,
       height: annH,
       text: annotation.text,
-      fontSize: 34,
+      fontSize: "callout",
       align: "center",
       valign: "middle",
-      color: "#FCA5A5",
-      fill: "#111827",
-      stroke: "#F87171",
-      strokeWidth: 2,
-      radius: 14,
+      color: "dangerLight",
+      fill: "inset",
+      stroke: "danger",
+      strokeWidth: tokens.stroke.thin,
+      radius: tokens.radius.card,
     }),
   );
   elements.push(
@@ -422,10 +378,10 @@ function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "
       y: above ? ay + annH : ay,
       x1: ax + annW / 2,
       y1: above ? ay + annH : ay,
-      x2: markerX + 12,
-      y2: markerY + 12,
-      stroke: "#F87171",
-      strokeWidth: 3,
+      x2: markerX + MARKER / 2,
+      y2: markerY + MARKER / 2,
+      stroke: "danger",
+      strokeWidth: tokens.stroke.medium,
       head: "end",
     }),
   );
@@ -433,12 +389,12 @@ function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "
   if (formulaText) {
     elements.push(
       formula("formula", {
-        x: ZONES.body.x,
+        x: tokens.zones.body.x,
         y: 1200,
-        width: ZONES.body.width,
+        width: tokens.zones.body.width,
         height: 90,
         text: formulaText,
-        fontSize: 52,
+        fontSize: "formula",
         align: "center",
         valign: "middle",
       }),
@@ -447,28 +403,28 @@ function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "
   if (caption) {
     elements.push(
       text("caption", {
-        x: ZONES.body.x,
+        x: tokens.zones.body.x,
         y: 1310,
-        width: ZONES.body.width,
+        width: tokens.zones.body.width,
         height: 80,
         text: caption,
-        fontSize: TYPE.body,
+        fontSize: "body",
         align: "center",
         valign: "middle",
-        color: COLOR.muted,
+        color: "muted",
       }),
     );
   }
 
   const animations: SceneAnimation[] = [
-    fade("title", 0, 0.4),
-    draw("chart", 0.4, 2.2),
-    fade("marker", 2.0, 2.4),
-    fade("annotation", 2.4, 3.0),
-    draw("annotation_arrow", 2.8, 3.3),
+    fade(tokens, "title", 0, "short"),
+    draw(tokens, "chart", 0.4, "long"),
+    fade(tokens, "marker", 2.0, "short"),
+    fade(tokens, "annotation", 2.4, "medium"),
+    draw(tokens, "annotation_arrow", 2.8, "short"),
   ];
-  if (formulaText) animations.push(fade("formula", 1.6, 2.2));
-  if (caption) animations.push(fade("caption", 3.2, 3.8));
+  if (formulaText) animations.push(fade(tokens, "formula", 1.6, "medium"));
+  if (caption) animations.push(fade(tokens, "caption", 3.2, "medium"));
   return { elements, animations };
 }
 
@@ -476,14 +432,14 @@ function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "
 // pipeline
 // ---------------------------------------------------------------------------
 
-function pipeline(scene: Scene, layout: Extract<SceneLayout, { archetype: "pipeline" }>): LayoutExpansion {
+function pipeline(scene: Scene, layout: Extract<SceneLayout, { archetype: "pipeline" }>, tokens: DesignTokens): LayoutExpansion {
   const { title, steps, note } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, title)];
+  const elements: SceneElement[] = [titleElement(scene, tokens)];
 
   const box = { x: 120, y: 360, width: 840, height: 960 };
   const n = steps.length;
   let nodeH = n <= 4 ? 120 : 110;
-  const gap = n <= 4 ? 90 : 50;
+  const gap = n <= 4 ? tokens.space.nodeGap : tokens.space.nodeGapDense;
   let total = n * nodeH + (n - 1) * gap;
   if (total > box.height) {
     nodeH = Math.max(78, Math.floor((box.height - (n - 1) * gap) / n));
@@ -504,30 +460,30 @@ function pipeline(scene: Scene, layout: Extract<SceneLayout, { archetype: "pipel
       nodes,
       edges: steps.slice(1).map((_, i) => ({ from: `step_${i + 1}`, to: `step_${i + 2}` })),
       direction: "down",
-      stroke: COLOR.accentBlue,
-      strokeWidth: 3,
-      color: COLOR.muted,
+      stroke: "blue",
+      strokeWidth: tokens.stroke.medium,
+      color: "muted",
     }),
   );
 
   if (note) {
     elements.push(
       text("note", {
-        x: ZONES.body.x,
+        x: tokens.zones.body.x,
         y: 1360,
-        width: ZONES.body.width,
+        width: tokens.zones.body.width,
         height: 80,
         text: note,
-        fontSize: TYPE.body,
+        fontSize: "body",
         align: "center",
         valign: "middle",
-        color: COLOR.muted,
+        color: "muted",
       }),
     );
   }
 
-  const animations: SceneAnimation[] = [fade("title", 0, 0.4), draw("flow", 0.4, 3.2)];
-  if (note) animations.push(fade("note", 3.0, 3.6));
+  const animations: SceneAnimation[] = [fade(tokens, "title", 0, "short"), draw(tokens, "flow", 0.4, "extended")];
+  if (note) animations.push(fade(tokens, "note", 3.0, "medium"));
   return { elements, animations };
 }
 
@@ -538,18 +494,19 @@ function pipeline(scene: Scene, layout: Extract<SceneLayout, { archetype: "pipel
 function tokenAttention(
   scene: Scene,
   layout: Extract<SceneLayout, { archetype: "token_attention" }>,
+  tokens: DesignTokens,
 ): LayoutExpansion {
-  const { title, tokens, focus, note } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, title)];
+  const { title, tokens: items, focus, note } = layout.slots;
+  const elements: SceneElement[] = [titleElement(scene, tokens)];
 
   const box = { x: 80, y: 380, width: 920, height: 420 };
-  const n = tokens.length;
+  const n = items.length;
   const cols = n <= 3 ? n : n <= 4 ? 2 : n <= 6 ? 3 : 4;
   const rows = Math.ceil(n / cols);
   const chipW = cols <= 3 ? 240 : 212;
   const chipH = 100;
-  const gapX = SPACE.md;
-  const gapY = SPACE.md + 4;
+  const gapX = tokens.space.md;
+  const gapY = tokens.space.chipGapY;
   const gridW = cols * chipW + (cols - 1) * gapX;
   const gridH = rows * chipH + (rows - 1) * gapY;
   const startX = box.x + (box.width - gridW) / 2;
@@ -570,10 +527,10 @@ function tokenAttention(
   const focusCy = focusChip.y + chipH / 2;
 
   // 注意力弧线画在 chip 下面，避免穿过文字。
-  tokens.forEach((token, i) => {
+  items.forEach((item, i) => {
     if (i === focusIndex) return;
     const chip = chipAt(i);
-    const weight = token.weight ?? 0.35;
+    const weight = item.weight ?? 0.35;
     const targetCx = chip.x + chip.width / 2;
     const targetCy = chip.y + chip.height / 2;
     const [sx, sy] = rectBorderPoint(focusCx, focusCy, chipW, chipH, targetCx, targetCy);
@@ -586,102 +543,91 @@ function tokenAttention(
         y1: sy,
         x2: ex,
         y2: ey,
-        stroke: COLOR.accentBlue,
-        strokeWidth: 2 + weight * 4,
+        stroke: "blue",
+        strokeWidth: tokens.stroke.thin + weight * tokens.stroke.thick,
         opacity: 0.3 + weight * 0.5,
         head: "end",
       }),
     );
   });
 
-  tokens.forEach((token, i) => {
+  items.forEach((item, i) => {
     const chip = chipAt(i);
     const isFocus = i === focusIndex;
     elements.push(
       flow(`token_${i + 1}`, {
         ...chip,
-        nodes: [
-          {
-            id: "chip",
-            label: token.text,
-            x: 0,
-            y: 0,
-            width: chip.width,
-            height: chip.height,
-          },
-        ],
+        nodes: [{ id: "chip", label: item.text, x: 0, y: 0, width: chip.width, height: chip.height }],
         edges: [],
         direction: "right",
-        stroke: isFocus ? COLOR.accentWarm : COLOR.accentBlue,
-        strokeWidth: isFocus ? 4 : 2,
-        fill: isFocus ? "#3A2E12" : COLOR.panel,
+        stroke: isFocus ? "warm" : "blue",
+        strokeWidth: isFocus ? tokens.stroke.thick : tokens.stroke.thin,
+        fill: isFocus ? "warmTint" : "panel",
       }),
     );
   });
 
+  const pad = tokens.space.focusPad;
   elements.push(
     shape("focus", {
-      x: focusChip.x - 8,
-      y: focusChip.y - 8,
-      width: chipW + 16,
-      height: chipH + 16,
+      x: focusChip.x - pad,
+      y: focusChip.y - pad,
+      width: chipW + pad * 2,
+      height: chipH + pad * 2,
       shape: "rect",
       fill: "none",
-      stroke: COLOR.accentWarm,
-      strokeWidth: 4,
-      radius: 16,
+      stroke: "warm",
+      strokeWidth: tokens.stroke.thick,
+      radius: tokens.radius.focus,
     }),
   );
 
   if (note) {
     elements.push(
       text("note", {
-        x: ZONES.body.x,
+        x: tokens.zones.body.x,
         y: 880,
-        width: ZONES.body.width,
+        width: tokens.zones.body.width,
         height: 120,
         text: note,
-        fontSize: TYPE.body,
+        fontSize: "body",
         align: "center",
         valign: "middle",
-        color: COLOR.muted,
+        color: "muted",
       }),
     );
   }
 
-  const animations: SceneAnimation[] = [fade("title", 0, 0.4)];
-  tokens.forEach((_, i) => animations.push(draw(`token_${i + 1}`, 0.4 + i * 0.12, 0.8 + i * 0.12)));
-  tokens.forEach((_, i) => {
-    if (i !== focusIndex) animations.push(draw(`attn_${i + 1}`, 1.5 + i * 0.08, 2.1 + i * 0.08));
+  const animations: SceneAnimation[] = [fade(tokens, "title", 0, "short")];
+  items.forEach((_, i) => animations.push(draw(tokens, `token_${i + 1}`, round2(0.4 + i * tokens.stagger), "short")));
+  items.forEach((_, i) => {
+    if (i !== focusIndex) animations.push(draw(tokens, `attn_${i + 1}`, round2(1.5 + i * tokens.stagger), "medium"));
   });
-  animations.push(fade("focus", 1.4, 1.9));
-  if (note) animations.push(fade("note", 2.6, 3.2));
+  animations.push(fade(tokens, "focus", 1.4, "short"));
+  if (note) animations.push(fade(tokens, "note", 2.6, "medium"));
   return { elements, animations };
 }
 
 /** 展开 layout：返回原型生成的元素与默认动画。 */
 export function expandLayout(scene: Scene, layout: SceneLayout): LayoutExpansion {
+  const tokens = resolveTokens(scene.style);
   const expansion = (() => {
     switch (layout.archetype) {
       case "hero_statement":
-        return heroStatement(scene, layout);
+        return heroStatement(scene, layout, tokens);
       case "curve_annotation":
-        return curveAnnotation(scene, layout);
+        return curveAnnotation(scene, layout, tokens);
       case "bar_comparison":
-        return barComparison(scene, layout);
+        return barComparison(scene, layout, tokens);
       case "pipeline":
-        return pipeline(scene, layout);
+        return pipeline(scene, layout, tokens);
       case "token_attention":
-        return tokenAttention(scene, layout);
+        return tokenAttention(scene, layout, tokens);
     }
   })();
-  const style = scene.style;
   return {
-    elements: applyStyle(
-      applyDensity(expansion.elements, layout.density ?? "normal", style?.fontScale ?? 1),
-      style,
-    ),
-    animations: applyMotion(expansion.animations, style?.motion),
+    elements: applyDensity(expansion.elements, layout.density ?? "normal", tokens),
+    animations: applyMotion(expansion.animations, tokens, scene.style?.motion),
   };
 }
 
@@ -695,10 +641,10 @@ export function expandLayout(scene: Scene, layout: SceneLayout): LayoutExpansion
  * - arrow：两个端点一起钳制，避免箭头飞出画面。
  */
 export function clampToSafeArea(scene: Scene): Scene {
-  const left = SAFE_AREA.left;
-  const top = SAFE_AREA.top;
-  const right = CANVAS_WIDTH - SAFE_AREA.right;
-  const bottom = SAFE_AREA.bottom;
+  const left = BASE_TOKENS.safeArea.left;
+  const top = BASE_TOKENS.safeArea.top;
+  const right = BASE_TOKENS.canvas.width - BASE_TOKENS.safeArea.right;
+  const bottom = BASE_TOKENS.safeArea.bottom;
   const maxW = right - left;
   const maxH = bottom - top;
 
@@ -746,8 +692,8 @@ export function resolveSceneForRender(scene: Scene): Scene {
       const factor = Math.max(0.2, scene.duration / maxEnd);
       animations = animations.map((animation) => ({
         ...animation,
-        start: Math.round(animation.start * factor * 100) / 100,
-        end: Math.round(animation.end * factor * 100) / 100,
+        start: round2(animation.start * factor),
+        end: round2(animation.end * factor),
       }));
     }
   }
@@ -798,15 +744,17 @@ function inside(inner: { x: number; y: number; width: number; height: number }, 
   return inner.x >= outer.x - 2 && inner.y >= outer.y - 2 && inner.x + inner.width <= outer.x + outer.width + 2 && inner.y + inner.height <= outer.y + outer.height + 2;
 }
 
-/** 检查元素包围盒越界、重叠、文本溢出、字号与对比度。 */
+/** 检查元素包围盒越界、重叠、文本溢出与字号。字号令牌先按场景预设解析成像素再判断。 */
 export function validateLayout(scene: Scene): LayoutIssue[] {
   const issues: LayoutIssue[] = [];
-  const left = SAFE_AREA.left;
-  const top = SAFE_AREA.top;
-  const right = CANVAS_WIDTH - SAFE_AREA.right;
-  const bottom = SAFE_AREA.bottom;
+  const tokens = resolveTokens(scene.style);
+  const resolved = resolveSceneTokens(scene, tokens);
+  const left = tokens.safeArea.left;
+  const top = tokens.safeArea.top;
+  const right = tokens.canvas.width - tokens.safeArea.right;
+  const bottom = tokens.safeArea.bottom;
 
-  scene.elements.forEach((element, index) => {
+  resolved.elements.forEach((element, index) => {
     const box = elementBox(element);
     if (box.x < left - 1 || box.y < top - 1 || box.x + box.width > right + 1 || box.y + box.height > bottom + 1) {
       issues.push({
@@ -816,12 +764,13 @@ export function validateLayout(scene: Scene): LayoutIssue[] {
     }
 
     if (element.type === "text" || element.type === "formula") {
-      const fontSize = element.props.fontSize ?? (element.type === "text" ? TYPE.subtitle : TYPE.title);
-      if (fontSize < TYPE.tick) {
-        issues.push({ path: `elements[${index}].props.fontSize`, message: `元素 "${element.id}" 字号 ${fontSize}px 低于最小可读字号 ${TYPE.tick}px` });
+      const fontSize = element.props.fontSize ?? (element.type === "text" ? tokens.type.subtitle : tokens.type.title);
+      // 最小可读字号取未缩放的基础字阶：项目的字号缩放不能把下限一起压低。
+      if (fontSize < tokens.typeBase.tick) {
+        issues.push({ path: `elements[${index}].props.fontSize`, message: `元素 "${element.id}" 字号 ${fontSize}px 低于最小可读字号 ${tokens.typeBase.tick}px` });
       }
       const text = element.props.text ?? "";
-      const fontFamily = element.type === "formula" ? MATH_FONT : SANS_FONT;
+      const fontFamily = element.type === "formula" ? tokens.font.math : tokens.font.sans;
       const longestLine = Math.max(
         ...text.split("\n").map((line) => measureTextWidth(line, fontSize, element.props.fontWeight ?? "normal", fontFamily)),
         0,
@@ -833,8 +782,8 @@ export function validateLayout(scene: Scene): LayoutIssue[] {
         });
       }
       if (element.type === "text") {
-        const lines = splitLines(text, element.props.width, fontSize, element.props.fontWeight ?? "normal", SANS_FONT);
-        const required = lines.length * fontSize * 1.3;
+        const lines = splitLines(text, element.props.width, fontSize, element.props.fontWeight ?? "normal", fontFamily);
+        const required = lines.length * fontSize * tokens.lineHeight.normal;
         if (required > element.props.height * 1.25) {
           issues.push({
             path: `elements[${index}].props.height`,
@@ -845,10 +794,10 @@ export function validateLayout(scene: Scene): LayoutIssue[] {
     }
   });
 
-  for (let i = 0; i < scene.elements.length; i++) {
-    for (let j = i + 1; j < scene.elements.length; j++) {
-      const a = scene.elements[i];
-      const b = scene.elements[j];
+  for (let i = 0; i < resolved.elements.length; i++) {
+    for (let j = i + 1; j < resolved.elements.length; j++) {
+      const a = resolved.elements[i];
+      const b = resolved.elements[j];
       if (EXEMPT_OVERLAP.has(a.type) || EXEMPT_OVERLAP.has(b.type)) continue;
       const boxA = elementBox(a);
       const boxB = elementBox(b);

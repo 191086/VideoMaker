@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from app.core.tokens import design_tokens
+
 ELEMENT_CATALOG: dict[str, dict] = {
     "text": {
         "desc": "文本 / 标题。",
-        "props": "text(必填)、fontSize(默认40)、fontWeight(normal|medium|bold)、color、align(left|center|right)、valign(top|middle|bottom)",
+        "props": "text(必填)、fontSize(字阶令牌名，默认 subtitle)、fontWeight(normal|medium|bold)、color(颜色令牌名)、align(left|center|right)、valign(top|middle|bottom)",
     },
     "formula": {
         "desc": "数学公式，使用 Unicode 数学符号纯文本（如 θ ← θ − η·∇J(θ)），不要使用 LaTeX。",
-        "props": "text(必填)、fontSize(默认56)、color",
+        "props": "text(必填)、fontSize(字阶令牌名，默认 title)、color(颜色令牌名)",
     },
     "bounding_box": {
         "desc": "检测框 / 矩形区域。",
@@ -100,6 +102,25 @@ BOX_PROPS = (
 )
 
 
+def token_reference() -> str:
+    """设计令牌目录：直接从令牌文件生成，提示词与渲染实现不会漂移。"""
+    tokens = design_tokens()
+    colors = "、".join(f"{name}（{spec['label']}）" for name, spec in tokens["color"].items())
+    sizes = "、".join(
+        f"{name}（{spec['value']}px，{spec['label']}）" for name, spec in tokens["type"].items()
+    )
+    palettes = "、".join(tokens["palettes"])
+    return (
+        "## 设计令牌（全片风格统一由令牌保证，颜色与字号只能取自这里）\n"
+        f"- 颜色：color / stroke / fill / bracketColor / canvas.background 一律填颜色令牌名，"
+        f"渲染时按项目配色（{palettes}）解析，全片才会风格一致：{colors}。\n"
+        "- 只有令牌表达不了的颜色才写 #RRGGBB；颜色单词、rgb() 等其他写法无效。\n"
+        f"- 字号：fontSize 填字阶令牌名，会随项目的字号缩放一起变化：{sizes}。确有需要时也可以填具体像素值。\n"
+        "- 间距、圆角、描边宽度与动画时长不要自己发挥：布局原型已经按令牌算好；"
+        "自定义动画的时长保持简短（0.2~3 秒）。"
+    )
+
+
 def dsl_reference() -> str:
     lines = ["## 布局原型（优先使用）"]
     lines.append(
@@ -116,6 +137,8 @@ def dsl_reference() -> str:
     lines.append("")
     lines.append("## 通用 props")
     lines.append(BOX_PROPS)
+    lines.append("")
+    lines.append(token_reference())
     lines.append("")
     lines.append("## 可用动画类型（animations[].type）")
     for desc in ANIMATION_CATALOG.values():

@@ -6,6 +6,8 @@ import { resolveAnimationAnchors } from "./anchors";
 import { resolveSceneForRender } from "./layouts";
 import { resolveElementState } from "./state";
 import { SubtitleLayer, type SubtitleCue, type WordCue } from "./subtitles";
+import { resolveTokens } from "./theme";
+import { resolveSceneTokens } from "./tokens";
 
 export interface SceneRendererProps {
   scene: Scene;
@@ -51,6 +53,9 @@ interface DragSession {
  * 不依赖 Remotion 或任何宿主环境——web 画布预览传入本地时间轴的 time，
  * Remotion 合成传入 frame / fps，两者得到完全一致的渲染结果。
  *
+ * 设计令牌在这里统一注入：按 scene.style 解析出令牌，把元素里的令牌引用
+ * （颜色、字号）换成具体值，再把令牌传给每个组件与字幕层。
+ *
  * 拖动：过程中只对被拖元素施加本地偏移做预览，松手时把累计位移交给宿主一次性写回，
  * 这样一次拖动只产生一条撤销记录和一次自动保存。未传入交互回调时输出与之前完全一致。
  */
@@ -67,9 +72,14 @@ export function SceneRenderer({
   onElementDragStart,
   onElementDragEnd,
 }: SceneRendererProps) {
-  // 渲染前归一化：layout 展开 + 安全区钳制。服务端通常已物化，这里主要处理
+  // 令牌只在场景或样式预设变化时解析一次，与播放时间无关。
+  const tokens = useMemo(() => resolveTokens(scene.style), [scene.style]);
+  // 渲染前归一化：layout 展开 + 安全区钳制 + 令牌引用解析。服务端通常已物化，这里主要处理
   // 直接渲染 layout-only 场景的情况，并兜底修正历史绝对坐标场景。
-  const effectiveScene = useMemo(() => resolveSceneForRender(scene), [scene]);
+  const effectiveScene = useMemo(
+    () => resolveSceneTokens(resolveSceneForRender(scene), tokens),
+    [scene, tokens],
+  );
   // 词级锚点：把 at: "word:梯度" 的动画平移到真实语音时间。
   const resolvedAnimations = useMemo(
     () => resolveAnimationAnchors(effectiveScene.animations, narrationCues, effectiveScene.duration),
@@ -202,10 +212,10 @@ export function SceneRenderer({
             style={interactive ? { cursor: isDragging ? "grabbing" : draggable && editable ? "grab" : "pointer" } : undefined}
           >
             {Component ? (
-              <Component element={element} state={state} time={time} />
+              <Component element={element} state={state} time={time} tokens={tokens} />
             ) : (
               // 校验阶段已拦截未知类型；此处仅作为运行时兜底，避免整帧白屏。
-              <text x={8} y={32} fontSize={28} fill="#EF4444">
+              <text x={tokens.space.xs} y={tokens.type.body} fontSize={tokens.type.body} fill={tokens.color.danger}>
                 Unknown component: {element.type}
               </text>
             )}
@@ -240,7 +250,7 @@ export function SceneRenderer({
           </g>
         );
       })}
-      {subtitles ? <SubtitleLayer cues={subtitles} time={time} width={canvas.width} height={canvas.height} /> : null}
+      {subtitles ? <SubtitleLayer cues={subtitles} time={time} width={canvas.width} height={canvas.height} tokens={tokens} /> : null}
     </svg>
   );
 }

@@ -86,7 +86,7 @@ async def test_update_shot_with_valid_scene_normalizes_defaults_and_records_user
     assert body["scene_version"] == 1
     # 服务端补齐默认值后才是落库的 Scene
     assert "dsl_version" in body["scene"]
-    assert body["scene"]["canvas"]["background"] == "#0E1116"
+    assert body["scene"]["canvas"]["background"] == "background"
     assert body["scene"]["animations"][0]["easing"] == "ease_in_out"
     versions = (await db.execute(select(SceneVersion))).scalars()
     assert [(version.version, version.source) for version in versions] == [(1, "user")]

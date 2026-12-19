@@ -1,4 +1,14 @@
 import { z } from "zod";
+import {
+  COLOR_TOKEN_HELP,
+  DENSITY_PRESET_NAMES,
+  MOTION_PRESET_NAMES,
+  PALETTE_NAMES,
+  TYPE_TOKEN_HELP,
+  isColorValue,
+  isTypeToken,
+  type TypeTokenName,
+} from "./tokens";
 
 /**
  * Scene DSL —— AI 内容导演与动画引擎之间的标准协议（PRD §5.5）。
@@ -8,12 +18,23 @@ import { z } from "zod";
  * - LLM 只负责产出符合本 Schema 的 JSON，不生成可执行代码。
  * - Python 侧（apps/api/app/schemas/scene.py）维护等价校验模型，修改本文件时必须同步。
  * - 修改 Schema 时必须同步提升 DSL_VERSION，并保持向后兼容或提供迁移。
+ * - 视觉值来自设计令牌（tokens.ts）：颜色字段写令牌名或 #RRGGBB，字号写令牌名或像素值。
  */
-export const DSL_VERSION = "1.1" as const;
+export const DSL_VERSION = "1.2" as const;
 
 const num = z.number();
 const positive = z.number().positive();
-const color = z.string().min(1);
+/** 颜色：设计令牌名（如 "accent"）或十六进制色值；渲染时由 SceneRenderer 解析。 */
+const color = z.string().min(1).refine(isColorValue, {
+  error: (payload) => `颜色 "${String(payload.value)}" 无效：请使用设计令牌名（${COLOR_TOKEN_HELP}）或 #RRGGBB 色值`,
+});
+/** 字号：设计令牌名（如 "title"，跟随项目字号缩放）或具体像素值。 */
+const fontSize = z
+  .custom<number | TypeTokenName>(
+    (value) => (typeof value === "number" && value > 0) || (typeof value === "string" && isTypeToken(value)),
+    { error: (payload) => `字号 "${String(payload.value)}" 无效：请使用字阶令牌（${TYPE_TOKEN_HELP}）或正数像素值` },
+  )
+  .optional();
 const opacity = z.number().min(0).max(1);
 const fontWeight = z.enum(["normal", "medium", "bold"]);
 const align = z.enum(["left", "center", "right"]);
@@ -33,7 +54,7 @@ const baseProps = z.object({
   opacity: opacity.optional(),
   label: z.string().optional(),
   text: z.string().optional(),
-  fontSize: positive.optional(),
+  fontSize,
   fontWeight: fontWeight.optional(),
   color: color.optional(),
   align: align.optional(),
@@ -174,7 +195,7 @@ export const LAYOUT_ARCHETYPES = [
   "token_attention",
 ] as const;
 export type LayoutArchetype = (typeof LAYOUT_ARCHETYPES)[number];
-export const LAYOUT_DENSITIES = ["compact", "normal", "comfortable"] as const;
+export const LAYOUT_DENSITIES = DENSITY_PRESET_NAMES;
 export type LayoutDensity = (typeof LAYOUT_DENSITIES)[number];
 
 const heroStatementSlots = z.object({
@@ -349,11 +370,16 @@ export type SceneAnimation = z.output<typeof animationSchema>;
 export const TRANSITION_TYPES = ["none", "fade", "slide", "wipe"] as const;
 export type TransitionType = (typeof TRANSITION_TYPES)[number];
 
-export const STYLE_PALETTES = ["emerald", "blue", "violet", "amber"] as const;
+/** 配色与动效强度的可选项来自设计令牌（tokens/design-tokens.json）。 */
+export const STYLE_PALETTES = PALETTE_NAMES;
 export type StylePalette = (typeof STYLE_PALETTES)[number];
-export const MOTION_TYPES = ["calm", "normal", "energetic"] as const;
+export const MOTION_TYPES = MOTION_PRESET_NAMES;
 export type MotionType = (typeof MOTION_TYPES)[number];
 
+/**
+ * 项目级样式预设：场景使用哪一组设计令牌。由服务端注入，LLM 不需要填写。
+ * 配色在渲染时解析（元素里的令牌引用即时跟随）；字号缩放与动效强度在物化时烙入几何与动画时间。
+ */
 export const stylePresetSchema = z.object({
   palette: z.enum(STYLE_PALETTES).default("emerald"),
   fontScale: z.number().min(0.8).max(1.2).default(1),
@@ -373,8 +399,8 @@ export const transitionSchema = z.object({
 
 export const sceneSchema = z
   .object({
-    // 兼容历史场景的 1.0；解析后统一归一化为当前版本。
-    dsl_version: z.enum(["1.0", "1.1"]).default(DSL_VERSION).transform(() => DSL_VERSION),
+    // 兼容历史场景的 1.0 / 1.1；解析后统一归一化为当前版本。
+    dsl_version: z.enum(["1.0", "1.1", "1.2"]).default(DSL_VERSION).transform(() => DSL_VERSION),
     scene_id: z.string().min(1),
     title: z.string().min(1),
     /** 场景时长（秒）。 */
@@ -382,7 +408,8 @@ export const sceneSchema = z
     canvas: z.object({
       width: positive,
       height: positive,
-      background: color.default("#0E1116"),
+      /** 背景色：设计令牌名或色值。默认跟随令牌 background。 */
+      background: color.default("background"),
     }),
     /** 绝对坐标元素。layout 存在时可为空；两者至少要有一个。 */
     elements: z.array(elementSchema).default([]),

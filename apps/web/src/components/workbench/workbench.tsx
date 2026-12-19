@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { expandLayout, translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
 import {
+  DSL_VERSION,
+  DESIGN_TOKENS,
+  PALETTE_NAMES,
   parseScene,
   type MotionType,
   type Scene,
@@ -214,11 +217,12 @@ export function Workbench({ projectId }: { projectId: string }) {
     (layout: SceneLayout) => {
       if (!selectedShot) return;
       const base: Scene = selectedShot.scene ?? {
-        dsl_version: "1.1",
+        dsl_version: DSL_VERSION,
         scene_id: selectedShot.id,
         title: selectedShot.title,
         duration: selectedShot.duration,
-        canvas: { width: 1080, height: 1920, background: "#0E1116" },
+        // 背景跟随设计令牌，而不是写死的色值。
+        canvas: { width: 1080, height: 1920, background: "background" },
         elements: [],
         animations: [],
         transition: { type: "none", duration: 0 },
@@ -248,7 +252,8 @@ export function Workbench({ projectId }: { projectId: string }) {
     [history, selectedShot],
   );
 
-  // 项目级样式预设：影响后续生成的分镜场景；已有场景保留生成时的样式。
+  // 项目级样式预设：决定分镜使用哪一组设计令牌。影响后续生成的分镜场景；
+  // 已有场景保留生成时的预设，点击「应用到全部分镜」后才整体切换。
   const updateStyle = useCallback(
     (patch: Partial<StylePreset>) => {
       if (!project) return;
@@ -483,10 +488,11 @@ export function Workbench({ projectId }: { projectId: string }) {
             value={project.style_preset?.palette ?? "emerald"}
             onChange={(event) => updateStyle({ palette: event.target.value as StylePalette })}
           >
-            <option value="emerald">翠绿</option>
-            <option value="blue">海蓝</option>
-            <option value="violet">紫色</option>
-            <option value="amber">琥珀</option>
+            {PALETTE_NAMES.map((name) => (
+              <option key={name} value={name}>
+                {DESIGN_TOKENS.palettes[name].label}
+              </option>
+            ))}
           </Select>
           <span className="ml-2 text-muted">字号</span>
           <Select
@@ -509,7 +515,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             <option value="energetic">轻快</option>
           </Select>
           <span className="text-muted/70">
-            重新生成分镜场景时自动应用；也可点击「应用到全部分镜」重新物化已有布局场景。
+            重新生成分镜场景时自动应用；点击「应用到全部分镜」让已有场景跟随：配色即时生效，字号与动效会重新物化布局场景。
           </span>
           <Button
             size="sm"

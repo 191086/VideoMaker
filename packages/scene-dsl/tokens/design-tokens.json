@@ -1,0 +1,147 @@
+{
+  "$comment": "设计令牌（PRD §7.2）：所有渲染代码的硬契约。TS（packages/scene-dsl → packages/animation）与 Python（apps/api/app/core/tokens.py）共同读取本文件，不要在任何一侧另存一份。所有数值单位为画布像素或秒。",
+
+  "canvas": { "width": 1080, "height": 1920 },
+
+  "safeArea": { "left": 60, "right": 60, "top": 140, "bottom": 1480 },
+
+  "zones": {
+    "title": { "x": 80, "y": 200, "width": 920, "height": 130 },
+    "body": { "x": 80, "y": 360, "width": 920, "height": 1100 },
+    "subtitle": { "x": 80, "y": 1520, "width": 920, "height": 240 }
+  },
+
+  "color": {
+    "background": { "label": "画布背景", "value": "#0E1116" },
+    "text": { "label": "主文字", "value": "#F9FAFB" },
+    "soft": { "label": "公式与数值标签", "value": "#E5E7EB" },
+    "label": { "label": "轴标题等标签", "value": "#CBD5E1" },
+    "muted": { "label": "次要文字、刻度、连线", "value": "#94A3B8" },
+    "dim": { "label": "弱化文字", "value": "#64748B" },
+    "panel": { "label": "面板、节点底色", "value": "#1F2937" },
+    "inset": { "label": "内嵌卡片底色", "value": "#111827" },
+    "warmTint": { "label": "焦点元素底色", "value": "#3A2E12" },
+    "border": { "label": "边框、单元格描边", "value": "#334155" },
+    "grid": { "label": "坐标轴、基线", "value": "#475569" },
+    "primary": { "label": "默认结构色（检测框、柱状图）", "value": "#3B82F6" },
+    "white": { "label": "字幕文字", "value": "#FFFFFF" },
+    "black": { "label": "字幕底衬", "value": "#000000" },
+    "accent": { "label": "主强调色（曲线、关键元素）", "value": "#34D399" },
+    "warm": { "label": "关键点、焦点标记", "value": "#F59E0B" },
+    "blue": { "label": "辅助结构色（流程、柱状图）", "value": "#60A5FA" },
+    "warmLight": { "label": "关键点描边", "value": "#FBBF24" },
+    "danger": { "label": "错误、警示", "value": "#F87171" },
+    "dangerLight": { "label": "警示文字", "value": "#FCA5A5" }
+  },
+
+  "palettes": {
+    "emerald": { "label": "翠绿", "colors": { "accent": "#34D399", "warm": "#F59E0B", "blue": "#60A5FA", "warmLight": "#FBBF24", "danger": "#F87171", "dangerLight": "#FCA5A5" } },
+    "blue": { "label": "海蓝", "colors": { "accent": "#60A5FA", "warm": "#FBBF24", "blue": "#93C5FD", "warmLight": "#FDE68A", "danger": "#F87171", "dangerLight": "#FCA5A5" } },
+    "violet": { "label": "紫色", "colors": { "accent": "#A78BFA", "warm": "#F472B6", "blue": "#C4B5FD", "warmLight": "#FBCFE8", "danger": "#FB7185", "dangerLight": "#FECDD3" } },
+    "amber": { "label": "琥珀", "colors": { "accent": "#FBBF24", "warm": "#F97316", "blue": "#FCD34D", "warmLight": "#FDE68A", "danger": "#FB923C", "dangerLight": "#FED7AA" } }
+  },
+
+  "font": {
+    "sans": "Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    "math": "'STIX Two Math', 'Times New Roman', 'Songti SC', serif"
+  },
+
+  "type": {
+    "display": { "label": "首屏大标题", "value": 88 },
+    "headline": { "label": "较长的核心结论标题", "value": 72 },
+    "title": { "label": "镜头标题、公式主行", "value": 56 },
+    "formula": { "label": "公式", "value": 52 },
+    "subtitle": { "label": "副标题、字幕、节点标题", "value": 40 },
+    "callout": { "label": "注释卡片", "value": 34 },
+    "body": { "label": "正文、说明", "value": 32 },
+    "label": { "label": "小标题（kicker）", "value": 30 },
+    "caption": { "label": "图表轴标签", "value": 24 },
+    "tick": { "label": "坐标刻度（最小可读字号）", "value": 20 },
+    "nodeMin": { "label": "流程图节点内自动缩放下限", "value": 14 },
+    "cellMin": { "label": "矩阵单元格字号下限", "value": 16 }
+  },
+
+  "lineHeight": {
+    "tight": 1.15,
+    "node": 1.2,
+    "formula": 1.25,
+    "normal": 1.3,
+    "loose": 1.5
+  },
+
+  "weight": {
+    "regular": "normal",
+    "medium": "medium",
+    "strong": "bold"
+  },
+
+  "space": {
+    "xs": 8,
+    "sm": 16,
+    "md": 24,
+    "lg": 40,
+    "xl": 64,
+    "labelXs": 10,
+    "labelSm": 12,
+    "labelMd": 14,
+    "labelLg": 16,
+    "cellGap": 10,
+    "bracketGap": 22,
+    "nodeGap": 90,
+    "nodeGapDense": 50,
+    "chipGapY": 28,
+    "focusPad": 8,
+    "calloutClear": 10,
+    "calloutGap": 40,
+    "calloutDrop": 70,
+    "calloutLead": 140
+  },
+
+  "radius": {
+    "rule": 2,
+    "box": 4,
+    "bar": 6,
+    "tile": 8,
+    "chip": 12,
+    "card": 14,
+    "focus": 16
+  },
+
+  "stroke": {
+    "hairline": 1,
+    "fine": 1.5,
+    "thin": 2,
+    "medium": 3,
+    "thick": 4,
+    "heavy": 5
+  },
+
+  "easing": {
+    "linear": "linear",
+    "standard": "ease_in_out",
+    "enter": "ease_out",
+    "exit": "ease_in"
+  },
+
+  "duration": {
+    "micro": 0.2,
+    "short": 0.4,
+    "medium": 0.6,
+    "long": 1.8,
+    "extended": 2.8
+  },
+
+  "stagger": 0.1,
+
+  "motion": {
+    "calm": 1.15,
+    "normal": 1,
+    "energetic": 0.85
+  },
+
+  "density": {
+    "compact": 0.9,
+    "normal": 1,
+    "comfortable": 1.1
+  }
+}

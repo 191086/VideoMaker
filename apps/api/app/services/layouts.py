@@ -2,6 +2,9 @@
 
 与 packages/animation/src/layouts.ts 保持等价：服务端在 LLM 输出进入系统时物化
 （并做布局 lint），客户端在渲染 layout-only 场景时展开。两侧的几何必须一致。
+
+颜色与字号一律写成设计令牌名（app.core.tokens）：配色在渲染时跟随场景的样式预设，
+不在物化时把色值烙进元素。视觉值（间距、圆角、描边、动画时长）全部取自令牌。
 """
 
 from __future__ import annotations
@@ -10,24 +13,28 @@ import math
 import re
 from typing import Any
 
+from app.core.tokens import design_tokens, resolve_color, resolve_font_size, resolve_tokens
 from app.schemas.issues import SceneIssue
-
-CANVAS_WIDTH = 1080
-CANVAS_HEIGHT = 1920
-SAFE_LEFT = 60
-SAFE_RIGHT = 60
-SAFE_TOP = 140
-SAFE_BOTTOM = 1480
-
-TITLE_X, TITLE_Y, TITLE_W, TITLE_H = 80, 220, 920, 90
-BODY_X, BODY_W = 80, 920
 
 _CJK = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]")
 _WIDE = re.compile(r"[\u2190-\u21ff\u2200-\u22ff\u27f0-\u27ff]")
 
+# 关键点标记的边长：曲线与柱状图注释共用。
+_MARKER = 24
+
 
 def clamp(value: float, low: float, high: float) -> float:
     return min(high, max(low, value))
+
+
+def _round2(value: float) -> float:
+    """与 JS 的 Math.round(value * 100) / 100 一致。"""
+    return math.floor(value * 100 + 0.5) / 100
+
+
+def _round(value: float) -> int:
+    """与 JS 的 Math.round 一致（.5 远离零），保证两侧物化的字号相同。"""
+    return math.floor(value + 0.5)
 
 
 def measure_em(text: str) -> float:
@@ -82,78 +89,97 @@ def _bar(element_id: str, props: dict[str, Any]) -> dict[str, Any]:
     return {"id": element_id, "type": "bar_chart", "props": props}
 
 
-def _fade(target: str, start: float, end: float) -> dict[str, Any]:
-    return {"type": "fade_in", "target": target, "start": start, "end": end, "easing": "ease_out"}
+def _fade(tokens: dict[str, Any], target: str, start: float, duration: str) -> dict[str, Any]:
+    """默认动画的时长一律取自动效令牌；开始时间是编排时间轴，按内容节奏手写。"""
+    return {
+        "type": "fade_in",
+        "target": target,
+        "start": start,
+        "end": _round2(start + tokens["duration"][duration]),
+        "easing": tokens["easing"]["enter"],
+    }
 
 
-def _draw(target: str, start: float, end: float) -> dict[str, Any]:
-    return {"type": "draw", "target": target, "start": start, "end": end, "easing": "ease_in_out"}
+def _draw(tokens: dict[str, Any], target: str, start: float, duration: str) -> dict[str, Any]:
+    return {
+        "type": "draw",
+        "target": target,
+        "start": start,
+        "end": _round2(start + tokens["duration"][duration]),
+        "easing": tokens["easing"]["standard"],
+    }
 
 
-def _title(scene_title: str) -> dict[str, Any]:
+def _title(scene_title: str, tokens: dict[str, Any]) -> dict[str, Any]:
+    zone = tokens["zones"]["title"]
     return _text(
         "title",
         {
-            "x": TITLE_X,
-            "y": TITLE_Y,
-            "width": TITLE_W,
-            "height": TITLE_H,
+            "x": zone["x"],
+            "y": 220,
+            "width": zone["width"],
+            "height": 90,
             "text": scene_title,
-            "fontSize": 56,
-            "fontWeight": "bold",
+            "fontSize": "title",
+            "fontWeight": tokens["weight"]["strong"],
             "align": "center",
             "valign": "middle",
-            "color": "#F9FAFB",
+            "color": "text",
         },
     )
 
 
-def _hero_statement(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], list[dict]]:
+def _hero_statement(
+    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
+) -> tuple[list[dict], list[dict]]:
     kicker = slots.get("kicker")
     headline = str(slots["headline"])
     sub = slots.get("sub")
-    elements: list[dict] = [_title(scene_title)]
-    animations: list[dict] = [_fade("title", 0, 0.4)]
+    body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
+    elements: list[dict] = [_title(scene_title, tokens)]
+    animations: list[dict] = [_fade(tokens, "title", 0, "short")]
 
     if kicker:
         elements.append(
             _text(
                 "kicker",
                 {
-                    "x": BODY_X,
+                    "x": body_x,
                     "y": 330,
-                    "width": BODY_W,
+                    "width": body_w,
                     "height": 48,
                     "text": str(kicker),
-                    "fontSize": 30,
-                    "fontWeight": "medium",
+                    "fontSize": "label",
+                    "fontWeight": tokens["weight"]["medium"],
                     "align": "center",
                     "valign": "middle",
-                    "color": "#94A3B8",
+                    "color": "muted",
                 },
             )
         )
-        animations.append(_fade("kicker", 0.1, 0.5))
+        animations.append(_fade(tokens, "kicker", 0.1, "short"))
 
-    headline_size = 56 if len(headline) > 48 else 72 if len(headline) > 28 else 88
+    headline_size = (
+        "title" if len(headline) > 48 else "headline" if len(headline) > 28 else "display"
+    )
     elements.append(
         _text(
             "headline",
             {
-                "x": BODY_X,
+                "x": body_x,
                 "y": 390,
-                "width": BODY_W,
+                "width": body_w,
                 "height": 600,
                 "text": headline,
                 "fontSize": headline_size,
-                "fontWeight": "bold",
+                "fontWeight": tokens["weight"]["strong"],
                 "align": "center",
                 "valign": "middle",
-                "color": "#F9FAFB",
+                "color": "text",
             },
         )
     )
-    animations.append(_fade("headline", 0.15, 0.85))
+    animations.append(_fade(tokens, "headline", 0.15, "medium"))
 
     if sub:
         elements.extend(
@@ -161,13 +187,13 @@ def _hero_statement(slots: dict[str, Any], *, scene_title: str) -> tuple[list[di
                 _shape(
                     "rule",
                     {
-                        "x": CANVAS_WIDTH / 2 - 100,
+                        "x": tokens["canvas"]["width"] / 2 - 100,
                         "y": 1000,
                         "width": 200,
                         "height": 4,
                         "shape": "rect",
-                        "fill": "#34D399",
-                        "radius": 2,
+                        "fill": "accent",
+                        "radius": tokens["radius"]["rule"],
                     },
                 ),
                 _text(
@@ -178,25 +204,30 @@ def _hero_statement(slots: dict[str, Any], *, scene_title: str) -> tuple[list[di
                         "width": 840,
                         "height": 280,
                         "text": str(sub),
-                        "fontSize": 40,
+                        "fontSize": "subtitle",
                         "align": "center",
                         "valign": "top",
-                        "color": "#94A3B8",
+                        "color": "muted",
                     },
                 ),
             ]
         )
-        animations.extend([_fade("rule", 0.65, 0.95), _fade("sub", 0.85, 1.5)])
+        animations.extend(
+            [_fade(tokens, "rule", 0.65, "micro"), _fade(tokens, "sub", 0.85, "medium")]
+        )
 
     return elements, animations
 
 
-def _curve_annotation(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], list[dict]]:
+def _curve_annotation(
+    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
+) -> tuple[list[dict], list[dict]]:
     chart = dict(slots["chart"])
     annotation = dict(slots["annotation"])
     formula_text = slots.get("formula")
     caption = slots.get("caption")
-    elements: list[dict] = [_title(scene_title)]
+    body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
+    elements: list[dict] = [_title(scene_title, tokens)]
 
     box = {"x": 100, "y": 360, "width": 880, "height": 780}
     ranges = {
@@ -211,8 +242,8 @@ def _curve_annotation(slots: dict[str, Any], *, scene_title: str) -> tuple[list[
         **box,
         **{k: v for k, v in ranges.items() if v is not None},
         "ticks": 8,
-        "stroke": "#334155",
-        "color": "#94A3B8",
+        "stroke": "border",
+        "color": "muted",
     }
     curve_props = {
         **box,
@@ -220,8 +251,8 @@ def _curve_annotation(slots: dict[str, Any], *, scene_title: str) -> tuple[list[
         "points": chart["points"],
         "smooth": bool(chart.get("smooth", True)),
         "areaFill": bool(chart.get("areaFill", True)),
-        "stroke": "#34D399",
-        "strokeWidth": 5,
+        "stroke": "accent",
+        "strokeWidth": tokens["stroke"]["heavy"],
     }
     elements.extend(
         [
@@ -234,123 +265,157 @@ def _curve_annotation(slots: dict[str, Any], *, scene_title: str) -> tuple[list[
     y_span = max(1e-6, ranges["yMax"] - ranges["yMin"])
     px = box["x"] + ((float(annotation["at"]["x"]) - ranges["xMin"]) / x_span) * box["width"]
     py = box["y"] + ((ranges["yMax"] - float(annotation["at"]["y"])) / y_span) * box["height"]
-    marker_x = clamp(px - 12, box["x"], box["x"] + box["width"] - 24)
-    marker_y = clamp(py - 12, box["y"], box["y"] + box["height"] - 24)
-    elements.append(
-        _shape(
-            "marker",
-            {
-                "x": marker_x,
-                "y": marker_y,
-                "width": 24,
-                "height": 24,
-                "shape": "circle",
-                "fill": "#F59E0B",
-                "stroke": "#FBBF24",
-                "strokeWidth": 3,
-            },
-        )
-    )
+    marker_x = clamp(px - _MARKER / 2, box["x"], box["x"] + box["width"] - _MARKER)
+    marker_y = clamp(py - _MARKER / 2, box["y"], box["y"] + box["height"] - _MARKER)
+    elements.append(_marker(marker_x, marker_y, tokens))
 
+    # 注释卡片优先放在数据点上方；空间不足时放到下方。
     ann_w, ann_h = 360, 110
-    ax = clamp(px - ann_w / 2, SAFE_LEFT, CANVAS_WIDTH - SAFE_RIGHT - ann_w)
-    ay = py - ann_h - 140
-    above = ay >= box["y"] + 10
-    if not above:
-        ay = py + 70
-    ay = clamp(ay, box["y"], box["y"] + box["height"] - ann_h)
-    elements.append(
-        _text(
-            "annotation",
-            {
-                "x": ax,
-                "y": ay,
-                "width": ann_w,
-                "height": ann_h,
-                "text": str(annotation["text"]),
-                "fontSize": 34,
-                "align": "center",
-                "valign": "middle",
-                "color": "#FCA5A5",
-                "fill": "#111827",
-                "stroke": "#F87171",
-                "strokeWidth": 2,
-                "radius": 14,
-            },
-        )
+    ax = clamp(
+        px - ann_w / 2,
+        tokens["safeArea"]["left"],
+        tokens["canvas"]["width"] - tokens["safeArea"]["right"] - ann_w,
     )
-    elements.append(
-        _arrow(
-            "annotation_arrow",
-            {
-                "x": ax + ann_w / 2,
-                "y": ay + ann_h if above else ay,
-                "x1": ax + ann_w / 2,
-                "y1": ay + ann_h if above else ay,
-                "x2": marker_x + 12,
-                "y2": marker_y + 12,
-                "stroke": "#F87171",
-                "strokeWidth": 3,
-                "head": "end",
-            },
-        )
+    ay = py - ann_h - tokens["space"]["calloutLead"]
+    above = ay >= box["y"] + tokens["space"]["calloutClear"]
+    if not above:
+        ay = py + tokens["space"]["calloutDrop"]
+    ay = clamp(ay, box["y"], box["y"] + box["height"] - ann_h)
+    elements.extend(
+        [
+            _annotation_card(ax, ay, ann_w, ann_h, str(annotation["text"]), tokens),
+            _annotation_arrow(ax, ay, ann_w, ann_h, above, marker_x, marker_y, tokens),
+        ]
     )
 
     if formula_text:
-        elements.append(
-            _formula(
-                "formula",
-                {
-                    "x": BODY_X,
-                    "y": 1200,
-                    "width": BODY_W,
-                    "height": 90,
-                    "text": str(formula_text),
-                    "fontSize": 52,
-                    "align": "center",
-                    "valign": "middle",
-                },
-            )
-        )
+        elements.append(_body_formula(str(formula_text), 1200, body_x, body_w))
     if caption:
-        elements.append(
-            _text(
-                "caption",
-                {
-                    "x": BODY_X,
-                    "y": 1310,
-                    "width": BODY_W,
-                    "height": 80,
-                    "text": str(caption),
-                    "fontSize": 32,
-                    "align": "center",
-                    "valign": "middle",
-                    "color": "#94A3B8",
-                },
-            )
-        )
+        elements.append(_caption(str(caption), 1310, body_x, body_w))
 
     animations = [
-        _fade("title", 0, 0.4),
-        _draw("axes", 0.3, 1.0),
-        _draw("curve", 0.8, 2.6),
-        _fade("marker", 2.4, 2.8),
-        _fade("annotation", 2.8, 3.4),
-        _draw("annotation_arrow", 3.2, 3.7),
+        _fade(tokens, "title", 0, "short"),
+        _draw(tokens, "axes", 0.3, "medium"),
+        _draw(tokens, "curve", 0.8, "long"),
+        _fade(tokens, "marker", 2.4, "short"),
+        _fade(tokens, "annotation", 2.8, "medium"),
+        _draw(tokens, "annotation_arrow", 3.2, "short"),
     ]
     if formula_text:
-        animations.append(_fade("formula", 1.4, 2.2))
+        animations.append(_fade(tokens, "formula", 1.4, "medium"))
     if caption:
-        animations.append(_fade("caption", 3.4, 4.0))
+        animations.append(_fade(tokens, "caption", 3.4, "medium"))
     return elements, animations
 
 
-def _bar_comparison(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], list[dict]]:
+def _marker(x: float, y: float, tokens: dict[str, Any]) -> dict[str, Any]:
+    return _shape(
+        "marker",
+        {
+            "x": x,
+            "y": y,
+            "width": _MARKER,
+            "height": _MARKER,
+            "shape": "circle",
+            "fill": "warm",
+            "stroke": "warmLight",
+            "strokeWidth": tokens["stroke"]["medium"],
+        },
+    )
+
+
+def _annotation_card(
+    x: float, y: float, w: float, h: float, text: str, tokens: dict[str, Any]
+) -> dict[str, Any]:
+    return _text(
+        "annotation",
+        {
+            "x": x,
+            "y": y,
+            "width": w,
+            "height": h,
+            "text": text,
+            "fontSize": "callout",
+            "align": "center",
+            "valign": "middle",
+            "color": "dangerLight",
+            "fill": "inset",
+            "stroke": "danger",
+            "strokeWidth": tokens["stroke"]["thin"],
+            "radius": tokens["radius"]["card"],
+        },
+    )
+
+
+def _annotation_arrow(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    above: bool,
+    marker_x: float,
+    marker_y: float,
+    tokens: dict[str, Any],
+) -> dict[str, Any]:
+    start_y = y + h if above else y
+    return _arrow(
+        "annotation_arrow",
+        {
+            "x": x + w / 2,
+            "y": start_y,
+            "x1": x + w / 2,
+            "y1": start_y,
+            "x2": marker_x + _MARKER / 2,
+            "y2": marker_y + _MARKER / 2,
+            "stroke": "danger",
+            "strokeWidth": tokens["stroke"]["medium"],
+            "head": "end",
+        },
+    )
+
+
+def _body_formula(text: str, y: float, body_x: float, body_w: float) -> dict[str, Any]:
+    return _formula(
+        "formula",
+        {
+            "x": body_x,
+            "y": y,
+            "width": body_w,
+            "height": 90,
+            "text": text,
+            "fontSize": "formula",
+            "align": "center",
+            "valign": "middle",
+        },
+    )
+
+
+def _caption(text: str, y: float, body_x: float, body_w: float) -> dict[str, Any]:
+    return _text(
+        "caption",
+        {
+            "x": body_x,
+            "y": y,
+            "width": body_w,
+            "height": 80,
+            "text": text,
+            "fontSize": "body",
+            "align": "center",
+            "valign": "middle",
+            "color": "muted",
+        },
+    )
+
+
+def _bar_comparison(
+    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
+) -> tuple[list[dict], list[dict]]:
     chart = dict(slots["chart"])
     annotation = dict(slots["annotation"])
     formula_text = slots.get("formula")
     caption = slots.get("caption")
-    elements: list[dict] = [_title(scene_title)]
+    body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
+    elements: list[dict] = [_title(scene_title, tokens)]
 
     box = {"x": 100, "y": 360, "width": 880, "height": 780}
     data = [float(value) for value in chart["data"]]
@@ -361,7 +426,7 @@ def _bar_comparison(slots: dict[str, Any], *, scene_title: str) -> tuple[list[di
         **box,
         "data": data,
         "yMax": y_max,
-        "fill": "#60A5FA",
+        "fill": "blue",
         "stroke": "none",
     }
     if chart.get("labels"):
@@ -369,8 +434,12 @@ def _bar_comparison(slots: dict[str, Any], *, scene_title: str) -> tuple[list[di
     elements.append(_bar("chart", chart_props))
 
     # 与 BarChart 组件的内部布局保持一致，计算被注释柱子的顶部。
-    label_font = max(20, min(24, int((box["width"] / n) * 0.22)))
-    value_font = max(20, min(24, int((box["width"] / n) * 0.2)))
+    label_font = max(
+        tokens["type"]["tick"], min(tokens["type"]["caption"], int((box["width"] / n) * 0.22))
+    )
+    value_font = max(
+        tokens["type"]["tick"], min(tokens["type"]["caption"], int((box["width"] / n) * 0.2))
+    )
     bottom_pad = label_font * 1.9 if chart.get("labels") else value_font * 0.6
     baseline = box["y"] + box["height"] - bottom_pad
     plot_h = box["height"] - bottom_pad
@@ -379,125 +448,59 @@ def _bar_comparison(slots: dict[str, Any], *, scene_title: str) -> tuple[list[di
     bar_h = (max(data[index], 0) / y_max) * plot_h
     bar_cx = box["x"] + index * slot + slot / 2
     bar_top = baseline - bar_h
-    marker_x = clamp(bar_cx - 12, box["x"], box["x"] + box["width"] - 24)
-    marker_y = clamp(bar_top - 12, box["y"], box["y"] + box["height"] - 24)
-    elements.append(
-        _shape(
-            "marker",
-            {
-                "x": marker_x,
-                "y": marker_y,
-                "width": 24,
-                "height": 24,
-                "shape": "circle",
-                "fill": "#F59E0B",
-                "stroke": "#FBBF24",
-                "strokeWidth": 3,
-            },
-        )
-    )
+    marker_x = clamp(bar_cx - _MARKER / 2, box["x"], box["x"] + box["width"] - _MARKER)
+    marker_y = clamp(bar_top - _MARKER / 2, box["y"], box["y"] + box["height"] - _MARKER)
+    elements.append(_marker(marker_x, marker_y, tokens))
 
     ann_w, ann_h = 360, 110
-    ax = clamp(bar_cx - ann_w / 2, SAFE_LEFT, CANVAS_WIDTH - SAFE_RIGHT - ann_w)
-    ay = bar_top - ann_h - 40
-    above = ay >= box["y"] + 10
-    if not above:
-        ay = bar_top + 40
-    ay = clamp(ay, box["y"], box["y"] + box["height"] - ann_h)
-    elements.append(
-        _text(
-            "annotation",
-            {
-                "x": ax,
-                "y": ay,
-                "width": ann_w,
-                "height": ann_h,
-                "text": str(annotation["text"]),
-                "fontSize": 34,
-                "align": "center",
-                "valign": "middle",
-                "color": "#FCA5A5",
-                "fill": "#111827",
-                "stroke": "#F87171",
-                "strokeWidth": 2,
-                "radius": 14,
-            },
-        )
+    ax = clamp(
+        bar_cx - ann_w / 2,
+        tokens["safeArea"]["left"],
+        tokens["canvas"]["width"] - tokens["safeArea"]["right"] - ann_w,
     )
-    elements.append(
-        _arrow(
-            "annotation_arrow",
-            {
-                "x": ax + ann_w / 2,
-                "y": ay + ann_h if above else ay,
-                "x1": ax + ann_w / 2,
-                "y1": ay + ann_h if above else ay,
-                "x2": marker_x + 12,
-                "y2": marker_y + 12,
-                "stroke": "#F87171",
-                "strokeWidth": 3,
-                "head": "end",
-            },
-        )
+    ay = bar_top - ann_h - tokens["space"]["calloutGap"]
+    above = ay >= box["y"] + tokens["space"]["calloutClear"]
+    if not above:
+        ay = bar_top + tokens["space"]["calloutGap"]
+    ay = clamp(ay, box["y"], box["y"] + box["height"] - ann_h)
+    elements.extend(
+        [
+            _annotation_card(ax, ay, ann_w, ann_h, str(annotation["text"]), tokens),
+            _annotation_arrow(ax, ay, ann_w, ann_h, above, marker_x, marker_y, tokens),
+        ]
     )
 
     if formula_text:
-        elements.append(
-            _formula(
-                "formula",
-                {
-                    "x": BODY_X,
-                    "y": 1200,
-                    "width": BODY_W,
-                    "height": 90,
-                    "text": str(formula_text),
-                    "fontSize": 52,
-                    "align": "center",
-                    "valign": "middle",
-                },
-            )
-        )
+        elements.append(_body_formula(str(formula_text), 1200, body_x, body_w))
     if caption:
-        elements.append(
-            _text(
-                "caption",
-                {
-                    "x": BODY_X,
-                    "y": 1310,
-                    "width": BODY_W,
-                    "height": 80,
-                    "text": str(caption),
-                    "fontSize": 32,
-                    "align": "center",
-                    "valign": "middle",
-                    "color": "#94A3B8",
-                },
-            )
-        )
+        elements.append(_caption(str(caption), 1310, body_x, body_w))
 
     animations = [
-        _fade("title", 0, 0.4),
-        _draw("chart", 0.4, 2.2),
-        _fade("marker", 2.0, 2.4),
-        _fade("annotation", 2.4, 3.0),
-        _draw("annotation_arrow", 2.8, 3.3),
+        _fade(tokens, "title", 0, "short"),
+        _draw(tokens, "chart", 0.4, "long"),
+        _fade(tokens, "marker", 2.0, "short"),
+        _fade(tokens, "annotation", 2.4, "medium"),
+        _draw(tokens, "annotation_arrow", 2.8, "short"),
     ]
     if formula_text:
-        animations.append(_fade("formula", 1.6, 2.2))
+        animations.append(_fade(tokens, "formula", 1.6, "medium"))
     if caption:
-        animations.append(_fade("caption", 3.2, 3.8))
+        animations.append(_fade(tokens, "caption", 3.2, "medium"))
     return elements, animations
 
 
-def _pipeline(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], list[dict]]:
+def _pipeline(
+    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
+) -> tuple[list[dict], list[dict]]:
     steps = list(slots["steps"])
     note = slots.get("note")
-    elements: list[dict] = [_title(scene_title)]
+    body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
+    elements: list[dict] = [_title(scene_title, tokens)]
 
     box = {"x": 120, "y": 360, "width": 840, "height": 960}
     n = len(steps)
     node_h = 120 if n <= 4 else 110
-    gap = 90 if n <= 4 else 50
+    gap = tokens["space"]["nodeGap"] if n <= 4 else tokens["space"]["nodeGapDense"]
     total = n * node_h + (n - 1) * gap
     if total > box["height"]:
         node_h = max(78, int((box["height"] - (n - 1) * gap) // n))
@@ -527,9 +530,9 @@ def _pipeline(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], l
                 "nodes": nodes,
                 "edges": [{"from": f"step_{i + 1}", "to": f"step_{i + 2}"} for i in range(n - 1)],
                 "direction": "down",
-                "stroke": "#60A5FA",
-                "strokeWidth": 3,
-                "color": "#94A3B8",
+                "stroke": "blue",
+                "strokeWidth": tokens["stroke"]["medium"],
+                "color": "muted",
             },
         )
     )
@@ -538,37 +541,40 @@ def _pipeline(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], l
             _text(
                 "note",
                 {
-                    "x": BODY_X,
+                    "x": body_x,
                     "y": 1360,
-                    "width": BODY_W,
+                    "width": body_w,
                     "height": 80,
                     "text": str(note),
-                    "fontSize": 32,
+                    "fontSize": "body",
                     "align": "center",
                     "valign": "middle",
-                    "color": "#94A3B8",
+                    "color": "muted",
                 },
             )
         )
-    animations = [_fade("title", 0, 0.4), _draw("flow", 0.4, 3.2)]
+    animations = [_fade(tokens, "title", 0, "short"), _draw(tokens, "flow", 0.4, "extended")]
     if note:
-        animations.append(_fade("note", 3.0, 3.6))
+        animations.append(_fade(tokens, "note", 3.0, "medium"))
     return elements, animations
 
 
-def _token_attention(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], list[dict]]:
-    tokens = list(slots["tokens"])
+def _token_attention(
+    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
+) -> tuple[list[dict], list[dict]]:
+    items = list(slots["tokens"])
     focus = slots.get("focus")
     note = slots.get("note")
-    elements: list[dict] = [_title(scene_title)]
+    body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
+    elements: list[dict] = [_title(scene_title, tokens)]
 
     box = {"x": 80, "y": 380, "width": 920, "height": 420}
-    n = len(tokens)
+    n = len(items)
     cols = n if n <= 3 else 2 if n <= 4 else 3 if n <= 6 else 4
     rows = math.ceil(n / cols)
     chip_w = 240 if cols <= 3 else 212
     chip_h = 100
-    gap_x, gap_y = 24, 28
+    gap_x, gap_y = tokens["space"]["md"], tokens["space"]["chipGapY"]
     grid_w = cols * chip_w + (cols - 1) * gap_x
     grid_h = rows * chip_h + (rows - 1) * gap_y
     start_x = box["x"] + (box["width"] - grid_w) / 2
@@ -589,7 +595,7 @@ def _token_attention(slots: dict[str, Any], *, scene_title: str) -> tuple[list[d
     focus_cy = focus_chip["y"] + chip_h / 2
 
     # 注意力弧线画在 chip 下面。
-    for i, token in enumerate(tokens):
+    for i, token in enumerate(items):
         if i == focus_index:
             continue
         chip = chip_at(i)
@@ -610,15 +616,15 @@ def _token_attention(slots: dict[str, Any], *, scene_title: str) -> tuple[list[d
                     "y1": sy,
                     "x2": ex,
                     "y2": ey,
-                    "stroke": "#60A5FA",
-                    "strokeWidth": 2 + weight * 4,
+                    "stroke": "blue",
+                    "strokeWidth": tokens["stroke"]["thin"] + weight * tokens["stroke"]["thick"],
                     "opacity": 0.3 + weight * 0.5,
                     "head": "end",
                 },
             )
         )
 
-    for i, token in enumerate(tokens):
+    for i, token in enumerate(items):
         chip = chip_at(i)
         is_focus = i == focus_index
         elements.append(
@@ -638,26 +644,29 @@ def _token_attention(slots: dict[str, Any], *, scene_title: str) -> tuple[list[d
                     ],
                     "edges": [],
                     "direction": "right",
-                    "stroke": "#F59E0B" if is_focus else "#60A5FA",
-                    "strokeWidth": 4 if is_focus else 2,
-                    "fill": "#3A2E12" if is_focus else "#1F2937",
+                    "stroke": "warm" if is_focus else "blue",
+                    "strokeWidth": tokens["stroke"]["thick"]
+                    if is_focus
+                    else tokens["stroke"]["thin"],
+                    "fill": "warmTint" if is_focus else "panel",
                 },
             )
         )
 
+    pad = tokens["space"]["focusPad"]
     elements.append(
         _shape(
             "focus",
             {
-                "x": focus_chip["x"] - 8,
-                "y": focus_chip["y"] - 8,
-                "width": chip_w + 16,
-                "height": chip_h + 16,
+                "x": focus_chip["x"] - pad,
+                "y": focus_chip["y"] - pad,
+                "width": chip_w + pad * 2,
+                "height": chip_h + pad * 2,
                 "shape": "rect",
                 "fill": "none",
-                "stroke": "#F59E0B",
-                "strokeWidth": 4,
-                "radius": 16,
+                "stroke": "warm",
+                "strokeWidth": tokens["stroke"]["thick"],
+                "radius": tokens["radius"]["focus"],
             },
         )
     )
@@ -666,28 +675,29 @@ def _token_attention(slots: dict[str, Any], *, scene_title: str) -> tuple[list[d
             _text(
                 "note",
                 {
-                    "x": BODY_X,
+                    "x": body_x,
                     "y": 880,
-                    "width": BODY_W,
+                    "width": body_w,
                     "height": 120,
                     "text": str(note),
-                    "fontSize": 32,
+                    "fontSize": "body",
                     "align": "center",
                     "valign": "middle",
-                    "color": "#94A3B8",
+                    "color": "muted",
                 },
             )
         )
 
-    animations = [_fade("title", 0, 0.4)]
+    stagger = tokens["stagger"]
+    animations = [_fade(tokens, "title", 0, "short")]
     for i in range(n):
-        animations.append(_draw(f"token_{i + 1}", 0.4 + i * 0.12, 0.8 + i * 0.12))
+        animations.append(_draw(tokens, f"token_{i + 1}", _round2(0.4 + i * stagger), "short"))
     for i in range(n):
         if i != focus_index:
-            animations.append(_draw(f"attn_{i + 1}", 1.5 + i * 0.08, 2.1 + i * 0.08))
-    animations.append(_fade("focus", 1.4, 1.9))
+            animations.append(_draw(tokens, f"attn_{i + 1}", _round2(1.5 + i * stagger), "medium"))
+    animations.append(_fade(tokens, "focus", 1.4, "short"))
     if note:
-        animations.append(_fade("note", 2.6, 3.2))
+        animations.append(_fade(tokens, "note", 2.6, "medium"))
     return elements, animations
 
 
@@ -695,118 +705,58 @@ def materialize_layout(
     layout: dict[str, Any], *, scene_title: str, style: dict[str, Any] | None = None
 ) -> tuple[list[dict], list[dict]]:
     """把 layout 展开为 (elements, default_animations)。"""
+    tokens = resolve_tokens(style)
     archetype = layout["archetype"]
     slots = layout.get("slots") or {}
     if archetype == "hero_statement":
-        elements, animations = _hero_statement(slots, scene_title=scene_title)
+        elements, animations = _hero_statement(slots, scene_title=scene_title, tokens=tokens)
     elif archetype == "curve_annotation":
-        elements, animations = _curve_annotation(slots, scene_title=scene_title)
+        elements, animations = _curve_annotation(slots, scene_title=scene_title, tokens=tokens)
     elif archetype == "bar_comparison":
-        elements, animations = _bar_comparison(slots, scene_title=scene_title)
+        elements, animations = _bar_comparison(slots, scene_title=scene_title, tokens=tokens)
     elif archetype == "pipeline":
-        elements, animations = _pipeline(slots, scene_title=scene_title)
+        elements, animations = _pipeline(slots, scene_title=scene_title, tokens=tokens)
     elif archetype == "token_attention":
-        elements, animations = _token_attention(slots, scene_title=scene_title)
+        elements, animations = _token_attention(slots, scene_title=scene_title, tokens=tokens)
     else:
         raise ValueError(f"未知布局原型：{archetype}")
-    font_scale = float(style.get("fontScale", style.get("font_scale", 1.0))) if style else 1.0
-    elements = _apply_density(elements, layout.get("density", "normal"), font_scale)
-    elements = _apply_style(elements, style)
-    animations = _apply_motion(animations, style.get("motion", "normal") if style else "normal")
+    elements = _apply_density(elements, layout.get("density", "normal"), tokens)
+    animations = _apply_motion(
+        animations, tokens, style.get("motion", "normal") if style else "normal"
+    )
     return elements, animations
 
 
-def _apply_density(elements: list[dict], density: str, font_scale: float = 1.0) -> list[dict]:
-    """信息密度：目前作用于文本/公式字号，容器几何保持稳定。"""
-    scale = {"compact": 0.9, "normal": 1.0, "comfortable": 1.1}.get(density, 1.0) * font_scale
+def _apply_density(elements: list[dict], density: str, tokens: dict[str, Any]) -> list[dict]:
+    """信息密度目前作用于文本 / 公式字号，容器几何保持稳定。
+
+    默认密度与字号缩放下保留字阶令牌名（渲染时解析，跟随项目预设）；否则物化为具体像素。
+    """
+    scale = tokens["density"].get(density, 1.0) * tokens["fontScale"]
     if scale == 1.0:
         return elements
     result: list[dict] = []
     for element in elements:
         props = dict(element.get("props") or {})
-        if element.get("type") in ("text", "formula") and isinstance(
-            props.get("fontSize"), (int, float)
-        ):
-            props["fontSize"] = round(props["fontSize"] * scale)
+        size = props.get("fontSize")
+        if element.get("type") in ("text", "formula") and size is not None:
+            base = tokens["typeBase"][size] if isinstance(size, str) else size
+            props["fontSize"] = _round(base * scale)
             element = {**element, "props": props}
         result.append(element)
     return result
 
 
-_PALETTES = {
-    "emerald": {
-        "accent": "#34D399",
-        "warm": "#F59E0B",
-        "blue": "#60A5FA",
-        "warmLight": "#FBBF24",
-        "danger": "#F87171",
-        "dangerLight": "#FCA5A5",
-    },
-    "blue": {
-        "accent": "#60A5FA",
-        "warm": "#FBBF24",
-        "blue": "#93C5FD",
-        "warmLight": "#FDE68A",
-        "danger": "#F87171",
-        "dangerLight": "#FCA5A5",
-    },
-    "violet": {
-        "accent": "#A78BFA",
-        "warm": "#F472B6",
-        "blue": "#C4B5FD",
-        "warmLight": "#FBCFE8",
-        "danger": "#FB7185",
-        "dangerLight": "#FECDD3",
-    },
-    "amber": {
-        "accent": "#FBBF24",
-        "warm": "#F97316",
-        "blue": "#FCD34D",
-        "warmLight": "#FDE68A",
-        "danger": "#FB923C",
-        "dangerLight": "#FED7AA",
-    },
-}
-
-
-def _apply_style(elements: list[dict], style: dict[str, Any] | None) -> list[dict]:
-    """把默认配色替换为项目 palette；只替换已知默认色，不碰用户显式指定的其他颜色。"""
-    if not style:
-        return elements
-    palette = _PALETTES.get(str(style.get("palette", "emerald")), _PALETTES["emerald"])
-    color_map = {
-        "#34D399": palette["accent"],
-        "#60A5FA": palette["blue"],
-        "#F59E0B": palette["warm"],
-        "#FBBF24": palette["warmLight"],
-        "#F87171": palette["danger"],
-        "#FCA5A5": palette["dangerLight"],
-    }
-    result: list[dict] = []
-    for element in elements:
-        props = dict(element.get("props") or {})
-        changed = False
-        for key in ("color", "stroke", "fill"):
-            value = props.get(key)
-            if isinstance(value, str) and value.startswith("#"):
-                replacement = color_map.get(value.upper())
-                if replacement:
-                    props[key] = replacement
-                    changed = True
-        result.append({**element, "props": props} if changed else element)
-    return result
-
-
-def _apply_motion(animations: list[dict], motion: str) -> list[dict]:
+def _apply_motion(animations: list[dict], tokens: dict[str, Any], motion: str) -> list[dict]:
     """动效强度：缩放原型默认动画的时间窗口。"""
-    scale = {"calm": 1.15, "normal": 1.0, "energetic": 0.85}.get(motion, 1.0)
+    scale = tokens["motion"].get(motion, 1.0)
     if scale == 1.0:
         return animations
     return [
         {
             **animation,
-            "start": round(float(animation["start"]) * scale, 2),
-            "end": round(float(animation["end"]) * scale, 2),
+            "start": _round2(float(animation["start"]) * scale),
+            "end": _round2(float(animation["end"]) * scale),
         }
         for animation in animations
     ]
@@ -814,8 +764,10 @@ def _apply_motion(animations: list[dict], motion: str) -> list[dict]:
 
 def clamp_to_safe_area(scene: dict[str, Any]) -> dict[str, Any]:
     """把越界元素推回主体安全区（渲染前的最后一道兜底）。"""
-    left, top = SAFE_LEFT, SAFE_TOP
-    right, bottom = CANVAS_WIDTH - SAFE_RIGHT, SAFE_BOTTOM
+    tokens = design_tokens()
+    left, top = tokens["safeArea"]["left"], tokens["safeArea"]["top"]
+    right = tokens["canvas"]["width"] - tokens["safeArea"]["right"]
+    bottom = tokens["safeArea"]["bottom"]
     max_w, max_h = right - left, bottom - top
     elements: list[dict] = []
     for element in scene.get("elements", []):
@@ -899,12 +851,17 @@ def _contrast(a: str, b: str) -> float | None:
 
 
 def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
-    """检查物化后的布局：安全区、重叠、文本溢出、字号、对比度。"""
+    """检查物化后的布局：安全区、重叠、文本溢出、字号、对比度。
+
+    颜色与字号令牌先按场景的样式预设解析成具体值再判断。
+    """
     issues: list[SceneIssue] = []
     elements = scene.get("elements") or []
-    background = (scene.get("canvas") or {}).get("background", "#0E1116")
-    left, top = SAFE_LEFT, SAFE_TOP
-    right, bottom = CANVAS_WIDTH - SAFE_RIGHT, SAFE_BOTTOM
+    tokens = resolve_tokens(scene.get("style"))
+    background = resolve_color((scene.get("canvas") or {}).get("background", "background"), tokens)
+    left, top = tokens["safeArea"]["left"], tokens["safeArea"]["top"]
+    right = tokens["canvas"]["width"] - tokens["safeArea"]["right"]
+    bottom = tokens["safeArea"]["bottom"]
 
     for index, element in enumerate(elements):
         props = element.get("props") or {}
@@ -922,12 +879,17 @@ def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
         element_type = element.get("type")
         if element_type not in ("text", "formula"):
             continue
-        font_size = float(props.get("fontSize") or (40 if element_type == "text" else 56))
-        if font_size < 20:
+        # 最小可读字号取未缩放的基础字阶：项目的字号缩放不能把下限一起压低。
+        min_size = tokens["typeBase"]["tick"]
+        font_size = resolve_font_size(props.get("fontSize"), tokens) or (
+            tokens["type"]["subtitle"] if element_type == "text" else tokens["type"]["title"]
+        )
+        if font_size < min_size:
             issues.append(
                 SceneIssue(
                     f"elements[{index}].props.fontSize",
-                    f'元素 "{element.get("id")}" 字号 {font_size:.0f}px 低于最小可读字号 20px',
+                    f'元素 "{element.get("id")}" 字号 {font_size:.0f}px '
+                    f"低于最小可读字号 {min_size}px",
                 )
             )
         text = str(props.get("text") or "")
@@ -944,7 +906,7 @@ def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
             lines = max(
                 1, math.ceil(measure_em(text) * font_size / max(1.0, float(props["width"])))
             )
-            required = lines * font_size * 1.3
+            required = lines * font_size * tokens["lineHeight"]["normal"]
             if required > float(props["height"]) * 1.3:
                 issues.append(
                     SceneIssue(
@@ -953,8 +915,14 @@ def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
                         f"超过容器 {float(props['height']):.0f}px",
                     )
                 )
-        color = str(props.get("color") or ("#F9FAFB" if element_type == "text" else "#E5E7EB"))
-        bg = str(props.get("fill")) if element_type == "text" and props.get("fill") else background
+        color = resolve_color(
+            props.get("color") or ("text" if element_type == "text" else "soft"), tokens
+        )
+        bg = (
+            resolve_color(props.get("fill"), tokens)
+            if element_type == "text" and props.get("fill")
+            else background
+        )
         ratio = _contrast(color, bg)
         if ratio is not None and ratio < 3.0:
             issues.append(

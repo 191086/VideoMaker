@@ -17,4 +17,6 @@ export type { ElementState } from "./state";
 export { clamp, clamp01, rawProgress, lerp, applyEasing, progressOf } from "./timing";
 export { splitLines, formatNumber, measureEm, measureTextWidth, fitFontSize, niceStep, tickValues } from "./draw";
 export { sampleScene } from "./sample-scene";
-export { CANVAS_WIDTH, CANVAS_HEIGHT, SAFE_AREA, ZONES, TYPE, LINE_HEIGHT, FONT, COLOR, SPACE, EASING } from "./theme";
+export { BASE_TOKENS, resolveTokens } from "./theme";
+export { createTokens, resolveColor, resolveFontSize, resolveSceneTokens } from "./tokens";
+export type { DesignTokens, RawTokens, ResolvedElement, ResolvedScene } from "./tokens";

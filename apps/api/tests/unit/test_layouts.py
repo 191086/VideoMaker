@@ -1,3 +1,10 @@
+from app.core.tokens import (
+    design_tokens,
+    is_color_token,
+    is_type_token,
+    resolve_color,
+    resolve_tokens,
+)
 from app.schemas.scene import validate_layout, validate_scene
 from app.services.layouts import clamp_to_safe_area, lint_layout, materialize_layout
 from app.services.projects import _apply_locked_elements
@@ -14,6 +21,23 @@ def _scene(layout: dict, *, animations: list | None = None, elements: list | Non
         "animations": animations or [],
         "transition": {"type": "fade", "duration": 0.4},
         "narration_ref": "shot_layout",
+    }
+
+
+def _curve_layout() -> dict:
+    return {
+        "archetype": "curve_annotation",
+        "slots": {
+            "title": "为什么 loss 降不下去",
+            "chart": {
+                "points": [{"x": -2, "y": 4}, {"x": 0, "y": 0.4}, {"x": 2, "y": 4}],
+                "xMin": -2,
+                "xMax": 2,
+                "yMin": 0,
+                "yMax": 5,
+            },
+            "annotation": {"at": {"x": 0, "y": 0.4}, "text": "卡住了？"},
+        },
     }
 
 
@@ -60,7 +84,8 @@ def test_layout_density_scales_font_sizes() -> None:
     assert title["props"]["fontSize"] == round(56 * 1.1)
 
 
-def test_style_preset_changes_palette_font_scale_and_motion() -> None:
+def test_style_preset_keeps_token_references_and_bakes_scaled_values() -> None:
+    """配色以令牌引用保留（渲染时解析）；字号缩放与动效强度在物化时烙入。"""
     scene = _scene(
         {
             "archetype": "hero_statement",
@@ -70,13 +95,113 @@ def test_style_preset_changes_palette_font_scale_and_motion() -> None:
     scene["style"] = {"palette": "violet", "fontScale": 1.1, "motion": "energetic"}
     result = validate_scene(scene)
     assert result.success, result.issue_lines()
+    assert result.scene["style"]["palette"] == "violet"
     elements = {element["id"]: element for element in result.scene["elements"]}
-    assert elements["rule"]["props"]["fill"] == "#A78BFA"
+    # 颜色是令牌名，不是烙死的色值：换配色不需要重新物化。
+    assert elements["rule"]["props"]["fill"] == "accent"
+    assert elements["headline"]["props"]["color"] == "text"
+    # 按项目配色解析后才是具体色值。
+    tokens = resolve_tokens(result.scene["style"])
+    assert resolve_color("accent", tokens) == "#A78BFA"
+    # 字号缩放 / 密度不为 1 时物化为具体像素。
     assert elements["headline"]["props"]["fontSize"] == round(88 * 1.1)
     title_fade = next(
         animation for animation in result.scene["animations"] if animation["target"] == "title"
     )
     assert title_fade["end"] == round(0.4 * 0.85, 2)
+
+
+def test_default_materialization_emits_only_token_references() -> None:
+    """默认预设下，所有原型物化出的颜色与字号都是令牌名，没有任何硬编码视觉值。"""
+    layouts = [
+        {
+            "archetype": "hero_statement",
+            "slots": {"kicker": "k", "headline": "核心结论", "sub": "s"},
+        },
+        _curve_layout(),
+        {
+            "archetype": "bar_comparison",
+            "slots": {
+                "title": "对比",
+                "chart": {"data": [3.2, 1.4], "labels": ["a", "b"]},
+                "annotation": {"index": 0, "text": "最快"},
+                "formula": "θ ← θ − η·∇J(θ)",
+                "caption": "说明",
+            },
+        },
+        {
+            "archetype": "pipeline",
+            "slots": {"title": "流程", "steps": [{"label": "a"}, {"label": "b"}], "note": "n"},
+        },
+        {
+            "archetype": "token_attention",
+            "slots": {
+                "title": "注意力",
+                "tokens": [{"text": "a", "weight": 0.5}, {"text": "b"}, {"text": "c"}],
+                "focus": 1,
+                "note": "n",
+            },
+        },
+    ]
+    for layout in layouts:
+        result = validate_scene(_scene(layout))
+        assert result.success, result.issue_lines()
+        for element in result.scene["elements"]:
+            props = element["props"]
+            for key in ("color", "stroke", "fill"):
+                value = props.get(key)
+                assert value is None or value == "none" or is_color_token(value), (
+                    layout["archetype"],
+                    element["id"],
+                    key,
+                    value,
+                )
+            size = props.get("fontSize")
+            assert size is None or is_type_token(size), (layout["archetype"], element["id"], size)
+        # 默认动画的时长都落在动效令牌的刻度上。
+        durations = {round(a["end"] - a["start"], 2) for a in result.scene["animations"]}
+        assert durations <= set(design_tokens()["duration"].values()), (
+            layout["archetype"],
+            durations,
+        )
+
+
+def test_switching_palette_re_resolves_every_token_reference() -> None:
+    """更换设计令牌（配色）后，同一份物化结果解析出的颜色整体切换。"""
+    layout = {
+        "archetype": "curve_annotation",
+        "slots": {
+            "title": "损失曲线",
+            "chart": {
+                "points": [{"x": -2, "y": 4}, {"x": 0, "y": 0.4}, {"x": 2, "y": 4}],
+                "xMin": -2,
+                "xMax": 2,
+                "yMin": 0,
+                "yMax": 5,
+            },
+            "annotation": {"at": {"x": 0, "y": 0.4}, "text": "卡住了？"},
+        },
+    }
+    result = validate_scene(_scene(layout))
+    assert result.success, result.issue_lines()
+    scene = result.scene
+
+    def resolved(palette: str) -> dict[str, str]:
+        tokens = resolve_tokens({**(scene.get("style") or {}), "palette": palette})
+        out = {}
+        for element in scene["elements"]:
+            for key in ("color", "stroke", "fill"):
+                value = element["props"].get(key)
+                if value and value != "none":
+                    out[f"{element['id']}.{key}"] = resolve_color(value, tokens)
+        out["canvas.background"] = resolve_color(scene["canvas"]["background"], tokens)
+        return out
+
+    emerald, amber = resolved("emerald"), resolved("amber")
+    assert emerald["curve.stroke"] == "#34D399" and amber["curve.stroke"] == "#FBBF24"
+    # 静态色（背景、文字、面板）不随配色变化。
+    assert emerald["canvas.background"] == amber["canvas.background"] == "#0E1116"
+    assert emerald["title.color"] == amber["title.color"] == "#F9FAFB"
 
 
 def test_curve_annotation_places_annotation_near_point() -> None:
