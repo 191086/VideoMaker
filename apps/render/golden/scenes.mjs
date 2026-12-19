@@ -359,7 +359,7 @@ export const scenes = [
         {
           id: "title",
           type: "text",
-          props: { x: 80, y: 220, width: 920, height: 90, text: "令牌驱动：琥珀配色", fontSize: "title", fontWeight: "strong", align: "center", valign: "middle", color: "text" },
+          props: { x: 80, y: 220, width: 920, height: 90, text: "令牌驱动：琥珀配色", fontSize: "title", fontWeight: "bold", align: "center", valign: "middle", color: "text" },
         },
         {
           id: "axes",

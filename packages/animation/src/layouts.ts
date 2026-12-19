@@ -86,13 +86,17 @@ const barChart = (id: string, props: ElementProps<"bar_chart">): SceneElement =>
 /** 关键点标记的边长：曲线与柱状图注释共用。 */
 const MARKER = 24;
 
-function titleElement(scene: Scene, tokens: DesignTokens): SceneElement {
+/**
+ * 镜头标题。hero_statement 没有标题槽位，用场景标题；
+ * 其余原型的标题来自 slots.title（LLM 为该画面选的标题）。
+ */
+function titleElement(textValue: string, tokens: DesignTokens): SceneElement {
   return text("title", {
     x: tokens.zones.title.x,
     y: 220,
     width: tokens.zones.title.width,
     height: 90,
-    text: scene.title,
+    text: textValue,
     fontSize: "title",
     fontWeight: tokens.weight.strong,
     align: "center",
@@ -107,7 +111,7 @@ function titleElement(scene: Scene, tokens: DesignTokens): SceneElement {
 
 function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "hero_statement" }>, tokens: DesignTokens): LayoutExpansion {
   const { kicker, headline, sub } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, tokens)];
+  const elements: SceneElement[] = [titleElement(scene.title, tokens)];
 
   if (kicker) {
     elements.push(
@@ -182,12 +186,11 @@ function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "
 // ---------------------------------------------------------------------------
 
 function curveAnnotation(
-  scene: Scene,
   layout: Extract<SceneLayout, { archetype: "curve_annotation" }>,
   tokens: DesignTokens,
 ): LayoutExpansion {
   const { title, chart, annotation, formula: formulaText, caption } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, tokens)];
+  const elements: SceneElement[] = [titleElement(title, tokens)];
 
   const box = { x: 100, y: 360, width: 880, height: 780 };
   const rangeProps = {
@@ -310,12 +313,11 @@ function curveAnnotation(
 // ---------------------------------------------------------------------------
 
 function barComparison(
-  scene: Scene,
   layout: Extract<SceneLayout, { archetype: "bar_comparison" }>,
   tokens: DesignTokens,
 ): LayoutExpansion {
   const { title, chart, annotation, formula: formulaText, caption } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, tokens)];
+  const elements: SceneElement[] = [titleElement(title, tokens)];
 
   const box = { x: 100, y: 360, width: 880, height: 780 };
   const n = chart.data.length;
@@ -432,9 +434,9 @@ function barComparison(
 // pipeline
 // ---------------------------------------------------------------------------
 
-function pipeline(scene: Scene, layout: Extract<SceneLayout, { archetype: "pipeline" }>, tokens: DesignTokens): LayoutExpansion {
+function pipeline(layout: Extract<SceneLayout, { archetype: "pipeline" }>, tokens: DesignTokens): LayoutExpansion {
   const { title, steps, note } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, tokens)];
+  const elements: SceneElement[] = [titleElement(title, tokens)];
 
   const box = { x: 120, y: 360, width: 840, height: 960 };
   const n = steps.length;
@@ -492,12 +494,11 @@ function pipeline(scene: Scene, layout: Extract<SceneLayout, { archetype: "pipel
 // ---------------------------------------------------------------------------
 
 function tokenAttention(
-  scene: Scene,
   layout: Extract<SceneLayout, { archetype: "token_attention" }>,
   tokens: DesignTokens,
 ): LayoutExpansion {
   const { title, tokens: items, focus, note } = layout.slots;
-  const elements: SceneElement[] = [titleElement(scene, tokens)];
+  const elements: SceneElement[] = [titleElement(title, tokens)];
 
   const box = { x: 80, y: 380, width: 920, height: 420 };
   const n = items.length;
@@ -616,13 +617,13 @@ export function expandLayout(scene: Scene, layout: SceneLayout): LayoutExpansion
       case "hero_statement":
         return heroStatement(scene, layout, tokens);
       case "curve_annotation":
-        return curveAnnotation(scene, layout, tokens);
+        return curveAnnotation(layout, tokens);
       case "bar_comparison":
-        return barComparison(scene, layout, tokens);
+        return barComparison(layout, tokens);
       case "pipeline":
-        return pipeline(scene, layout, tokens);
+        return pipeline(layout, tokens);
       case "token_attention":
-        return tokenAttention(scene, layout, tokens);
+        return tokenAttention(layout, tokens);
     }
   })();
   return {
