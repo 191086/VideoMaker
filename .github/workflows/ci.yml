@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# 同一分支 / PR 有新提交时，取消仍在运行的旧任务
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ts-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # 读取根 package.json 的 packageManager（pnpm@10.32.0），无需手写版本
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: 构建
+        run: pnpm build
+
+  api-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # conftest.py 依赖 TEST_DATABASE_URL 定位测试库；不设置会导致 integration/e2e 全部跳过
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/videomaker_test
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: 安装依赖
+        run: uv sync --locked
+
+      - name: ruff 检查 + import 冒烟
+        run: |
+          uv run ruff check app tests migrations
+          uv run ruff format --check app tests migrations
+          uv run python -c 'import app.main'
+
+      - name: pytest（unit + integration + e2e）
+        run: uv run pytest -q
