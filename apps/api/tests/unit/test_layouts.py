@@ -62,6 +62,41 @@ def test_hero_statement_materializes_and_drops_layout() -> None:
     assert materialized["animations"], "layout-only 场景应使用原型默认动画"
 
 
+def test_layout_title_comes_from_slot_except_hero() -> None:
+    """与 TS 侧 layouts.ts 一致：hero_statement 用场景标题，其余原型的标题来自 slots.title。
+
+    回归：此前 Python 侧五个原型都用场景标题，slots.title 校验后被丢弃，
+    导致成片与 golden（走 TS 展开）标题不一致。
+    """
+    slots_by_archetype = {
+        "curve_annotation": _curve_layout()["slots"],
+        "bar_comparison": {
+            "title": "优化器怎么选",
+            "chart": {"data": [3.2, 1.4], "labels": ["a", "b"]},
+            "annotation": {"index": 0, "text": "最快"},
+        },
+        "pipeline": {
+            "title": "迭代流程",
+            "steps": [{"label": "计算梯度"}, {"label": "更新参数"}],
+        },
+        "token_attention": {
+            "title": "注意力",
+            "tokens": [{"text": "a"}, {"text": "b"}],
+        },
+    }
+    for archetype, slots in slots_by_archetype.items():
+        result = validate_scene(_scene({"archetype": archetype, "slots": slots}))
+        assert result.success, (archetype, result.issue_lines())
+        title = result.scene["elements"][0]
+        assert title["id"] == "title"
+        assert title["props"]["text"] == slots["title"], archetype
+
+    hero = _scene({"archetype": "hero_statement", "slots": {"headline": "核心结论"}})
+    result = validate_scene(hero)
+    assert result.success, result.issue_lines()
+    assert result.scene["elements"][0]["props"]["text"] == hero["title"]
+
+
 def test_default_layout_animations_are_scaled_to_short_duration() -> None:
     scene = _scene(
         {

@@ -1,7 +1,7 @@
 """布局原型：把 LLM 的内容槽位展开为带确定几何的元素。
 
 与 packages/animation/src/layouts.ts 保持等价：服务端在 LLM 输出进入系统时物化
-（并做布局 lint），客户端在渲染 layout-only 场景时展开。两侧的几何必须一致。
+（并做布局 lint），客户端在渲染 layout-only 场景时展开。两侧的几何与标题取值必须一致。
 
 颜色与字号一律写成设计令牌名（app.core.tokens）：配色在渲染时跟随场景的样式预设，
 不在物化时把色值烙进元素。视觉值（间距、圆角、描边、动画时长）全部取自令牌。
@@ -110,7 +110,8 @@ def _draw(tokens: dict[str, Any], target: str, start: float, duration: str) -> d
     }
 
 
-def _title(scene_title: str, tokens: dict[str, Any]) -> dict[str, Any]:
+def _title(text_value: str, tokens: dict[str, Any]) -> dict[str, Any]:
+    """镜头标题。hero_statement 没有标题槽位，用场景标题；其余原型的标题来自 slots.title。"""
     zone = tokens["zones"]["title"]
     return _text(
         "title",
@@ -119,7 +120,7 @@ def _title(scene_title: str, tokens: dict[str, Any]) -> dict[str, Any]:
             "y": 220,
             "width": zone["width"],
             "height": 90,
-            "text": scene_title,
+            "text": text_value,
             "fontSize": "title",
             "fontWeight": tokens["weight"]["strong"],
             "align": "center",
@@ -220,14 +221,14 @@ def _hero_statement(
 
 
 def _curve_annotation(
-    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
+    slots: dict[str, Any], tokens: dict[str, Any]
 ) -> tuple[list[dict], list[dict]]:
     chart = dict(slots["chart"])
     annotation = dict(slots["annotation"])
     formula_text = slots.get("formula")
     caption = slots.get("caption")
     body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(scene_title, tokens)]
+    elements: list[dict] = [_title(str(slots["title"]), tokens)]
 
     box = {"x": 100, "y": 360, "width": 880, "height": 780}
     ranges = {
@@ -407,15 +408,13 @@ def _caption(text: str, y: float, body_x: float, body_w: float) -> dict[str, Any
     )
 
 
-def _bar_comparison(
-    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
-) -> tuple[list[dict], list[dict]]:
+def _bar_comparison(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list[dict], list[dict]]:
     chart = dict(slots["chart"])
     annotation = dict(slots["annotation"])
     formula_text = slots.get("formula")
     caption = slots.get("caption")
     body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(scene_title, tokens)]
+    elements: list[dict] = [_title(str(slots["title"]), tokens)]
 
     box = {"x": 100, "y": 360, "width": 880, "height": 780}
     data = [float(value) for value in chart["data"]]
@@ -489,13 +488,11 @@ def _bar_comparison(
     return elements, animations
 
 
-def _pipeline(
-    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
-) -> tuple[list[dict], list[dict]]:
+def _pipeline(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list[dict], list[dict]]:
     steps = list(slots["steps"])
     note = slots.get("note")
     body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(scene_title, tokens)]
+    elements: list[dict] = [_title(str(slots["title"]), tokens)]
 
     box = {"x": 120, "y": 360, "width": 840, "height": 960}
     n = len(steps)
@@ -560,13 +557,13 @@ def _pipeline(
 
 
 def _token_attention(
-    slots: dict[str, Any], *, scene_title: str, tokens: dict[str, Any]
+    slots: dict[str, Any], tokens: dict[str, Any]
 ) -> tuple[list[dict], list[dict]]:
     items = list(slots["tokens"])
     focus = slots.get("focus")
     note = slots.get("note")
     body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(scene_title, tokens)]
+    elements: list[dict] = [_title(str(slots["title"]), tokens)]
 
     box = {"x": 80, "y": 380, "width": 920, "height": 420}
     n = len(items)
@@ -704,20 +701,23 @@ def _token_attention(
 def materialize_layout(
     layout: dict[str, Any], *, scene_title: str, style: dict[str, Any] | None = None
 ) -> tuple[list[dict], list[dict]]:
-    """把 layout 展开为 (elements, default_animations)。"""
+    """把 layout 展开为 (elements, default_animations)。
+
+    scene_title 只用于 hero_statement（没有标题槽位）；其余原型的标题取 slots.title。
+    """
     tokens = resolve_tokens(style)
     archetype = layout["archetype"]
     slots = layout.get("slots") or {}
     if archetype == "hero_statement":
         elements, animations = _hero_statement(slots, scene_title=scene_title, tokens=tokens)
     elif archetype == "curve_annotation":
-        elements, animations = _curve_annotation(slots, scene_title=scene_title, tokens=tokens)
+        elements, animations = _curve_annotation(slots, tokens)
     elif archetype == "bar_comparison":
-        elements, animations = _bar_comparison(slots, scene_title=scene_title, tokens=tokens)
+        elements, animations = _bar_comparison(slots, tokens)
     elif archetype == "pipeline":
-        elements, animations = _pipeline(slots, scene_title=scene_title, tokens=tokens)
+        elements, animations = _pipeline(slots, tokens)
     elif archetype == "token_attention":
-        elements, animations = _token_attention(slots, scene_title=scene_title, tokens=tokens)
+        elements, animations = _token_attention(slots, tokens)
     else:
         raise ValueError(f"未知布局原型：{archetype}")
     elements = _apply_density(elements, layout.get("density", "normal"), tokens)

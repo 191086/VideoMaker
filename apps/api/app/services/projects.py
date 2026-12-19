@@ -141,7 +141,8 @@ async def apply_style_preset(db, project_id: str) -> Project:
     """把项目级 style_preset 重新应用到全部分镜。
 
     - 带原始 layout 的分镜：重新物化，让字号缩放与动效强度烙入的几何与动画时间跟着更新；
-     物化输出的颜色与字号是令牌引用，渲染时按新的配色解析。
+     物化输出的颜色与字号是令牌引用，渲染时按新的配色解析。hero_statement 的标题
+     取场景标题而不是分镜标题，与生成时的物化保持一致。
     - 没有原始 layout 的场景（绝对坐标 / AI 修改过的）：只更新 style，
       令牌引用的元素与组件的默认颜色会跟随新预设；历史场景里显式写死的色值保持不变。
     用户手动添加的绝对坐标元素与已有动画保留。
@@ -165,7 +166,9 @@ async def apply_style_preset(db, project_id: str) -> Project:
         if shot.layout:
             try:
                 elements, default_animations = materialize_layout(
-                    shot.layout, scene_title=shot.title, style=project.style_preset
+                    shot.layout,
+                    scene_title=str(base.get("title") or shot.title),
+                    style=project.style_preset,
                 )
             except (KeyError, TypeError, ValueError) as error:
                 logger.warning("分镜 %s 应用样式失败：%s", shot.id, error)

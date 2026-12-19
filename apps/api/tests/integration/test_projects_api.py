@@ -164,6 +164,42 @@ async def test_apply_style_preset_rebuilds_layout_shots_and_records_style_versio
         assert shot["scene_version"] == 2
 
 
+async def test_apply_style_keeps_hero_title_from_scene_not_shot_title(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """hero_statement 的标题取场景标题：应用样式重新物化后不能变成分镜标题。"""
+    shot = storyboarded_project["shots"][0]
+    hero_layout = {"archetype": "hero_statement", "slots": {"headline": "沿负梯度方向更新参数"}}
+    scene = {
+        "dsl_version": "1.2",
+        "scene_id": shot["id"],
+        "title": "场景标题",
+        "duration": shot["duration"],
+        "canvas": {"width": 1080, "height": 1920, "background": "background"},
+        "layout": hero_layout,
+        "transition": {"type": "fade", "duration": 0.4},
+        "narration_ref": shot["id"],
+    }
+    updated = await client.patch(
+        f"/api/shots/{shot['id']}",
+        json={"title": "分镜标题", "scene": scene, "layout": hero_layout},
+    )
+    assert updated.status_code == 200, updated.text
+
+    project_id = storyboarded_project["id"]
+    assert (
+        await client.patch(
+            f"/api/projects/{project_id}", json={"style_preset": {"palette": "violet"}}
+        )
+    ).status_code == 200
+    response = await client.post(f"/api/projects/{project_id}/apply-style")
+
+    assert response.status_code == 200
+    applied = next(item for item in response.json()["shots"] if item["id"] == shot["id"])
+    title = next(element for element in applied["scene"]["elements"] if element["id"] == "title")
+    assert title["props"]["text"] == "场景标题"
+
+
 async def test_apply_style_without_preset_returns_400(client: AsyncClient, project: dict) -> None:
     response = await client.post(f"/api/projects/{project['id']}/apply-style")
 
