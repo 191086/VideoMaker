@@ -23,6 +23,33 @@ export interface SceneIssue {
   message: string;
 }
 
+export type AssetKind = "image" | "video" | "audio";
+
+/** 项目素材：图片 / 视频 / 音频。src 是写进场景 image / video 元素的媒体引用（`media://<key>`）。 */
+export interface Asset {
+  id: string;
+  project_id: string;
+  kind: AssetKind;
+  name: string;
+  src: string;
+  /** 缩略图的相对地址（相对 API 根，经 api.mediaUrl 解析）；音频与生成失败时为 null。 */
+  thumb_url: string | null;
+  content_type: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  /** 时长（秒），仅音视频。 */
+  duration: number | null;
+  created_at: string;
+}
+
+/** 素材仍被分镜引用时，删除请求（409）里附带的一条引用。 */
+export interface AssetUsage {
+  id: string;
+  title: string;
+  order: number;
+}
+
 export interface Shot {
   id: string;
   project_id: string;

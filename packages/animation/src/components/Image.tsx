@@ -1,6 +1,6 @@
 import type { ElementComponent } from "../registry";
 
-/** 图片组件（DSL type: `image`），src 为绝对 URL。 */
+/** 图片组件（DSL type: `image`），src 为 `media://` 引用（素材库）或绝对 URL，由宿主经 resolveMediaSrc 解析。 */
 export const ImageElement: ElementComponent<"image"> = ({ element, tokens }) => {
   const { props } = element;
   return (

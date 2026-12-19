@@ -98,34 +98,74 @@ class MemoryStorage:
     def exists(self, key: str) -> bool:
         return key in self.objects
 
+    def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
 
+    def copy(self, source: str, target: str) -> str:
+        if source not in self.objects:
+            raise S3Error(None, "NoSuchKey", "The specified key does not exist.", source, "", "")
+        self.objects[target] = self.objects[source]
+        return target
+
+
+# 直接调用 get_storage() 的模块（除定义处 app.services.storage）。漏掉一个，那个模块的测试就会
+# 打到真实 MinIO；tests/unit/test_media.py 有守护测试扫描 app/ 下的调用点，新增模块时按提示补进来。
 _STORAGE_MODULES = (
     "app.api.media",
     "app.api.render_jobs",
     "app.api.shots",
     "app.main",
+    "app.services.assets",
+    "app.services.manim",
+    "app.services.projects",
     "app.services.render",
     "app.workers.tasks.export",
 )
 
+# 常见格式的文件头：测试上传时按后缀取用，让「内容与扩展名相符」的校验走通。
+FILE_SIGNATURES = {
+    "png": b"\x89PNG\r\n\x1a\n",
+    "jpg": b"\xff\xd8\xff\xe0",
+    "jpeg": b"\xff\xd8\xff\xe0",
+    "webp": b"RIFF\x00\x00\x00\x00WEBP",
+    "gif": b"GIF89a",
+    "mp4": b"\x00\x00\x00\x18ftypmp42",
+    "mov": b"\x00\x00\x00\x14ftypqt  ",
+    "m4a": b"\x00\x00\x00\x18ftypM4A ",
+    "webm": b"\x1a\x45\xdf\xa3",
+    "mp3": b"ID3\x03\x00\x00\x00\x00",
+    "wav": b"RIFF\x00\x00\x00\x00WAVE",
+    "ogg": b"OggS\x00\x02",
+}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".ogg"}
+
+
+def fake_upload_bytes(filename: str, size: int = 64) -> bytes:
+    """拼一段带正确文件头的假文件内容（integration / e2e 上传用）。"""
+    suffix = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    head = FILE_SIGNATURES.get(suffix, b"\x00\x00")
+    return head[:size].ljust(size, b"\x00")
+
 
 @pytest.fixture(autouse=True)
 def isolated_media(monkeypatch) -> MemoryStorage:
-    """任何测试都不真正运行 Manim、不触碰 MinIO：对象存储换成内存实现，Manim 渲染换成确定性假实现。
+    """任何测试都不真正运行 Manim / FFmpeg、不触碰 MinIO：对象存储换成内存实现，
+    Manim 渲染与素材探测 / 缩略图换成确定性假实现。
 
-    与 LLM_PROVIDER=mock 同一规则——Manim 渲染与对象存储是外部环节，由人工验收覆盖。
+    与 LLM_PROVIDER=mock 同一规则——这些是外部环节，由人工验收覆盖。
     假渲染保留真实的 key 计算（clip_key）并把片段写进内存存储，所以「参数没变不重复渲染」
     「导出前安装媒体」这些逻辑仍然被测到；需要验证真实渲染编排的测试
-    （tests/unit/test_manim.py）会把渲染换回原实现并伪造子进程。
+    （tests/unit/test_manim.py、tests/unit/test_assets.py）会把它们换回原实现并伪造子进程。
     """
     import importlib
 
+    from app.services import assets as assets_service
     from app.services import manim as manim_service
 
     storage = MemoryStorage()
     for module_name in _STORAGE_MODULES:
         monkeypatch.setattr(importlib.import_module(module_name), "get_storage", lambda: storage)
-    monkeypatch.setattr(manim_service, "get_storage", lambda: storage)
 
     def fake_render(name, params, duration, style):
         key = manim_service.clip_key(name, params, duration, style)
@@ -139,6 +179,22 @@ def isolated_media(monkeypatch) -> MemoryStorage:
         )
 
     monkeypatch.setattr(manim_service, "render_clip", fake_render)
+
+    def fake_probe(path):
+        # 固定的元数据：插入画布时按它定尺寸。图片没有时长，音频没有宽高。
+        suffix = path.suffix.lower()
+        return assets_service.MediaInfo(
+            width=None if suffix in AUDIO_SUFFIXES else 640,
+            height=None if suffix in AUDIO_SUFFIXES else 480,
+            duration=None if suffix in IMAGE_SUFFIXES else 12.5,
+        )
+
+    def fake_thumbnail(path, out_path, *, kind):
+        out_path.write_bytes(b"\xff\xd8\xff\xe0fake")
+        return True
+
+    monkeypatch.setattr(assets_service, "probe_media", fake_probe)
+    monkeypatch.setattr(assets_service, "make_thumbnail", fake_thumbnail)
     return storage
 
 

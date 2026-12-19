@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-strip-types --test src/lib/history-state.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/api-error.test.ts src/lib/assets.test.ts src/lib/history-state.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

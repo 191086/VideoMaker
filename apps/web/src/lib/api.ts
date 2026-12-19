@@ -1,13 +1,14 @@
 import type {
+  Asset,
   Plan,
   Project,
   ProjectDetail,
   RefineResult,
   RenderJob,
-  SceneIssue,
   SceneVersionSummary,
   Shot,
 } from "./types";
+import { networkError, parseApiError } from "./api-error";
 
 /** 保存分镜的请求体：可编辑字段 + 撤销 / 重做 / 跳转历史时附带的说明。 */
 export type ShotUpdateBody = Partial<Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "subtitles">> & {
@@ -17,16 +18,8 @@ export type ShotUpdateBody = Partial<Pick<Shot, "title" | "narration" | "visual"
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export class ApiError extends Error {
-  status: number;
-  issues: SceneIssue[];
-
-  constructor(status: number, message: string, issues: SceneIssue[] = []) {
-    super(message);
-    this.status = status;
-    this.issues = issues;
-  }
-}
+export { ApiError } from "./api-error";
+export { assetUsagesOf } from "./api-error";
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
@@ -36,26 +29,41 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       headers: { "Content-Type": "application/json", ...(init.headers ?? {}) },
     });
   } catch (error) {
-    throw new ApiError(0, `无法连接后端 ${API_BASE}：${error instanceof Error ? error.message : String(error)}`);
+    throw networkError(API_BASE, error instanceof Error ? error.message : String(error));
   }
   if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`;
-    const issues: SceneIssue[] = [];
-    try {
-      const body = await response.json();
-      const detail = body?.detail;
-      if (typeof detail === "string") message = detail;
-      else if (detail && typeof detail === "object") {
-        message = detail.message ?? message;
-        if (Array.isArray(detail.issues)) issues.push(...(detail.issues as SceneIssue[]));
-      }
-    } catch {
-      // 非 JSON 错误体，保留默认信息
-    }
-    throw new ApiError(response.status, message, issues);
+    throw parseApiError(response.status, response.statusText, await response.json().catch(() => undefined));
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+/**
+ * 上传走 multipart：Content-Type 由浏览器带边界生成，不能套 JSON 请求头。
+ * 用 XHR 而不是 fetch，是为了拿到上传进度（视频上限 200MB，没有进度会像卡死）。
+ */
+function upload<T>(path: string, form: FormData, onProgress?: (ratio: number) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}${path}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(Math.min(1, event.loaded / event.total));
+    };
+    xhr.onload = () => {
+      // 网关返回的 HTML 错误页不是 JSON：解析失败按「没有响应体」处理，别让异常留在回调里、Promise 悬着。
+      let body: unknown;
+      try {
+        body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined;
+      } catch {
+        body = undefined;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as T);
+      else reject(parseApiError(xhr.status, xhr.statusText, body));
+    };
+    xhr.onerror = () => reject(networkError(API_BASE, "请求被拒绝（网络或跨域）"));
+    xhr.onabort = () => reject(networkError(API_BASE, "上传被取消"));
+    xhr.send(form);
+  });
 }
 
 const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
@@ -94,6 +102,16 @@ export const api = {
   restoreShotVersion: (id: string, version: number) =>
     request<Shot>(`/api/shots/${id}/versions/${version}/restore`, { method: "POST" }),
   renderShotMedia: (id: string) => request<Shot>(`/api/shots/${id}/render-media`, { method: "POST" }),
+
+  // 素材库（项目级）：上传的图片 / 视频经 `media://` 引用进入场景，音频留给背景音乐。
+  listAssets: (projectId: string) => request<Asset[]>(`/api/projects/${projectId}/assets`),
+  uploadAsset: (projectId: string, file: File, onProgress?: (ratio: number) => void) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return upload<Asset>(`/api/projects/${projectId}/assets`, form, onProgress);
+  },
+  deleteAsset: (id: string) => request<void>(`/api/assets/${id}`, { method: "DELETE" }),
+  setAssetCover: (id: string) => request<Project>(`/api/assets/${id}/cover`, { method: "POST" }),
 
   getRenderJob: (id: string) => request<RenderJob>(`/api/render-jobs/${id}`),
   downloadUrl: (jobId: string) => `${API_BASE}/api/render-jobs/${jobId}/download`,

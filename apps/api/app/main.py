@@ -7,12 +7,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import health_router
+from app.api.assets import router as assets_router
 from app.api.manim import router as manim_router
 from app.api.media import router as media_router
 from app.api.projects import router as projects_router
 from app.api.render_jobs import router as render_jobs_router
 from app.api.shots import router as shots_router
 from app.core.config import get_settings
+from app.services.assets import AssetInUseError, AssetTooLargeError
 from app.services.llm import LLMError
 from app.services.manim import ManimError
 from app.services.projects import NotFoundError, SceneValidationError
@@ -50,10 +52,23 @@ def create_app() -> FastAPI:
     application.include_router(render_jobs_router)
     application.include_router(media_router)
     application.include_router(manim_router)
+    application.include_router(assets_router)
 
     @application.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    # 其余素材不合规（格式、内容与扩展名不符）是 AssetValidationError → ValueError → 400。
+    @application.exception_handler(AssetTooLargeError)
+    async def _asset_too_large(_: Request, exc: AssetTooLargeError) -> JSONResponse:
+        return JSONResponse(status_code=413, content={"detail": str(exc)})
+
+    @application.exception_handler(AssetInUseError)
+    async def _asset_in_use(_: Request, exc: AssetInUseError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": {"message": exc.message, "shots": exc.usages}},
+        )
 
     @application.exception_handler(SceneValidationError)
     async def _scene_invalid(_: Request, exc: SceneValidationError) -> JSONResponse:

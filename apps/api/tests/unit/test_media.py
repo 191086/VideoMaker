@@ -245,3 +245,28 @@ def test_install_media_for_render_places_objects_under_public_media(media_env) -
     # 已存在的文件不重复下载。
     render_service.install_media_for_render(scene)
     assert media_env.reads == []
+
+
+def test_every_storage_call_site_is_isolated_in_tests() -> None:
+    """任何测试都不触碰 MinIO：直接调用 get_storage() 的模块必须都在 conftest 的替换名单里。
+
+    漏掉哪个模块，它的测试就会连到真实 bucket
+    （项目复制接上素材时就这样把 copy 打到了开发环境的 MinIO）。
+    """
+    import re
+    from pathlib import Path
+
+    from tests.conftest import _STORAGE_MODULES
+
+    app_dir = Path(__file__).resolve().parents[2] / "app"
+    callers = set()
+    for path in app_dir.rglob("*.py"):
+        # storage.py 是 get_storage 的定义处。
+        if path.name != "storage.py" and re.search(
+            r"\bget_storage\(\)", path.read_text(encoding="utf-8")
+        ):
+            callers.add(".".join(path.relative_to(app_dir.parent).with_suffix("").parts))
+    assert callers == set(_STORAGE_MODULES), (
+        "有模块直接调用了 get_storage() 但不在 tests/conftest.py 的 _STORAGE_MODULES 里，"
+        "它的测试会触碰真实 MinIO"
+    )

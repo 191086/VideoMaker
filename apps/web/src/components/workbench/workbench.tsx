@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { expandLayout, translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
+import { expandLayout, mediaKeyOf, translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
 import {
   DSL_VERSION,
   DESIGN_TOKENS,
@@ -15,12 +15,15 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, type ShotUpdateBody } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, type ShotUpdateBody } from "@/lib/api";
+import { assetElement, type ElementBox } from "@/lib/assets";
 import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
-import type { ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
+import type { Asset, ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
+import { AssetsPanel, type AssetUpload } from "./assets-panel";
 import { Inspector } from "./inspector";
 import { ScenePlayer } from "./scene-player";
 import { ShotList } from "./shot-list";
@@ -31,6 +34,9 @@ type ShotPatch = Partial<
   Pick<ShotUpdateBody, "history_action" | "history_label">;
 
 type SaveState = "idle" | "saving" | "saved" | "error";
+
+/** 左栏在分镜列表与素材面板之间切换。 */
+type SidebarTab = "shots" | "assets";
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
@@ -58,6 +64,11 @@ function labelForPatch(patch: ShotPatch): string {
   if (patch.subtitles !== undefined) labels.push("字幕");
   if (patch.layout !== undefined && patch.scene === undefined) labels.push("布局");
   return labels.length > 0 ? `修改${labels.join("、")}` : "编辑分镜";
+}
+
+/** 图片素材当封面时用的地址：缩略图优先，没有缩略图就是原图。 */
+function assetCoverUrl(asset: Asset): string {
+  return asset.thumb_url ?? `/api/media/${mediaKeyOf(asset.src)}`;
 }
 
 /** 分镜的全量可编辑字段。navigation 是这次保存来自撤销 / 重做 / 跳转时的说明；普通编辑显式不带，会覆盖防抖窗口里残留的那条。 */
@@ -100,10 +111,18 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [sceneIssues, setSceneIssues] = useState<SceneIssue[]>([]);
+  // true：Scene 结构校验失败，这次修改没有应用；false：只是布局提示（重叠、出安全区……），修改已保存。
+  const [sceneIssuesBlocking, setSceneIssuesBlocking] = useState(false);
   const [job, setJob] = useState<RenderJob | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [showPlan, setShowPlan] = useState(false);
   const [showStyle, setShowStyle] = useState(false);
+  // 素材库（项目级）。上传不占用全局 busy：大文件要传一会儿，期间照样能编辑分镜。
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("shots");
+  // null = 还没加载过（面板显示加载中）；之后刷新时保留旧列表，直到新列表到达。
+  const [assets, setAssets] = useState<Asset[] | null>(null);
+  const [uploads, setUploads] = useState<AssetUpload[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const history = useHistory<Shot[]>([]);
   const shots = history.present;
@@ -139,6 +158,25 @@ export function Workbench({ projectId }: { projectId: string }) {
       .then((detail) => applyDetail(detail))
       .catch((err: unknown) => setLoadError(describeError(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  const refreshAssets = useCallback(async () => {
+    const list = await api.listAssets(projectId);
+    setAssets(list);
+    return list;
+  }, [projectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listAssets(projectId)
+      .then((list) => {
+        if (!cancelled) setAssets(list);
+      })
+      .catch((err: unknown) => setError(describeError(err)));
+    return () => {
+      cancelled = true;
+    };
   }, [projectId]);
 
   // 任意来源（编辑、撤销、重做）导致的分镜变化都通过这里自动保存。
@@ -252,18 +290,20 @@ export function Workbench({ projectId }: { projectId: string }) {
   );
 
   const mutateScene = useCallback(
-    (mutate: (scene: Scene) => unknown) => {
+    (mutate: (scene: Scene) => unknown, label?: string) => {
       if (!selectedShot?.scene) return;
       const candidate = mutate(selectedShot.scene);
       const result = parseScene(candidate);
       if (!result.success) {
+        setSceneIssuesBlocking(true);
         setSceneIssues(result.issues);
         return;
       }
       // 结构校验通过后，再跑一遍布局 lint（安全区 / 重叠 / 文本溢出 / 对比度）。
       // 这里只提示不阻塞：用户仍可保存，渲染前 SceneRenderer 还会做安全区钳制。
+      setSceneIssuesBlocking(false);
       setSceneIssues(validateLayout(result.data));
-      commitScene(result.data);
+      commitScene(result.data, label);
     },
     [commitScene, selectedShot],
   );
@@ -439,6 +479,97 @@ export function Workbench({ projectId }: { projectId: string }) {
     const detail = await api.getProject(projectId);
     applyDetail(detail, selectedShotId);
   }, [applyDetail, projectId, selectedShotId]);
+
+  // 素材库（PRD §5）：上传按文件逐个排队，带进度；成功一个就出现在列表里，失败的原因留在面板上。
+  const uploadAssets = useCallback(
+    async (files: File[]) => {
+      setUploadError(null);
+      for (const file of files) {
+        // 传满 100% 后服务端还要探测、生成缩略图：进度条停在 100% 直到请求返回，别提前消失让人以为失败了。
+        const track = (progress: number) =>
+          setUploads((list) => [...list.filter((item) => item.name !== file.name), { name: file.name, progress }]);
+        track(0);
+        try {
+          const created = await api.uploadAsset(projectId, file, track);
+          setAssets((list) => [...(list ?? []), created]);
+        } catch (err: unknown) {
+          setUploadError(`${file.name}：${describeError(err)}`);
+        } finally {
+          setUploads((list) => list.filter((item) => item.name !== file.name));
+        }
+      }
+    },
+    [projectId],
+  );
+
+  // 插入画布 = 往当前分镜的场景追加一个 image / video 元素，算一步可撤销的操作；随后的自动保存把它落库。
+  const insertAsset = useCallback(
+    (asset: Asset) => {
+      if (!selectedShot?.scene) {
+        setError("请先选择或新增一个分镜，再把素材插入它的画布");
+        return;
+      }
+      const { canvas, elements } = selectedShot.scene;
+      // 放置时避开场景里已有的元素（箭头没有包围盒，不参与）。
+      const boxes: ElementBox[] = [];
+      for (const item of elements) {
+        const props = item.props as Record<string, unknown>;
+        const { x, y, width, height } = props;
+        if ([x, y, width, height].every((value) => typeof value === "number")) {
+          boxes.push({ id: item.id, x: x as number, y: y as number, width: width as number, height: height as number });
+        }
+      }
+      const { element, placement } = assetElement(asset, { ...canvas, safeArea: DESIGN_TOKENS.safeArea }, boxes);
+      mutateScene(
+        (scene: Scene) => ({ ...scene, elements: [...scene.elements, element] }),
+        `插入素材：${asset.name}`,
+      );
+      // 版式排得满时素材只能缩着放、或者叠在内容上：说清楚原因和接下来怎么调，而不是让人对着一小张图发愣。
+      // 用函数式更新接在 mutateScene 算出的布局提示后面（同一次事件里先后入队，顺序有保证）。
+      const notice =
+        placement === "shrunk"
+          ? `当前版式留给素材的空间较小，已按能放下的最大尺寸放置（高 ${element.props.height}）。可以拖动放大，或先在「布局」里调整版式再插入。`
+          : placement === "overlay"
+            ? "当前版式没有足够的留白，素材叠放在画布中央，可能盖住标题或说明。可以拖动、缩放素材，或先在「布局」里换一个留白更多的版式。"
+            : null;
+      if (notice) {
+        setSceneIssues((current) => [...current, { path: `elements[${elements.length}]`, message: notice }]);
+      }
+      setSelectedElementId(element.id);
+      setSidebarTab("shots");
+    },
+    [mutateScene, selectedShot],
+  );
+
+  const setAssetCover = useCallback(async (asset: Asset) => {
+    try {
+      const saved = await api.setAssetCover(asset.id);
+      setProject((prev) => (prev ? { ...prev, cover_url: saved.cover_url } : prev));
+    } catch (err: unknown) {
+      setError(describeError(err));
+    }
+  }, []);
+
+  const deleteAsset = useCallback(
+    async (asset: Asset) => {
+      if (!window.confirm(`删除素材「${asset.name}」？引用它的分镜需要先替换来源。`)) return;
+      try {
+        await api.deleteAsset(asset.id);
+        await refreshAssets();
+        setProject((prev) => (prev && prev.cover_url === assetCoverUrl(asset) ? { ...prev, cover_url: null } : prev));
+      } catch (err: unknown) {
+        // 仍被引用（409）：直接带用户去第一个引用它的分镜，在那里换掉或删掉那个元素。
+        const usages = assetUsagesOf(err);
+        if (usages && usages.length > 0) {
+          setSelectedShotId(usages[0].id);
+          setSelectedElementId(null);
+          setSidebarTab("shots");
+        }
+        setError(describeError(err));
+      }
+    },
+    [refreshAssets],
+  );
 
   const addShot = () =>
     run("新增分镜", async () => {
@@ -688,20 +819,60 @@ export function Workbench({ projectId }: { projectId: string }) {
               </div>
             </div>
           ) : null}
-          <div className="min-h-0 flex-1">
-            <ShotList
-              shots={shots}
-              selectedId={selectedShot?.id ?? null}
-              onSelect={(id) => {
-                setSelectedShotId(id);
-                setSelectedElementId(null);
-                setSceneIssues([]);
-              }}
-              onMove={moveShot}
-              onDelete={deleteShot}
-              onAdd={addShot}
-              disabled={!!busy}
-            />
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div className="flex shrink-0 rounded-lg border border-line bg-panel p-1" role="tablist" aria-label="左栏内容">
+              {(
+                [
+                  ["shots", "分镜"],
+                  ["assets", "素材"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarTab === value}
+                  onClick={() => setSidebarTab(value)}
+                  className={cn(
+                    "min-h-9 flex-1 rounded-md text-sm font-medium transition-colors",
+                    sidebarTab === value ? "bg-selected text-accent-ink" : "text-muted hover:bg-hover hover:text-ink",
+                  )}
+                >
+                  {label}
+                  {value === "assets" && assets && assets.length > 0 ? <span className="ml-1 font-mono text-xs text-muted">{assets.length}</span> : null}
+                </button>
+              ))}
+            </div>
+            <div className="min-h-0 flex-1">
+              {sidebarTab === "shots" ? (
+                <ShotList
+                  shots={shots}
+                  selectedId={selectedShot?.id ?? null}
+                  onSelect={(id) => {
+                    setSelectedShotId(id);
+                    setSelectedElementId(null);
+                    setSceneIssues([]);
+                  }}
+                  onMove={moveShot}
+                  onDelete={deleteShot}
+                  onAdd={addShot}
+                  disabled={!!busy}
+                />
+              ) : (
+                <AssetsPanel
+                  assets={assets ?? []}
+                  loading={assets === null}
+                  uploads={uploads}
+                  coverUrl={project.cover_url}
+                  uploadError={uploadError}
+                  onUpload={(files) => void uploadAssets(files)}
+                  onInsert={insertAsset}
+                  onSetCover={(asset) => void setAssetCover(asset)}
+                  onDelete={(asset) => void deleteAsset(asset)}
+                  disabled={!!busy}
+                />
+              )}
+            </div>
           </div>
         </aside>
 
@@ -718,8 +889,10 @@ export function Workbench({ projectId }: { projectId: string }) {
         <aside className="min-h-0">
           <Inspector
             shot={selectedShot}
+            assets={assets ?? []}
             selectedElementId={selectedElementId}
             sceneIssues={sceneIssues}
+            sceneIssuesBlocking={sceneIssuesBlocking}
             onSelectElement={setSelectedElementId}
             onPatchShot={patchShot}
             onApplyLayout={applyLayout}

@@ -12,13 +12,14 @@ import {
   type SceneIssue,
   type SceneLayout,
 } from "@videomaker/scene-dsl";
-import type { SubtitleCue } from "@videomaker/animation";
+import { isMediaRef, type SubtitleCue } from "@videomaker/animation";
 import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { api } from "@/lib/api";
 import type { HistoryEntry } from "@/lib/history";
 import { cn, relativeTime } from "@/lib/utils";
-import type { RefineIssue, RefineResult, SceneVersionSummary, Shot } from "@/lib/types";
+import type { Asset, RefineIssue, RefineResult, SceneVersionSummary, Shot } from "@/lib/types";
+import { AssetPicker } from "./assets-panel";
 
 type Tab = "shot" | "element" | "layout" | "ai" | "subtitles" | "history";
 
@@ -33,6 +34,8 @@ interface InspectorProps {
   shot: Shot | null;
   selectedElementId: string | null;
   sceneIssues: SceneIssue[];
+  /** true：结构校验失败、修改没有应用；false：只是布局提示，修改已保存。 */
+  sceneIssuesBlocking: boolean;
   onSelectElement: (id: string | null) => void;
   onPatchShot: (
     patch: Partial<
@@ -50,6 +53,8 @@ interface InspectorProps {
   onTTS: (voice?: string) => Promise<void>;
   /** 渲染场景里带 manim 的视频片段并回填 src（参数没变的片段直接命中缓存）。 */
   onRenderMedia?: () => Promise<void>;
+  /** 项目素材库：image / video 元素从这里选来源。 */
+  assets: Asset[];
   /** 本次会话的操作历史与「跳到某一步之后」；服务端版本快照的恢复。 */
   historyEntries: HistoryEntry[];
   onJumpHistory: (index: number) => void;
@@ -100,8 +105,10 @@ export function Inspector(props: InspectorProps) {
 
       <div className="flex-1 space-y-4 overflow-y-auto pr-1">
         {props.sceneIssues.length > 0 && (tab === "element") ? (
-          <Alert tone="error">
-            <div className="font-medium">场景校验未通过，修改暂未保存：</div>
+          <Alert tone={props.sceneIssuesBlocking ? "error" : "warning"}>
+            <div className="font-medium">
+              {props.sceneIssuesBlocking ? "场景校验未通过，这次修改没有应用：" : "布局提示（修改已保存，可以继续调整）："}
+            </div>
             <ul className="mt-1 list-disc pl-4">
               {props.sceneIssues.slice(0, 6).map((issue, i) => (
                 <li key={i}>
@@ -156,6 +163,7 @@ export function Inspector(props: InspectorProps) {
                 onDelete={() => props.onDeleteElement(element.id)}
                 onChangeAnimations={props.onChangeAnimations}
                 onRenderMedia={props.onRenderMedia}
+                assets={props.assets}
                 busy={props.busy}
                 onToggleLock={() => {
                   const locked = new Set(shot.locked_elements ?? []);
@@ -776,6 +784,7 @@ interface ElementEditorProps {
   onDelete: () => void;
   onChangeAnimations: (animations: unknown[]) => void;
   onRenderMedia?: () => Promise<void>;
+  assets: Asset[];
   busy: boolean;
   onToggleLock: () => void;
 }
@@ -788,6 +797,7 @@ function ElementEditor({
   onDelete,
   onChangeAnimations,
   onRenderMedia,
+  assets,
   busy,
   onToggleLock,
 }: ElementEditorProps) {
@@ -832,6 +842,23 @@ function ElementEditor({
     } catch {
       // 保持原值，解析失败时不提交
     }
+  };
+
+  // 图片 / 视频的来源：素材库引用（media://…）或 URL。Manim 片段的 src 由渲染回填，不在这里改。
+  const isMedia = element.type === "image" || element.type === "video";
+  const currentSrc = typeof props.src === "string" ? props.src : "";
+  const [srcDraft, setSrcDraft] = useState(currentSrc);
+  const [prevSrc, setPrevSrc] = useState(currentSrc);
+  if (prevSrc !== currentSrc) {
+    setPrevSrc(currentSrc);
+    setSrcDraft(currentSrc);
+  }
+  const [picking, setPicking] = useState(false);
+  const sourceAsset = isMedia ? assets.find((item) => item.src === currentSrc) : undefined;
+  const applySrc = () => {
+    const next = srcDraft.trim();
+    if (next && next !== currentSrc) setProp("src", next);
+    else setSrcDraft(currentSrc);
   };
 
   return (
@@ -919,6 +946,44 @@ function ElementEditor({
             </Field>
           ) : null}
           <TextField label="标注 label" value={props.label} onChange={(v) => setProp("label", v)} />
+          {isMedia ? (
+            <div className="col-span-2 rounded-lg border border-line bg-panel p-2 text-xs">
+              <div className="mb-1 font-medium text-ink">来源</div>
+              {manim ? (
+                <p className="text-muted">片段由下方的 Manim 模板渲染后自动填入，不需要手动指定。</p>
+              ) : (
+                <>
+                  <Field label="地址（素材库引用或图片 / 视频 URL，失焦后应用）">
+                    <Input className="mt-1 font-mono text-[11px]" value={srcDraft} onChange={(e) => setSrcDraft(e.target.value)} onBlur={applySrc} />
+                  </Field>
+                  <div className="mt-2 flex min-h-8 flex-wrap items-center gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => setPicking(true)}>
+                      从素材库选择
+                    </Button>
+                    <span className="text-muted">
+                      {sourceAsset ? (
+                        <>
+                          素材：<span className="text-ink/80">{sourceAsset.name}</span>
+                        </>
+                      ) : isMediaRef(currentSrc) ? (
+                        "素材库里的文件"
+                      ) : (
+                        "外部地址"
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
+              {picking ? (
+                <AssetPicker
+                  assets={assets}
+                  kind={element.type === "video" ? "video" : "image"}
+                  onPick={(asset) => setProp("src", asset.src)}
+                  close={() => setPicking(false)}
+                />
+              ) : null}
+            </div>
+          ) : null}
           {manim ? (
             <div className="col-span-2 rounded-lg border border-line bg-panel p-2 text-xs">
               <div className="mb-1 font-medium text-ink">Manim 动画片段</div>

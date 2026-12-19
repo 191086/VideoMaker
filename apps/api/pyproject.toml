@@ -16,6 +16,7 @@ dependencies = [
     "httpx>=0.28",
     "edge-tts>=7.0",
     "manim>=0.19",
+    "python-multipart>=0.0.20",
 ]
 
 [dependency-groups]

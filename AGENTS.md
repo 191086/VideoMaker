@@ -63,6 +63,15 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 分镜旁白修改后，旧配音与字幕自动失效，需重新配音；不要绕过该状态判断。
 - Manim 只以素材形式进入场景：`video` 元素写 `manim: {template, params}`，由 `app/services/manim.py` 渲染仓库内 `apps/api/manim_templates/` 的参数化模板并回填 `src`。不要让 LLM 或用户提交任意 Manim 代码；新增模板 = 新增一个 `Template` 场景文件 + 在 `TEMPLATES` 登记参数 Schema。模板不依赖 LaTeX（只用 Pango `Text`），文字字号按缩进竖屏画布后的可读性取（720p 下正文 ≥ 40）。任何测试都不真正运行 Manim：`conftest.py` 已换成假渲染与内存对象存储。
 
+### 素材库
+
+- 素材是项目级的（`Asset`，`Project 1:N Asset`），对象 key 不可变：`assets/<项目 id>/<随机串>_<文件名>`（`app/core/assets.py::asset_key`）。同一个文件再传一次是另一条素材，不要做「覆盖更新」——引用旧素材的场景与历史版本必须始终指向同一份内容。
+- 上传校验三道，缺一不可：扩展名分类 → 文件头签名核对（`sniff_signature`）→ 边读边计的大小上限（图片 15 MB / 视频 200 MB / 音频 30 MB）。只看扩展名会把改了后缀的可执行文件放进媒体库，预览与成片都会原样加载它。
+- 场景通过 `media://<key>` 引用素材，预览、导出安装、成片渲染都复用既有的媒体链路，不要另写一套。仍被当前场景引用的素材不能删除（409 并列出分镜），不要绕过；存储对象一律在事务提交之后再删（`delete_asset`、`delete_project`）。
+- 复制项目时素材在服务端复制成副本自己的对象，并改写场景、历史版本与封面里的引用（`_copy_assets` / `_rebind_scene`）：删除原项目会连带删掉它的素材，副本不能跟着断链。
+- 测试不真正运行 FFprobe / FFmpeg：`conftest.py` 的 `isolated_media` 换成确定性假实现。`_STORAGE_MODULES` 必须列出所有直接调用 `get_storage()` 的模块（漏一个，测试就会打到真实 MinIO），`tests/unit/test_media.py` 有守护测试。
+- 音频素材目前只支持上传与管理；在分镜里引用音频随「背景音乐」功能接入，届时复用这套存储，不要另起一套。
+
 ### LLM
 
 - LLM 只产出符合 Scene DSL 的 JSON，不生成可执行代码；提示词集中在 `apps/api/app/services/prompts.py`。

@@ -69,6 +69,24 @@ class SceneVersionOut(BaseModel):
     scene: dict | None
 
 
+class AssetOut(_ORM):
+    """项目素材：src 是写进场景 `image` / `video` 元素的媒体引用。"""
+
+    id: str
+    project_id: str
+    # image | video | audio
+    kind: str
+    name: str
+    src: str
+    thumb_url: str | None
+    content_type: str
+    size: int
+    width: int | None
+    height: int | None
+    duration: float | None
+    created_at: datetime
+
+
 class ProjectOut(_ORM):
     id: str
     name: str

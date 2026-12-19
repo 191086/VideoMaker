@@ -157,7 +157,9 @@ export const ELEMENT_PROP_SCHEMAS = {
     values: z.array(z.array(num)).min(1),
     bracketColor: color.optional(),
   }),
-  /** 图片（绝对 URL）。 */
+  /**
+   * 图片：`media://<对象 key>`（素材库上传的图片，由系统解析成预览地址或成片静态文件）或绝对 URL。
+   */
   image: baseProps.extend({
     src: z.string().min(1),
     fit: z.enum(["contain", "cover"]).default("contain"),

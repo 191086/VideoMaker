@@ -14,7 +14,9 @@ from pathlib import Path
 from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
-from app.models import Project, RenderJob, SceneVersion, Shot
+from app.core.assets import asset_key, thumb_key_for
+from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
+from app.models import Asset, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
     HistoryAction,
     ProjectCreate,
@@ -268,27 +270,45 @@ async def apply_style_preset(db, project_id: str) -> Project:
 
 
 async def delete_project(db, project_id: str) -> None:
-    project = await get_project(db, project_id)
+    stmt = select(Project).where(Project.id == project_id).options(selectinload(Project.assets))
+    project = (await db.execute(stmt)).scalar_one_or_none()
+    if project is None:
+        raise NotFoundError("项目不存在")
+    keys = [key for asset in project.assets for key in (asset.key, asset.thumb_key) if key]
     await db.delete(project)
     await db.commit()
+    # 对象在提交之后删除：先删对象而后提交失败的话，记录还在、文件已经没了。
+    # 配音、Manim 片段、成片与导出封面可能被别的项目引用（复制项目时共享 key），不在这里动。
+    for key in keys:
+        try:
+            await asyncio.to_thread(get_storage().delete, key)
+        except Exception:
+            logger.warning("删除项目 %s 的素材对象失败：%s", project_id, key, exc_info=True)
 
 
 async def duplicate_project(db, project_id: str) -> Project:
-    """复制项目：策划、样式、封面、分镜（含场景、配音引用、字幕）与版本历史一并带上。
+    """复制项目：策划、样式、封面、素材、分镜（含场景、配音引用、字幕）与版本历史一并带上。
 
     副本的分镜是独立的新记录：场景里的 scene_id / narration_ref 改写成新分镜 id，
-    之后在副本上的修改不会影响原项目。配音与 Manim 片段按对象 key 引用同一份存储，不重复上传。
+    之后在副本上的修改不会影响原项目。配音与 Manim 片段按对象 key 引用同一份存储，不重复上传；
+    素材则在服务端复制成副本自己的对象——删除原项目时会连带删掉它的素材，不能让副本跟着断链。
     """
     stmt = (
         select(Project)
         .where(Project.id == project_id)
-        .options(selectinload(Project.shots).selectinload(Shot.versions))
+        .options(
+            selectinload(Project.shots).selectinload(Shot.versions),
+            selectinload(Project.assets),
+        )
     )
     source = (await db.execute(stmt)).scalar_one_or_none()
     if source is None:
         raise NotFoundError("项目不存在")
 
+    # id 在这里就定下来：素材的对象 key 以副本的项目 id 为目录，不必为了拿 id 提前 flush
+    # （flush 之后集合变成未加载状态，append 会触发 async 会话里不允许的隐式懒加载）。
     clone_project = Project(
+        id=str(uuid.uuid4()),
         name=f"{source.name} 副本",
         topic=source.topic,
         audience=source.audience,
@@ -302,6 +322,9 @@ async def duplicate_project(db, project_id: str) -> Project:
         status=source.status,
     )
     db.add(clone_project)
+    asset_map = await _copy_assets(clone_project, source.assets)
+    # 封面若是某张素材（或它的缩略图），跟着指向副本自己的那份。
+    clone_project.cover_key = asset_map.get(source.cover_key or "", source.cover_key)
     for src in sorted(source.shots, key=lambda item: item.order_index):
         clone = Shot(
             order_index=src.order_index,
@@ -324,24 +347,77 @@ async def duplicate_project(db, project_id: str) -> Project:
         clone_project.shots.append(clone)
         await db.flush()
         if src.scene:
-            clone.scene = _rebind_scene(copy.deepcopy(src.scene), clone.id)
+            clone.scene = _rebind_scene(copy.deepcopy(src.scene), clone.id, asset_map)
         for version in src.versions:
             db.add(
                 SceneVersion(
                     shot_id=clone.id,
                     version=version.version,
-                    scene=_rebind_scene(copy.deepcopy(version.scene), clone.id),
+                    scene=_rebind_scene(copy.deepcopy(version.scene), clone.id, asset_map),
                     source=version.source,
                     issues=copy.deepcopy(version.issues),
+                    layout=copy.deepcopy(version.layout),
+                    note=version.note,
                 )
             )
     await db.commit()
     return await get_project(db, clone_project.id, with_shots=True)
 
 
-def _rebind_scene(scene: dict, shot_id: str) -> dict:
-    """让复制出来的场景指向新的分镜 id。"""
-    return {**scene, "scene_id": shot_id, "narration_ref": shot_id}
+async def _copy_assets(clone: Project, assets) -> dict[str, str]:
+    """把源项目的素材复制成副本自己的对象与记录，返回 旧 key → 新 key（含缩略图）。"""
+    mapping: dict[str, str] = {}
+    storage = get_storage()
+    for asset in assets:
+        key = asset_key(clone.id, uuid.uuid4().hex[:12], asset.name)
+        thumb_key = thumb_key_for(key) if asset.thumb_key else None
+        await asyncio.to_thread(storage.copy, asset.key, key)
+        if asset.thumb_key and thumb_key:
+            await asyncio.to_thread(storage.copy, asset.thumb_key, thumb_key)
+        mapping[asset.key] = key
+        if asset.thumb_key and thumb_key:
+            mapping[asset.thumb_key] = thumb_key
+        clone.assets.append(
+            Asset(
+                project_id=clone.id,
+                kind=asset.kind,
+                name=asset.name,
+                key=key,
+                thumb_key=thumb_key,
+                content_type=asset.content_type,
+                size=asset.size,
+                width=asset.width,
+                height=asset.height,
+                duration=asset.duration,
+            )
+        )
+    return mapping
+
+
+def _rebind_scene(scene: dict, shot_id: str, asset_map: dict[str, str] | None = None) -> dict:
+    """让复制出来的场景指向新的分镜 id；给了素材映射时，把引用的素材换成副本自己的那份。"""
+    rebound = {**scene, "scene_id": shot_id, "narration_ref": shot_id}
+    if not asset_map:
+        return rebound
+
+    def remap(src) -> str:
+        if is_media_ref(src) and media_key(src) in asset_map:
+            return MEDIA_SCHEME + asset_map[media_key(src)]
+        return src
+
+    elements = [
+        {
+            **element,
+            "props": {
+                **element.get("props", {}),
+                "src": remap(element.get("props", {}).get("src")),
+            },
+        }
+        if isinstance(element, dict) and element.get("type") in ("image", "video")
+        else element
+        for element in rebound.get("elements") or []
+    ]
+    return {**rebound, "elements": elements}
 
 
 async def generate_plan(db, project_id: str) -> Project:

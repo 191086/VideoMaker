@@ -195,9 +195,10 @@ export function ProgressBar({ value, className }: { value: number; className?: s
   );
 }
 
-export function Alert({ tone = "error", children }: { tone?: "error" | "info" | "success"; children: ReactNode }) {
+export function Alert({ tone = "error", children }: { tone?: "error" | "warning" | "info" | "success"; children: ReactNode }) {
   const styles = {
     error: "border-danger/40 bg-danger/10 text-danger",
+    warning: "border-warning/40 bg-warning-panel text-warning",
     info: "border-line bg-panel text-muted",
     success: "border-success/40 bg-success-panel text-success",
   }[tone];

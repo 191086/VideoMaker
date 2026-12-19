@@ -1,7 +1,8 @@
-"""ORM 模型（第一阶段：Project / Shot / SceneVersion / RenderJob）。
+"""ORM 模型（Project / Shot / Asset / SceneVersion / RenderJob）。
 
 分镜（Shot）直接挂在 Project 下并持有当前 Scene DSL；每次 AI 生成或用户修改
 都会写入一条 SceneVersion，用于失败回滚与历史追溯（PRD §10）。
+素材（Asset）是项目上传的图片 / 视频 / 音频，场景通过 `media://<key>` 引用。
 """
 
 from __future__ import annotations
@@ -49,6 +50,9 @@ class Project(Base):
 
     shots: Mapped[list[Shot]] = relationship(
         back_populates="project", cascade="all, delete-orphan", order_by="Shot.order_index"
+    )
+    assets: Mapped[list[Asset]] = relationship(
+        back_populates="project", cascade="all, delete-orphan", order_by="Asset.created_at"
     )
 
     @property
@@ -106,6 +110,41 @@ class Shot(Base):
     @property
     def has_audio(self) -> bool:
         return bool(self.audio_key)
+
+
+class Asset(Base):
+    """项目素材（图片 / 视频 / 音频）：对象存储里的原文件，场景通过 `media://<key>` 引用。"""
+
+    __tablename__ = "assets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    # image | video | audio
+    kind: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(120))
+    """原文件的对象 key。key 不可变：素材不会被覆盖，引用它的场景始终指向同一份内容。"""
+    key: Mapped[str] = mapped_column(String(512))
+    """缩略图（JPEG）的对象 key；音频与生成失败时为空。"""
+    thumb_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    content_type: Mapped[str] = mapped_column(String(128))
+    size: Mapped[int] = mapped_column(Integer)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """时长（秒），仅音视频。"""
+    duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    project: Mapped[Project] = relationship(back_populates="assets")
+
+    @property
+    def src(self) -> str:
+        return f"media://{self.key}"
+
+    @property
+    def thumb_url(self) -> str | None:
+        return f"/api/media/{self.thumb_key}" if self.thumb_key else None
 
 
 class SceneVersion(Base):

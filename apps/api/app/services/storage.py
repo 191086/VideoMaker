@@ -6,6 +6,7 @@ import io
 from functools import lru_cache
 
 from minio import Minio
+from minio.commonconfig import CopySource
 from minio.error import S3Error
 
 from app.core.config import get_settings
@@ -70,6 +71,19 @@ class Storage:
                 return False
             raise
         return True
+
+    def delete(self, key: str) -> None:
+        """删除对象；不存在时静默返回。"""
+        try:
+            self._client.remove_object(self._bucket, key)
+        except S3Error as error:
+            if error.code not in ("NoSuchKey", "NoSuchObject"):
+                raise
+
+    def copy(self, source: str, target: str) -> str:
+        """服务端复制对象（复制项目时用）：不经本机中转，大文件也只是一次元数据操作。"""
+        self._client.copy_object(self._bucket, target, CopySource(self._bucket, source))
+        return target
 
 
 @lru_cache
