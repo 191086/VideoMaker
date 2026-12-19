@@ -58,6 +58,7 @@ export const api = {
   generateScript: (id: string) => request<ProjectDetail>(`/api/projects/${id}/script`, { method: "POST" }),
   generateStoryboard: (id: string, regenerate = false) =>
     request<ProjectDetail>(`/api/projects/${id}/storyboard`, json({ regenerate })),
+  applyStyle: (id: string) => request<ProjectDetail>(`/api/projects/${id}/apply-style`, { method: "POST" }),
   generateTTS: (id: string, voice?: string) => request<ProjectDetail>(`/api/projects/${id}/tts`, json(voice ? { voice } : {})),
   exportProject: (id: string) => request<RenderJob>(`/api/projects/${id}/export`, { method: "POST" }),
 

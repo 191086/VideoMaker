@@ -15,6 +15,8 @@ from sqlalchemy.orm import selectinload
 from app.models import Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import ProjectCreate, ProjectUpdate, ShotCreate, ShotUpdate
 from app.schemas.scene import (
+    CANVAS_HEIGHT,
+    CANVAS_WIDTH,
     SceneIssue,
     SceneValidation,
     validate_layout,
@@ -23,6 +25,7 @@ from app.schemas.scene import (
 from app.services import render as render_service
 from app.services import tts as tts_service
 from app.services.director import Director
+from app.services.layouts import materialize_layout
 from app.services.llm import get_llm
 from app.services.storage import get_storage
 
@@ -127,6 +130,53 @@ async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
     project = await get_project(db, project_id)
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(project, key, value)
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def apply_style_preset(db, project_id: str) -> Project:
+    """把项目级 style_preset 重新应用到所有带 layout 的分镜。
+
+    只替换由原型生成的元素，保留已有动画与用户手动添加的绝对坐标元素；
+    没有原始 layout 的旧场景跳过。
+    """
+    project = await get_project(db, project_id, with_shots=True)
+    if not project.style_preset:
+        raise ValueError("项目还没有样式预设")
+    for shot in project.shots:
+        if not shot.layout:
+            continue
+        base = dict(shot.scene or {})
+        base.setdefault("scene_id", shot.id)
+        base.setdefault("title", shot.title)
+        base.setdefault("duration", shot.duration)
+        base.setdefault(
+            "canvas",
+            {"width": CANVAS_WIDTH, "height": CANVAS_HEIGHT, "background": "#0E1116"},
+        )
+        base["style"] = project.style_preset
+        try:
+            elements, default_animations = materialize_layout(
+                shot.layout, scene_title=shot.title, style=project.style_preset
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            logger.warning("分镜 %s 应用样式失败：%s", shot.id, error)
+            continue
+        animations = base.get("animations") or default_animations
+        candidate = {**base, "elements": elements, "animations": animations}
+        validation = validate_scene(candidate)
+        if not validation.success:
+            logger.warning(
+                "分镜 %s 应用样式后校验失败：%s",
+                shot.id,
+                [issue.message for issue in validation.issues][:3],
+            )
+            continue
+        shot.scene = validation.scene
+        shot.dsl_status = "ok"
+        shot.dsl_errors = None
+        record_scene_version(db, shot, source="style")
     await db.commit()
     await db.refresh(project)
     return project

@@ -40,6 +40,11 @@ async def update_project(
     return await svc.update_project(db, project_id, payload)
 
 
+@router.post("/{project_id}/apply-style", response_model=ProjectDetail)
+async def apply_style(project_id: str, db: AsyncSession = Depends(get_db)):
+    return await svc.apply_style_preset(db, project_id)
+
+
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(project_id: str, db: AsyncSession = Depends(get_db)):
     await svc.delete_project(db, project_id)

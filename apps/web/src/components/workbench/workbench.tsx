@@ -496,7 +496,22 @@ export function Workbench({ projectId }: { projectId: string }) {
             <option value="normal">标准</option>
             <option value="energetic">轻快</option>
           </Select>
-          <span className="text-muted/70">重新生成分镜场景后应用；已有场景保留生成时的样式。</span>
+          <span className="text-muted/70">
+            重新生成分镜场景时自动应用；也可点击「应用到全部分镜」重新物化已有布局场景。
+          </span>
+          <Button
+            size="sm"
+            loading={busy === "应用样式"}
+            disabled={!!busy}
+            onClick={() =>
+              run("应用样式", async () => {
+                const detail = await api.applyStyle(projectId);
+                applyDetail(detail, selectedShotId);
+              })
+            }
+          >
+            应用到全部分镜
+          </Button>
         </div>
       ) : null}
 
