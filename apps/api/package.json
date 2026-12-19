@@ -8,6 +8,9 @@
     "migrate": "uv run alembic upgrade head",
     "db:revision": "uv run alembic revision --autogenerate -m",
     "test": "uv run pytest -q",
+    "test:unit": "uv run pytest -q -m unit",
+    "test:integration": "uv run pytest -q -m integration",
+    "test:e2e": "uv run pytest -q -m e2e",
     "check": "uv run ruff check app tests migrations && uv run ruff format --check app tests migrations && uv run python -c 'import app.main'"
   }
 }

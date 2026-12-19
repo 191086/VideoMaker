@@ -42,7 +42,10 @@ async def ai_edit_scene(shot_id: str, payload: AIEditRequest, db: AsyncSession =
 async def ai_refine_shot(
     shot_id: str, payload: RefineRequest | None = None, db: AsyncSession = Depends(get_db)
 ):
-    """视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。同步执行，通常需要 1~3 分钟。"""
+    """视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。
+
+    同步执行；真实模型下单次评审或修改约 1.5~2 分钟，含重试时整次请求可达十几分钟。
+    """
     shot, result = await svc.ai_refine_shot(
         db, shot_id, max_rounds=payload.max_rounds if payload else None
     )

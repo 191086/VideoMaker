@@ -77,7 +77,7 @@ pnpm worker     # Celery worker：导出任务（Remotion 渲染 + FFmpeg 拼接
 | `pnpm dev` / `pnpm dev:web` / `pnpm dev:api` | 启动前端 / 后端开发服务 |
 | `pnpm worker` | 启动 Celery worker |
 | `pnpm build` / `pnpm typecheck` / `pnpm lint` | 构建、类型检查、lint |
-| `cd apps/api && uv run pytest` / `uv run ruff check app tests` | 后端测试 / lint |
+| `cd apps/api && uv run pytest` / `uv run ruff check app tests` | 后端测试（unit / integration / e2e，后两层需要本地 PG）/ lint；`uv run pytest -m unit` 只跑单元测试 |
 | `cd apps/api && uv run python -m scripts.acceptance` | 第一阶段验收全流程（真实 LLM） |
 | `cd apps/api && uv run alembic revision --autogenerate -m "..."` | 新增数据库迁移 |
 | `pnpm render:studio` | 打开 Remotion Studio 预览合成 |

@@ -24,7 +24,8 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 | `pnpm dev` | web :3000 + api :8000 并行启动 |
 | `pnpm worker` | Celery worker（导出任务：Remotion 渲染 + FFmpeg 拼接） |
 | `pnpm typecheck` / `pnpm lint` / `pnpm build` | 全 workspace 类型检查 / lint / 构建 |
-| `pnpm --filter @videomaker/api test` | 后端 pytest（`uv run pytest -q`） |
+| `pnpm --filter @videomaker/api test` | 后端 pytest 全量（`uv run pytest -q`：unit + integration + e2e） |
+| `pnpm --filter @videomaker/api test:unit` / `test:integration` / `test:e2e` | 只跑某一层（`uv run pytest -q -m <layer>`） |
 | `pnpm --filter @videomaker/api check` | ruff check + ruff format --check + `import app.main` 冒烟（含 migrations） |
 | `pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
 | `pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
@@ -53,10 +54,17 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - `LLM_API_KEY` 为空时自动切换确定性 Mock 导演，全链路可不依赖真实 key 开发测试；`llm_provider` 字段标明来源。
 - 视觉自检回路（`POST /api/shots/{id}/ai-refine`）：渲染静帧 → 多模态模型评审（`{score, verdict, issues[]}`）→ 按问题修改 → 复评，达标即停且只保留评分更高的版本。回路在 `Director.refine_scene`，静帧靠 `render_still` 复用预构建 bundle；评审清单改 `CRITIQUE_SYSTEM`，不要另写第二套评审逻辑。
 
+### 测试（apps/api/tests）
+
+- 按目录分三层，标记由 `tests/conftest.py` 按目录自动打上：`unit/` 纯逻辑无 I/O；`integration/` 单个路由 → 服务层 → 测试库；`e2e/` 创作主流程（建项目 → 策划 → 脚本 → 分镜 → AI 优化）。新测试按此归位，不要在 `tests/` 根目录直接加文件。
+- `conftest.py` 强制 `LLM_PROVIDER=mock`，任何测试都不得调用真实 LLM / edge-tts / Remotion；这些外部环节由 `scripts/acceptance.py` 人工验收。
+- integration / e2e 使用独立测试库 `videomaker_test`（每次会话重建，测试间按事务回滚隔离），PG 不可达时自动跳过；需要写库的 fixture 用 `db`，走 HTTP 用 `client`。
+- API 侧数据库依赖只有 `app/api/deps.py` 的 `get_db` 一处，测试通过 `dependency_overrides` 整体替换；不要再新增第二个 `get_db`。
+
 ### 数据库与持久化
 
 - Schema 变更一律走 Alembic 迁移；不要手改已应用的迁移文件，需要变更就新增迁移。
-- SQLAlchemy 不跟踪 JSON 列的原地修改：更新 `shot.scene` 必须整体重新赋值（见 `_sync_scene_duration` 及回归测试 `tests/test_shot_sync.py`）。
+- SQLAlchemy 不跟踪 JSON 列的原地修改：更新 `shot.scene` 必须整体重新赋值（见 `_sync_scene_duration` 及回归测试 `tests/unit/test_shot_sync.py`）。
 
 ### 工具链与环境
 

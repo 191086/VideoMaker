@@ -271,7 +271,10 @@ def test_validate_scene_lint_is_opt_in_and_clamps_when_off() -> None:
     }
     strict = validate_scene(scene, lint=True)
     assert not strict.success
-    assert any("越出安全区" in issue.message for issue in strict.issues)
+    # 报错里带上允许范围，LLM 修复回路才能据此算出可行的位置。
+    assert any(
+        "越出安全区" in issue.message and "y 140~1480" in issue.message for issue in strict.issues
+    )
 
     lenient = validate_scene(scene)
     assert lenient.success, lenient.issue_lines()

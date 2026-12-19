@@ -806,7 +806,7 @@ function AiTab({
         </div>
         <p className="text-xs leading-relaxed text-muted">
           渲染当前分镜的几帧画面，由视觉模型按可读性、层级、构图与内容一致性评审，再自动修改并复评，直到达标或用完轮次。
-          只保留评分更高的版本。
+          只保留评分更高的版本。真实模型下需要几分钟到十几分钟，期间暂不能进行其他操作。
         </p>
         <Button variant="primary" className="mt-2 w-full" loading={refining} disabled={busy || !shot.scene} onClick={refine}>
           {refining ? "评审与修改中…" : "开始优化"}

@@ -914,7 +914,8 @@ def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
                 SceneIssue(
                     f"elements[{index}].props",
                     f'元素 "{element.get("id")}" 越出安全区'
-                    f"（x {x:.0f}~{x + w:.0f}，y {y:.0f}~{y + h:.0f}）",
+                    f"（x {x:.0f}~{x + w:.0f}，y {y:.0f}~{y + h:.0f}；"
+                    f"安全区为 x {left}~{right}、y {top}~{bottom}）",
                 )
             )
 

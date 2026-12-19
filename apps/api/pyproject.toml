@@ -46,8 +46,18 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.params.Depends"]
 "app/services/prompts.py" = ["E501"]
 "app/services/catalog.py" = ["E501"]
 "scripts/acceptance.py" = ["E501"]
+# 测试配置必须在导入 app 之前设置环境变量（LLM_PROVIDER=mock）。
+"tests/conftest.py" = ["E402"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
+# 测试库引擎是 session 级 fixture：所有异步 fixture 与测试必须共用同一个事件循环。
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+addopts = "--strict-markers"
+markers = [
+    "unit: 纯逻辑单元测试，无 I/O（tests/unit/）",
+    "integration: HTTP 路由 + 服务层 + PostgreSQL 测试库（tests/integration/）",
+    "e2e: 创作主流程端到端，Mock LLM + 测试库（tests/e2e/）",
+]
