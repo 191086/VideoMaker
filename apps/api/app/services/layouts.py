@@ -13,6 +13,7 @@ import math
 import re
 from typing import Any
 
+from app.core.formula import latex_plain_text, resolve_formula_format
 from app.core.tokens import design_tokens, resolve_color, resolve_font_size, resolve_tokens
 from app.schemas.issues import SceneIssue
 
@@ -893,7 +894,13 @@ def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
                 )
             )
         text = str(props.get("text") or "")
-        widest = max((measure_em(line) * font_size for line in text.split("\n")), default=0)
+        # LaTeX 公式的宽度只能按去掉排版记号后的可见文本估算；渲染端会按真实排版宽度自动缩放。
+        lint_text = (
+            latex_plain_text(text)
+            if element_type == "formula" and resolve_formula_format(props) == "latex"
+            else text
+        )
+        widest = max((measure_em(line) * font_size for line in lint_text.split("\n")), default=0)
         if element_type == "formula" and widest > float(props["width"]) * 1.1:
             issues.append(
                 SceneIssue(

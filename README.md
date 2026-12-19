@@ -108,9 +108,11 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 
 **旁白对齐**：edge-tts 以 `WordBoundary` 合成，词级时间戳写入 `Shot.narration_cues`；字幕按真实语音边界聚合，动画可用 `at: "word:梯度"`（可带 `+0.3` 偏移）把窗口锚定到真实语音时间。
 
-**视觉回归**：`pnpm --filter @videomaker/render visual` 渲染 13 个 golden scene（布局原型 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败；`visual:update` 更新 baseline。
+**视觉回归**：`pnpm --filter @videomaker/render visual` 渲染 14 个 golden scene（布局原型 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色 + KaTeX 公式）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败；`visual:update` 更新 baseline。
 
 可用元素：`text` `formula` `bounding_box` `shape` `arrow` `coordinate_system` `function_curve` `flowchart` `bar_chart` `matrix` `image`；动画：`move` `scale` `fade_in` `fade_out` `highlight` `draw` `text_change`。
+
+**公式排版（KaTeX）**：`formula` 元素与布局原型的 `formula` 槽位写 LaTeX 源码（不要加 `$` 定界符），例如 `\theta \leftarrow \theta - \eta\,\nabla J(\theta)`、`\frac{a}{b}`、`\sum_{i=1}^{N}`、`\begin{bmatrix}...\end{bmatrix}`，由 KaTeX 排版成出版级公式；公式不折行，超宽时整体等比缩小。格式按内容自动识别（含 LaTeX 命令即按 LaTeX 渲染），历史场景里的 Unicode 公式保持纯文本路径不变；也可以用 `format: "latex" | "unicode"` 显式指定。服务端在 LLM 输出进入系统时检查括号、`\left`/`\right`、`\begin`/`\end` 的配对，错误按 `[{ path, message }]` 回传修复。
 
 ```json
 {

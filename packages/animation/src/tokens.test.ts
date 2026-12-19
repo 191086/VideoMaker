@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import raw from "../../scene-dsl/tokens/design-tokens.json" with { type: "json" };
 import type { Scene } from "@videomaker/scene-dsl";
@@ -82,7 +82,7 @@ test("令牌名解析为具体值，具体值原样透传", () => {
 test("场景里的令牌引用整体解析：元素颜色、字号与画布背景", () => {
   const tokens = createTokens(raw, { palette: "violet", fontScale: 1.1, motion: "normal" });
   const scene: Scene = {
-    dsl_version: "1.2",
+    dsl_version: "1.3",
     scene_id: "s",
     title: "标题",
     duration: 5,
@@ -117,7 +117,7 @@ test("场景里的令牌引用整体解析：元素颜色、字号与画布背�
 
 test("同一份场景换一套令牌，解析结果整体变化", () => {
   const scene: Scene = {
-    dsl_version: "1.2",
+    dsl_version: "1.3",
     scene_id: "s",
     title: "标题",
     duration: 5,
@@ -147,14 +147,9 @@ test("同一份场景换一套令牌，解析结果整体变化", () => {
 
 test("渲染代码不出现脱离令牌的硬编码视觉值", () => {
   // 只检查进入成片的代码；SceneRenderer 里的选框颜色属于编辑器 UI，不在视频画面内。
+  // components/ 目录自动扫描，新增组件无需在这里登记。
   const files = [
-    "components/Text.tsx",
-    "components/Shapes.tsx",
-    "components/Arrow.tsx",
-    "components/Charts.tsx",
-    "components/Flowchart.tsx",
-    "components/DataViz.tsx",
-    "components/Image.tsx",
+    ...readdirSync(new URL("components/", import.meta.url)).map((name) => `components/${name}`),
     "subtitles.tsx",
     "layouts.ts",
   ];

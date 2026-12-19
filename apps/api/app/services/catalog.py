@@ -10,8 +10,8 @@ ELEMENT_CATALOG: dict[str, dict] = {
         "props": "text(必填)、fontSize(字阶令牌名，默认 subtitle)、fontWeight(normal|medium|bold)、color(颜色令牌名)、align(left|center|right)、valign(top|middle|bottom)",
     },
     "formula": {
-        "desc": "数学公式，使用 Unicode 数学符号纯文本（如 θ ← θ − η·∇J(θ)），不要使用 LaTeX。",
-        "props": "text(必填)、fontSize(字阶令牌名，默认 title)、color(颜色令牌名)",
+        "desc": "数学公式，用 KaTeX 排版。text 写 LaTeX 源码（不要加 $ 定界符），如 θ 的更新写成 \\theta \\leftarrow \\theta - \\eta \\nabla J(\\theta)。",
+        "props": "text(必填，LaTeX：\\frac、x^{2}、a_{i}、\\sum、\\begin{bmatrix})、format(可选 latex|unicode，缺省按内容自动识别)、fontSize(字阶令牌名，默认 title)、color(颜色令牌名)",
     },
     "bounding_box": {
         "desc": "检测框 / 矩形区域。",

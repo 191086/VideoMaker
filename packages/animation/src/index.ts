@@ -14,6 +14,17 @@ export { parseWordAnchor, findWordCue, resolveAnimationAnchors } from "./anchors
 export type { WordAnchor } from "./anchors";
 export { resolveElementState } from "./state";
 export type { ElementState } from "./state";
+export {
+  detectFormulaFormat,
+  resolveFormulaFormat,
+  renderLatex,
+  latexError,
+  sceneUsesLatex,
+  loadLatexFonts,
+  latexPlainText,
+  KATEX_FONT_FAMILIES,
+} from "./formula";
+export type { LatexRender } from "./formula";
 export { clamp, clamp01, rawProgress, lerp, applyEasing, progressOf } from "./timing";
 export { splitLines, formatNumber, measureEm, measureTextWidth, fitFontSize, niceStep, tickValues } from "./draw";
 export { sampleScene } from "./sample-scene";

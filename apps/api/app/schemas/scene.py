@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.formula import latex_syntax_error, resolve_formula_format
 from app.core.tokens import (
     color_token_help,
     design_tokens,
@@ -31,7 +32,7 @@ from app.core.tokens import (
 )
 from app.schemas.issues import SceneIssue
 
-DSL_VERSION = "1.2"
+DSL_VERSION = "1.3"
 CANVAS_WIDTH = design_tokens()["canvas"]["width"]
 CANVAS_HEIGHT = design_tokens()["canvas"]["height"]
 
@@ -108,6 +109,20 @@ class BoxProps(_Base):
 
 class TextProps(BoxProps):
     text: str = Field(min_length=1)
+
+
+class FormulaProps(TextProps):
+    """数学公式：LaTeX（KaTeX 排版）或 Unicode 数学符号文本；缺省时按内容自动识别。"""
+
+    format: Literal["latex", "unicode"] | None = None
+
+    @model_validator(mode="after")
+    def _check_latex(self) -> FormulaProps:
+        if resolve_formula_format({"text": self.text, "format": self.format}) == "latex":
+            error = latex_syntax_error(self.text)
+            if error:
+                raise ValueError(error)
+        return self
 
 
 class BoundingBoxProps(BoxProps):
@@ -193,7 +208,7 @@ class ImageProps(BoxProps):
 
 ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {
     "text": TextProps,
-    "formula": TextProps,
+    "formula": FormulaProps,
     "bounding_box": BoundingBoxProps,
     "shape": ShapeProps,
     "arrow": ArrowProps,
@@ -449,8 +464,8 @@ class Element(_Base):
 
 
 class SceneModel(_Base):
-    # 兼容历史场景的 1.0 / 1.1；解析后统一归一化为当前版本。
-    dsl_version: Literal["1.0", "1.1", "1.2"] = "1.2"
+    # 兼容历史场景的 1.0 ~ 1.2；解析后统一归一化为当前版本。
+    dsl_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.3"
     scene_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     duration: float = Field(gt=0)
@@ -465,8 +480,8 @@ class SceneModel(_Base):
     @field_validator("dsl_version", mode="before")
     @classmethod
     def _normalize_version(cls, value: Any) -> Any:
-        """历史 1.0 场景在解析后统一归一化为当前版本。"""
-        return DSL_VERSION if value in (None, "1.0", "1.1", "1.2") else value
+        """历史 1.0 ~ 1.2 场景在解析后统一归一化为当前版本。"""
+        return DSL_VERSION if value in (None, "1.0", "1.1", "1.2", "1.3") else value
 
 
 # ---------------------------------------------------------------------------

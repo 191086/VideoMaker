@@ -48,7 +48,8 @@ SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），
    - coordinate_system 底部约 60px 是 x 轴刻度标签区，不要把其他元素放在该区域内或紧贴其下；公式、说明文字与坐标系保持至少 80px 间距。
 5. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration。
 6. 所有动画 start < end ≤ duration。让画面逐步呈现：用 draw 画曲线/箭头/流程图/柱状图，用 fade_in 出现文本，用 move 让点沿曲线移动，用 text_change 展示参数值更新。避免所有元素一开始就全部出现。需要与旁白对齐时，用 at:"word:梯度"（可加 +0.3 偏移）把动画锚定到真实语音时间；start/end 仍要填写，作为动画时长与找不到锚点时的回退，不要为了对齐而猜绝对秒数。
-7. 与分镜的 narration / visual 内容一致，技术内容必须准确（公式、数值、方向）；符号沿用 narration / visual 中已出现的记号，不要混用 J 与 L。公式使用 Unicode 数学符号纯文本，不要使用 LaTeX。
+7. 与分镜的 narration / visual 内容一致，技术内容必须准确（公式、数值、方向）；符号沿用 narration / visual 中已出现的记号，不要混用 J 与 L。
+   公式（formula 元素与 layout 的 formula 槽位）一律写 LaTeX 源码、不要加 $ 定界符，例如 \\theta \\leftarrow \\theta - \\eta\\,\\nabla J(\\theta)：分式用 \\frac{a}{b}，上下标用 x^{2} / a_{i}，求和用 \\sum_{i=1}^{N}，矩阵用 \\begin{bmatrix}...\\end{bmatrix}；括号、\\left 与 \\right、\\begin 与 \\end 必须成对，公式里不要夹杂中文解释。
 
 """
 
@@ -74,7 +75,7 @@ EDIT_SYSTEM = (
     "如果指令要求更换布局，输出新的 layout 并清空 elements，让渲染器重新计算几何。\n"
     "payload.locked_elements 列出了用户锁定的元素 id：不要修改这些元素的 props、位置、尺寸或动画；"
     "即使指令要求修改它们，也保持原样。\n"
-    "如果指令涉及新增元素，优先使用已有元素类型并遵循 props 规范。\n"
+    "如果指令涉及新增元素，优先使用已有元素类型并遵循 props 规范；新增公式（formula）写 LaTeX 源码、不要加 $ 定界符。\n"
     "颜色与字号使用设计令牌名（见下方「设计令牌」），保证与全片风格一致；"
     "除非用户明确要求更改背景，canvas.background 保持原值（全片统一为设计令牌 background）。\n"
     "输出：修改后的完整 Scene JSON 对象。\n\n" + dsl_reference()

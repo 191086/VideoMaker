@@ -10,6 +10,7 @@ import type {
 } from "@videomaker/scene-dsl";
 import { layoutElementIds } from "@videomaker/scene-dsl";
 import { measureTextWidth, rectBorderPoint, splitLines } from "./draw";
+import { latexPlainText, resolveFormulaFormat } from "./formula";
 import { BASE_TOKENS, resolveTokens } from "./theme";
 import { resolveSceneTokens, type DesignTokens } from "./tokens";
 
@@ -772,8 +773,10 @@ export function validateLayout(scene: Scene): LayoutIssue[] {
       }
       const text = element.props.text ?? "";
       const fontFamily = element.type === "formula" ? tokens.font.math : tokens.font.sans;
+      // LaTeX 公式按去掉排版记号后的可见文本估算宽度；渲染端会按真实排版宽度自动缩放。
+      const lintText = element.type === "formula" && resolveFormulaFormat(element.props) === "latex" ? latexPlainText(text) : text;
       const longestLine = Math.max(
-        ...text.split("\n").map((line) => measureTextWidth(line, fontSize, element.props.fontWeight ?? "normal", fontFamily)),
+        ...lintText.split("\n").map((line) => measureTextWidth(line, fontSize, element.props.fontWeight ?? "normal", fontFamily)),
         0,
       );
       if (element.type === "formula" && longestLine > element.props.width * 1.1) {

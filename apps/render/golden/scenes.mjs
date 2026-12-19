@@ -432,4 +432,48 @@ export const scenes = [
       animations: [],
     }),
   },
+  {
+    // KaTeX 出版级公式排版（LaTeX）：上下标、分式、求和、矩阵，以及超宽公式的自动缩放；
+    // 同一场景里不带 LaTeX 特征的 Unicode 公式仍走纯文本路径。
+    name: "formula_latex",
+    frame: 150,
+    scene: base("formula_latex", {
+      elements: [
+        title("参数更新规则"),
+        {
+          id: "update",
+          type: "formula",
+          props: { x: 80, y: 420, width: 920, height: 120, text: "\\theta_{t+1} = \\theta_t - \\eta\\,\\nabla_{\\theta} J(\\theta_t)", fontSize: "title", align: "center", valign: "middle" },
+        },
+        {
+          id: "gradient",
+          type: "formula",
+          props: { x: 80, y: 620, width: 920, height: 160, text: "\\nabla_{\\theta} J(\\theta) = \\frac{1}{N}\\sum_{i=1}^{N}\\left(h_{\\theta}(x_i) - y_i\\right)x_i", fontSize: "formula", align: "center", valign: "middle" },
+        },
+        {
+          id: "matrix",
+          type: "formula",
+          props: { x: 80, y: 840, width: 920, height: 220, text: "W = \\begin{bmatrix} w_{11} & w_{12} \\\\ w_{21} & w_{22} \\end{bmatrix}", fontSize: "formula", align: "center", valign: "middle" },
+        },
+        {
+          id: "unicode",
+          type: "formula",
+          props: { x: 80, y: 1130, width: 920, height: 90, text: "θ ← θ − η · ∇J(θ)", fontSize: "formula", align: "center", valign: "middle" },
+        },
+        {
+          id: "wide",
+          type: "formula",
+          props: { x: 80, y: 1250, width: 920, height: 90, text: "J(\\theta)=\\frac{1}{2N}\\sum_{i=1}^{N}\\left(h_{\\theta}\\left(x^{(i)}\\right)-y^{(i)}\\right)^2+\\frac{\\lambda}{2N}\\sum_{j=1}^{n}\\theta_j^2", fontSize: "formula", align: "center", valign: "middle" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "fade_in", target: "update", start: 0.2, end: 0.8, easing: "ease_out" },
+        { type: "fade_in", target: "gradient", start: 0.6, end: 1.2, easing: "ease_out" },
+        { type: "fade_in", target: "matrix", start: 1.0, end: 1.6, easing: "ease_out" },
+        { type: "fade_in", target: "unicode", start: 1.4, end: 2.0, easing: "ease_out" },
+        { type: "fade_in", target: "wide", start: 1.8, end: 2.4, easing: "ease_out" },
+      ],
+    }),
+  },
 ];

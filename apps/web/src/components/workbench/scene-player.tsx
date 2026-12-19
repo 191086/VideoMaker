@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { SceneRenderer, sampleScene, type Point } from "@videomaker/animation";
+import { SceneRenderer, loadLatexFonts, sampleScene, sceneUsesLatex, type Point } from "@videomaker/animation";
 import { api } from "@/lib/api";
 import { useSettings } from "@/lib/settings";
 import type { Shot } from "@/lib/types";
@@ -74,6 +74,12 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
   const timeRef = useRef(duration);
   const lastRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+
+  // LaTeX 公式的 KaTeX 字体：首次出现公式前先加载，与 Remotion 成片等待同一组字体。
+  const latex = shot?.scene ? sceneUsesLatex(shot.scene) : false;
+  useEffect(() => {
+    if (latex) loadLatexFonts().catch(() => undefined);
+  }, [latex]);
 
   useEffect(() => {
     if (!playing) {

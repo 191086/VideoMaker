@@ -176,7 +176,7 @@ def test_dsl_reference_lists_design_tokens() -> None:
     for name in ("accent", "danger", "muted"):
         assert name in reference
     assert "title" in reference and "subtitle" in reference
-    assert DSL_VERSION == "1.2"
+    assert DSL_VERSION == "1.3"
 
 
 @pytest.mark.parametrize("palette", palette_names())

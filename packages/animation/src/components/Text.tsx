@@ -1,5 +1,7 @@
 import type { ElementComponent } from "../registry";
 import { MultilineText, fitFontSize, splitLines } from "../draw";
+import { latexError, resolveFormulaFormat } from "../formula";
+import { LatexFormula } from "./LatexFormula";
 
 const alignProps = (align: "left" | "center" | "right" | undefined, width: number) =>
   align === "center"
@@ -66,13 +68,29 @@ export const TextBox: ElementComponent<"text"> = ({ element, state, tokens }) =>
 const FORMULA_MIN_SCALE = 0.55;
 
 /**
- * 数学公式组件（DSL type: `formula`，Unicode 数学符号文本）。
+ * 数学公式组件（DSL type: `formula`）。
+ * LaTeX 源码交给 KaTeX 排版（LatexFormula）；Unicode 数学符号文本走纯文本路径。
  * 公式不自动换行（拆断比溢出更糟），超宽时按比例缩小字号，最小缩到 55%。
  */
 export const Formula: ElementComponent<"formula"> = ({ element, state, tokens }) => {
   const { props } = element;
-  const baseSize = props.fontSize ?? tokens.type.title;
   const text = state.text ?? props.text;
+  // KaTeX 解析失败时回退到纯文本路径，保证原文可见而不是空白或残缺的公式。
+  if (resolveFormulaFormat(props) === "latex" && !latexError(text)) {
+    return (
+      <LatexFormula
+        text={text}
+        fontSize={props.fontSize ?? tokens.type.title}
+        width={props.width}
+        height={props.height}
+        color={props.color ?? tokens.color.soft}
+        align={props.align}
+        valign={props.valign}
+        tokens={tokens}
+      />
+    );
+  }
+  const baseSize = props.fontSize ?? tokens.type.title;
   const lines = text.split("\n");
   const fontSize = fitFontSize(text, props.width, baseSize, FORMULA_MIN_SCALE, props.fontWeight, tokens.font.math);
   const { x, anchor } = alignProps(props.align, props.width);

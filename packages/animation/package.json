@@ -10,10 +10,11 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/anchors.test.ts src/tokens.test.ts"
+    "test": "node --experimental-strip-types --test src/anchors.test.ts src/tokens.test.ts src/formula.test.ts"
   },
   "dependencies": {
-    "@videomaker/scene-dsl": "workspace:*"
+    "@videomaker/scene-dsl": "workspace:*",
+    "katex": "0.19.1"
   },
   "peerDependencies": {
     "react": ">=19"

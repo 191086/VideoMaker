@@ -826,9 +826,18 @@ function ElementEditor({
           <NumberField label="不透明度 0~1" value={props.opacity ?? 1} step={0.05} onChange={(v) => v !== undefined && setProp("opacity", Math.min(1, Math.max(0, v)))} />
           {isText ? (
             <>
-              <Field label="文本" className="col-span-2">
+              <Field label={element.type === "formula" ? "公式（LaTeX 源码，不要加 $）" : "文本"} className="col-span-2">
                 <Textarea rows={2} value={String(props.text ?? "")} onChange={(e) => setProp("text", e.target.value)} />
               </Field>
+              {element.type === "formula" ? (
+                <Field label="公式格式" className="col-span-2" hint="缺省按内容自动识别：含 LaTeX 命令用 KaTeX 排版，否则按纯文本显示">
+                  <Select value={typeof props.format === "string" ? props.format : ""} onChange={(e) => setProp("format", e.target.value || undefined)}>
+                    <option value="">自动识别</option>
+                    <option value="latex">LaTeX（KaTeX 排版）</option>
+                    <option value="unicode">Unicode 文本</option>
+                  </Select>
+                </Field>
+              ) : null}
               <FontSizeField label="字号" value={props.fontSize} onChange={(v) => setProp("fontSize", v)} />
               <ColorField label="颜色 color" value={props.color} onChange={(v) => setProp("color", v)} />
               <Field label="字重">

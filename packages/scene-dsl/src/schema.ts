@@ -20,7 +20,7 @@ import {
  * - 修改 Schema 时必须同步提升 DSL_VERSION，并保持向后兼容或提供迁移。
  * - 视觉值来自设计令牌（tokens.ts）：颜色字段写令牌名或 #RRGGBB，字号写令牌名或像素值。
  */
-export const DSL_VERSION = "1.2" as const;
+export const DSL_VERSION = "1.3" as const;
 
 const num = z.number();
 const positive = z.number().positive();
@@ -66,6 +66,13 @@ const baseProps = z.object({
 /** 文本类元素：text 为必填非空字符串。 */
 const textProps = baseProps.extend({ text: z.string().min(1) });
 
+/**
+ * 公式格式：`latex` 用 KaTeX 排版（出版级数学排版），`unicode` 为纯文本。
+ * 缺省时按内容自动识别（含 LaTeX 命令即按 LaTeX 渲染），历史 Unicode 公式不受影响。
+ */
+export const FORMULA_FORMATS = ["latex", "unicode"] as const;
+export type FormulaFormat = (typeof FORMULA_FORMATS)[number];
+
 /** 坐标范围（数据坐标系），用于坐标系、函数曲线等。 */
 const dataRange = {
   xMin: num,
@@ -82,8 +89,8 @@ const dataRange = {
 export const ELEMENT_PROP_SCHEMAS = {
   /** 文本 / 标题。 */
   text: textProps,
-  /** 数学公式（第一阶段使用 Unicode 数学符号文本）。 */
-  formula: textProps,
+  /** 数学公式：LaTeX（KaTeX 排版）或 Unicode 数学符号文本。 */
+  formula: textProps.extend({ format: z.enum(FORMULA_FORMATS).optional() }),
   /** 检测框 / 矩形区域。 */
   bounding_box: baseProps,
   /** 矩形、圆形、椭圆。 */
@@ -400,7 +407,7 @@ export const transitionSchema = z.object({
 export const sceneSchema = z
   .object({
     // 兼容历史场景的 1.0 / 1.1；解析后统一归一化为当前版本。
-    dsl_version: z.enum(["1.0", "1.1", "1.2"]).default(DSL_VERSION).transform(() => DSL_VERSION),
+    dsl_version: z.enum(["1.0", "1.1", "1.2", "1.3"]).default(DSL_VERSION).transform(() => DSL_VERSION),
     scene_id: z.string().min(1),
     title: z.string().min(1),
     /** 场景时长（秒）。 */
