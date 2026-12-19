@@ -180,7 +180,7 @@ function ShotTab({
       <div className="rounded-lg border border-line bg-background p-3">
         <div className="mb-2 text-xs font-medium text-muted">配音</div>
         <div className="flex items-center gap-2">
-          <Select value={voice} onChange={(e) => setVoice(e.target.value)} className="flex-1">
+          <Select value={voice} onChange={(e) => setVoice(e.target.value)} wrapperClassName="flex-1">
             {TTS_VOICES.map((v) => (
               <option key={v.value} value={v.value}>
                 {v.label}

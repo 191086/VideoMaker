@@ -8,7 +8,7 @@ import { Icon } from "@/components/icon";
 import { ProjectCard } from "@/components/project-card";
 import { CreateProjectDialog, RenameProjectDialog, DeleteProjectDialog } from "@/components/project-dialogs";
 import { Shell, SidebarMenuButton } from "@/components/shell";
-import { Alert, Button, Select, Spinner, STATUS_LABELS, quietButton } from "@/components/ui";
+import { Alert, Button, Select, Spinner, STATUS_LABELS } from "@/components/ui";
 
 const STATUS_OPTIONS: (ProjectStatus | "全部状态")[] = ["全部状态", "draft", "planned", "scripted", "storyboarded", "exported"];
 
@@ -104,12 +104,12 @@ export default function AllProjectsPage() {
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-3 text-sm font-medium text-muted hover:bg-hover">
                 <Icon name="clock" size={15} />
-                <Select aria-label="项目排序" className="min-h-9 w-24 border-0 bg-panel px-0 py-0" value={sort} onChange={(e) => setSort(e.target.value)}>
+                <Select aria-label="项目排序" className="h-11 w-24 border-0 bg-transparent px-0 py-0" value={sort} onChange={(e) => setSort(e.target.value)}>
                   <option>最近编辑</option>
                   <option>项目名称</option>
                 </Select>
               </label>
-              <Select aria-label="项目状态筛选" className={`${quietButton} min-h-11 w-auto border border-line bg-panel`} value={status} onChange={(e) => setStatus(e.target.value)}>
+              <Select aria-label="项目状态筛选" className="h-11 w-auto bg-panel py-0 font-medium text-muted hover:bg-hover hover:text-ink" value={status} onChange={(e) => setStatus(e.target.value)}>
                 {STATUS_OPTIONS.map((s) => (
                   <option key={s} value={s}>
                     {s === "全部状态" ? s : STATUS_LABELS[s]}

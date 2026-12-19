@@ -60,7 +60,7 @@ export default function Dashboard() {
         <div className="flex items-center gap-2">
           <label className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-3 text-sm font-medium text-muted hover:bg-hover">
             <Icon name="clock" size={15} />
-            <Select aria-label="项目排序" className="min-h-9 w-24 border-0 bg-panel px-0 py-0" value={sort} onChange={(e) => setSort(e.target.value)}>
+            <Select aria-label="项目排序" className="h-11 w-24 border-0 bg-transparent px-0 py-0" value={sort} onChange={(e) => setSort(e.target.value)}>
               <option>最近编辑</option>
               <option>项目名称</option>
             </Select>
