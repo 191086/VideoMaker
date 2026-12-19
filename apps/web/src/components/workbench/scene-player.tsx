@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { SceneRenderer, loadLatexFonts, sampleScene, sceneUsesLatex, type Point } from "@videomaker/animation";
-import { api } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, sampleScene, sceneUsesLatex, type Point } from "@videomaker/animation";
+import { API_BASE, api } from "@/lib/api";
 import { useSettings } from "@/lib/settings";
 import type { Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -81,6 +81,12 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
     if (latex) loadLatexFonts().catch(() => undefined);
   }, [latex]);
 
+  // 媒体库引用（media://key）在后端有流式播放端点；与成片渲染用的是同一份对象。
+  const resolveMediaSrc = useCallback(
+    (src: string) => (isMediaRef(src) ? `${API_BASE}/api/media/${mediaKeyOf(src)}` : src),
+    [],
+  );
+
   useEffect(() => {
     if (!playing) {
       lastRef.current = null;
@@ -155,6 +161,7 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
                 className="max-w-full rounded-lg shadow-2xl"
                 subtitles={shot.subtitles ?? undefined}
                 narrationCues={shot.narration_cues ?? undefined}
+                resolveMediaSrc={resolveMediaSrc}
                 selectedElementId={selectedElementId ?? undefined}
                 onElementClick={onSelectElement}
                 onElementDragStart={(id) => {

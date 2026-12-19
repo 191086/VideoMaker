@@ -152,7 +152,7 @@ scripts/services.sh stop     # 停止服务
 ## 7. 关键约定
 
 - **时间单位**：Scene DSL 中所有时间字段统一为秒；fps 固定 30（`apps/render/src/SceneComposition.tsx` 的 `FPS`）。
-- **DSL 版本**：`DSL_VERSION = "1.3"`，`dsl_version` 字段随 Schema 变更提升；解析时兼容历史 `1.0` ~ `1.2` 并归一化。
+- **DSL 版本**：`DSL_VERSION = "1.4"`，`dsl_version` 字段随 Schema 变更提升；解析时兼容历史 `1.0` ~ `1.3` 并归一化。
 - **公式排版**：`formula` 的 LaTeX 源码由 KaTeX（`packages/animation` 依赖）排成 HTML，放在 SVG `foreignObject` 里；格式识别（`detectFormulaFormat`）与语法检查（`app/core/formula.py`）在 TS / Python 两侧等价。公式不折行，按真实排版宽度等比缩小，缩放比例由挂载后的测量得到——测量永远量未缩放的内容层，所以重复测量幂等。成片渲染在 KaTeX 字体就绪后才挂载渲染器（`delayRender`），画布预览与成片等同一组字体（`katex.min.css` 在 `apps/web` 与 `apps/render` 各自引入）。
 - **布局原型**：`layout` 由 LLM 选择原型并填写内容槽位；`packages/animation/src/layouts.ts` 与 `apps/api/app/services/layouts.py` 各自实现同一套几何。服务端在 `validate_scene()` 中物化 layout 并执行布局 lint，客户端在渲染 layout-only 场景时展开。原型：`hero_statement` / `curve_annotation` / `bar_comparison` / `pipeline` / `token_attention`。
 - **语义化编辑**：`Shot.layout` 保存原始槽位，工作台「布局」页签可切换原型、调 `density`、编辑 slots；`Shot.locked_elements` 锁定元素，AI 修改时后端强制回填锁定元素及其动画。`Project.style_preset` 提供配色 / 字号缩放 / 动效强度。
@@ -160,7 +160,7 @@ scripts/services.sh stop     # 停止服务
 - **词级动画锚点**：动画可选 `at: "word:梯度"`（可带 `+0.3`），渲染前按 `narration_cues` 平移动画窗口。
 - **渲染预打包**：`ensure_bundle()` 按源码指纹预构建 Remotion bundle 并在进程内复用，避免每个分镜重复 webpack；源码变化自动失效。
 - **视觉自检回路**：`POST /api/shots/{id}/ai-refine` → `Director.refine_scene`：按场景时长的 35% / 70% / 末帧渲染静帧（`render_still`，复用同一 bundle，半尺寸 PNG；末帧若正有元素淡出则改取淡出开始前的一帧），多模态模型按评审清单输出 `{score, verdict, issues[]}`，问题转成逐条修改指令走 `edit` 修复通道，再复评。达标（默认 90 分）即停，只保留评分最高的版本，同分或降分保留原场景，未提分的轮次不保留、下一轮从最佳版本继续；锁定元素在复评前回填，冲突则拒绝该候选。
-- **视觉回归**：`pnpm --filter @videomaker/render visual` 用 Remotion still + pixelmatch 对 14 个 golden scene（含两个令牌驱动的非默认配色场景与一个 KaTeX 公式场景）做 0.1% 像素阈值对比。
+- **视觉回归**：`pnpm --filter @videomaker/render visual` 用 Remotion still + pixelmatch 对 15 个 golden scene（含两个令牌驱动的非默认配色场景、一个 KaTeX 公式场景与一个视频层叠加场景）做 0.1% 像素阈值对比。
 - **组件坐标系**：组件在自身局部坐标系以 `(0,0)` 为左上角绘制；位移、缩放（以中心为原点）、透明度由 `SceneRenderer` 根据 `ElementState` 统一施加。
 - **校验失败反馈**：`parseScene` 返回 `[{ path, message }]`，可直接回传给 LLM 修复；Remotion 合成在 `calculateMetadata` 阶段校验，不合法即报具体字段错误。
 - **配置**：`apps/api/.env.example` 为模板，实际 `.env` 已 gitignore。
@@ -175,7 +175,7 @@ scripts/services.sh stop     # 停止服务
 6. **Manim 上游警告**：`screeninfo 0.8.1` 在 Python 3.12 下有一条 `DeprecationWarning`，不影响渲染。Manim 已可运行，尚未接入场景管线（按 PRD 作为素材嵌入）。
 7. **链式 move**：动画按 start 升序从当前状态插值，首尾相接的 move 可链式衔接；重叠动画以后开始者为准（近似）。
 8. **公式渲染**：`formula` 使用 KaTeX 排版 LaTeX（PRD 第一阶段的「出版级公式排版」）；不带 LaTeX 特征的历史 Unicode 公式仍走纯文本路径，`tokens` 的 `font.math` 字体栈只用于后者。
-9. **图片元素**：`image` 通过 SVG `<image>` 加载远程 URL，Remotion 不会自动等待图片加载完成，正式使用前需接入 `delayRender`。
+9. **图片与视频元素**：`image` 通过 SVG `<image>` 加载 `media://` 引用或远程 URL，Remotion 不会自动等待图片加载完成，正式使用前需接入 `delayRender`。`video` 不画在 SVG 里（Remotion 不支持原生 `<video>` 的确定性逐帧）。`SceneRenderer` 把视频交给宿主注入的 `videoRenderer`，画在 SVG 下方的视频层，位置由 `video.ts` 的 `videoOverlayBox` 换算（与 SVG 元素的 `translate(cx cy) scale(s) translate(-w/2 -h/2)` 对应）；SVG 在该模式下是定位元素，否则会被绝对定位的视频层盖住。画布预览用 `HtmlVideo`（跟随场景时间轴播放 / 暂停），成片用 `OffthreadVideo`。`media://key` 在预览解析到 `/api/media/{key}`，在成片解析到 `staticFile("media/<mediaFileName(key)>")`——导出任务 `install_media_for_render` 负责把对象放到那里。
 10. **Mock 导演**：`LLM_API_KEY` 为空时自动切换为确定性 Mock（按分镜序号轮换 hero_statement / curve_annotation / bar_comparison / pipeline / token_attention 五个布局原型），用于开发与测试；界面与 API 响应中的 `llm_provider` 字段标明来源。
 11. **Next 生成文件**：已在 `apps/web/next.config.ts` 关闭 `agentRules`，避免在子目录生成与根目录冲突的 `AGENTS.md`。
 12. **数据模型简化**：第一阶段未建独立 Script 表（分镜直接挂在 Project 下），Asset / AudioTrack / Template 表待后续阶段。

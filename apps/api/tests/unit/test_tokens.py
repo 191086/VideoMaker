@@ -1,5 +1,6 @@
 """设计令牌基线（PRD §7.2）：单一事实来源、解析行为与校验模型的一致性。"""
 
+import re
 from typing import get_args
 
 import pytest
@@ -18,6 +19,21 @@ from app.core.tokens import (
 from app.schemas.scene import DSL_VERSION, Density, MotionType, StylePalette
 from app.services.catalog import dsl_reference
 from app.services.layouts import lint_layout
+
+
+def ts_dsl_version() -> str:
+    """packages/scene-dsl/src/schema.ts 里声明的 DSL_VERSION。"""
+    source = (get_settings().repo_root / "packages/scene-dsl/src/schema.ts").read_text(
+        encoding="utf-8"
+    )
+    match = re.search(r'export const DSL_VERSION = "([^"]+)"', source)
+    assert match, "schema.ts 里找不到 DSL_VERSION"
+    return match.group(1)
+
+
+def test_dsl_version_matches_the_typescript_schema() -> None:
+    """两侧 DSL 版本必须同步提升：版本号不一致说明有人改了 Schema 却漏了一侧。"""
+    assert DSL_VERSION == ts_dsl_version()
 
 
 def test_tokens_file_is_the_single_source_of_truth() -> None:
@@ -176,7 +192,7 @@ def test_dsl_reference_lists_design_tokens() -> None:
     for name in ("accent", "danger", "muted"):
         assert name in reference
     assert "title" in reference and "subtitle" in reference
-    assert DSL_VERSION == "1.3"
+    assert DSL_VERSION == ts_dsl_version()
 
 
 @pytest.mark.parametrize("palette", palette_names())

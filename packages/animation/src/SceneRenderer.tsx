@@ -8,6 +8,8 @@ import { resolveElementState } from "./state";
 import { SubtitleLayer, type SubtitleCue, type WordCue } from "./subtitles";
 import { resolveTokens } from "./theme";
 import { resolveSceneTokens } from "./tokens";
+import { HtmlVideo, VideoTimeContext, type VideoRenderer } from "./video-context";
+import { resolveSceneMedia, videoOverlayBox } from "./video";
 
 export interface SceneRendererProps {
   scene: Scene;
@@ -29,6 +31,13 @@ export interface SceneRendererProps {
   onElementDragStart?: (elementId: string) => void;
   /** 可选（仅编辑器使用）：拖动结束，返回相对按下位置的累计位移（画布坐标），由宿主写回 Scene。 */
   onElementDragEnd?: (elementId: string, delta: Point) => void;
+  /**
+   * 可选：视频渲染器。场景含 video 元素时使用；缺省为 HTML video（画布预览）。
+   * Remotion 成片传入基于 OffthreadVideo 的实现，保证逐帧确定性。
+   */
+  videoRenderer?: VideoRenderer;
+  /** 可选：把 video / image 的 src 解析成宿主可用的地址（例如 `media://key` → 预览地址）。 */
+  resolveMediaSrc?: (src: string) => string;
 }
 
 /** 屏幕像素位移超过该值才视为拖动，避免点击时的抖动误改位置。 */
@@ -71,14 +80,16 @@ export function SceneRenderer({
   onElementClick,
   onElementDragStart,
   onElementDragEnd,
+  videoRenderer = HtmlVideo,
+  resolveMediaSrc,
 }: SceneRendererProps) {
   // 令牌只在场景或样式预设变化时解析一次，与播放时间无关。
   const tokens = useMemo(() => resolveTokens(scene.style), [scene.style]);
-  // 渲染前归一化：layout 展开 + 安全区钳制 + 令牌引用解析。服务端通常已物化，这里主要处理
+  // 渲染前归一化：layout 展开 + 安全区钳制 + 令牌引用解析 + 媒体地址解析。服务端通常已物化，这里主要处理
   // 直接渲染 layout-only 场景的情况，并兜底修正历史绝对坐标场景。
   const effectiveScene = useMemo(
-    () => resolveSceneTokens(resolveSceneForRender(scene), tokens),
-    [scene, tokens],
+    () => resolveSceneMedia(resolveSceneTokens(resolveSceneForRender(scene), tokens), resolveMediaSrc),
+    [scene, tokens, resolveMediaSrc],
   );
   // 词级锚点：把 at: "word:梯度" 的动画平移到真实语音时间。
   const resolvedAnimations = useMemo(
@@ -88,6 +99,13 @@ export function SceneRenderer({
   const { canvas } = effectiveScene;
   const interactive = typeof onElementClick === "function";
   const draggable = interactive && typeof onElementDragEnd === "function";
+  // 场景里的 video 元素：画面画在 SVG 下方的视频层，位置随各自的动画状态变化。
+  const videoLayers = effectiveScene.elements.flatMap((element) => {
+    if (element.type !== "video") return [];
+    const animations = resolvedAnimations.filter((anim) => anim.target === element.id);
+    return [{ key: element.id, element, state: resolveElementState(element, animations, time) }];
+  });
+  const hasVideo = videoLayers.length > 0;
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const sessionRef = useRef<DragSession | null>(null);
@@ -156,18 +174,21 @@ export function SceneRenderer({
     onElementClick?.(elementId);
   };
 
-  return (
+  const svg = (
     <svg
       ref={svgRef}
       viewBox={`0 0 ${canvas.width} ${canvas.height}`}
-      width={width}
-      height={height}
-      className={className}
+      width={hasVideo ? "100%" : width}
+      height={hasVideo ? "100%" : height}
+      className={hasVideo ? undefined : className}
       preserveAspectRatio="xMidYMid meet"
       xmlns="http://www.w3.org/2000/svg"
       style={{
         display: "block",
-        background: canvas.background,
+        // 有视频层时背景画在外层容器上，SVG 保持透明，视频才能透出来；
+        // 同时让 SVG 成为定位元素：绝对定位的视频层 otherwise 会盖在非定位的 SVG 上（CSS 绘制顺序）。
+        position: hasVideo ? "relative" : undefined,
+        background: hasVideo ? "transparent" : canvas.background,
         userSelect: interactive ? "none" : undefined,
         touchAction: draggable ? "none" : undefined,
       }}
@@ -223,6 +244,10 @@ export function SceneRenderer({
             {draggable && editable && selected && !isArrow ? (
               <rect x={frameX} y={frameY} width={frameWidth} height={frameHeight} fill="transparent" pointerEvents="all" />
             ) : null}
+            {/* 视频的画面在 SVG 下方的那一层，SVG 里没有可命中的图形：给一个透明矩形，点击 / 拖动才落得到元素上。 */}
+            {draggable && editable && element.type === "video" ? (
+              <rect x={frameX} y={frameY} width={frameWidth} height={frameHeight} fill="transparent" pointerEvents="all" />
+            ) : null}
             {/* 箭头：沿走向放一条透明宽命中带，点线附近即可选中 / 起拖。 */}
             {interactive && endpoints ? (
               <path
@@ -252,5 +277,58 @@ export function SceneRenderer({
       })}
       {subtitles ? <SubtitleLayer cues={subtitles} time={time} width={canvas.width} height={canvas.height} tokens={tokens} /> : null}
     </svg>
+  );
+
+  if (!hasVideo) return svg;
+
+  // 视频层在 SVG 下方：视频在画面最底层，其它元素（标注、检测框、文字）叠加在它上方。
+  // 外层容器锁定画布比例，SVG 才不会因 preserveAspectRatio 留白而与视频层错位。
+  return (
+    <VideoTimeContext.Provider value={time}>
+      <div
+        className={className}
+        style={{
+          position: "relative",
+          display: "block",
+          width,
+          height,
+          maxWidth: "100%",
+          aspectRatio: `${canvas.width} / ${canvas.height}`,
+          background: canvas.background,
+          overflow: "hidden",
+          userSelect: interactive ? "none" : undefined,
+          touchAction: draggable ? "none" : undefined,
+        }}
+        onDragStart={draggable ? (event) => event.preventDefault() : undefined}
+      >
+        {videoLayers.map(({ key, element, state }) => {
+          const box = videoOverlayBox(element, state, canvas);
+          const { props } = element;
+          return (
+            <div
+              key={key}
+              style={{
+                position: "absolute",
+                left: box.left,
+                top: box.top,
+                width: box.width,
+                height: box.height,
+                transform: box.transform,
+                transformOrigin: "center",
+                opacity: box.opacity,
+                borderRadius: props.radius ?? tokens.radius.tile,
+                border: props.stroke ? `${props.strokeWidth ?? tokens.stroke.thin}px solid ${props.stroke}` : undefined,
+                overflow: "hidden",
+                // 视频层不接收指针事件：点击与拖动交给 SVG 里的透明命中矩形，宿主的选中逻辑不变。
+                pointerEvents: "none",
+              }}
+            >
+              {videoRenderer({ src: props.src, fit: props.fit ?? "contain", startAt: props.startAt ?? 0 })}
+            </div>
+          );
+        })}
+        {svg}
+      </div>
+    </VideoTimeContext.Provider>
   );
 }

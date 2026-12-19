@@ -58,6 +58,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 ### 渲染与预览
 
 - web 预览与 Remotion 成片必须共用 `packages/animation` 的 `SceneRenderer` 与字幕层；不要在 `apps/web` 或 `apps/render` 内另写渲染逻辑。
+- 视频不画在 SVG 里：`SceneRenderer` 通过 `videoRenderer` 把 `video` 元素交给宿主（预览 `HtmlVideo`，成片 `OffthreadVideo`），画在 SVG 下方的视频层；位置换算只在 `packages/animation/src/video.ts`。`media://key` 的文件名规则（`mediaFileName`）TS 与 Python（`app/core/media.py`）必须一致，改一侧要同步另一侧。
 - 分镜旁白修改后，旧配音与字幕自动失效，需重新配音；不要绕过该状态判断。
 
 ### LLM

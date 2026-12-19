@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 
 from app.core.config import get_settings
+from app.core.media import media_file_name, media_refs
+from app.services.storage import get_storage
 
 RENDER_PIPELINE_VERSION = "2"
 # 与 apps/render/src/SceneComposition.tsx 的 FPS 保持一致。
@@ -116,6 +118,30 @@ def install_audio_for_render(shot_id: str, audio_bytes: bytes) -> str:
     target = audio_public_dir() / f"{shot_id}.mp3"
     target.write_bytes(audio_bytes)
     return f"audio/{shot_id}.mp3"
+
+
+def media_public_dir() -> Path:
+    """Remotion 的 public/media 目录：场景引用的媒体库对象渲染前放到这里，经 staticFile 引用。"""
+    path = Path(get_settings().render_app_dir) / "public" / "media"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def install_media_for_render(scene: dict) -> list[str]:
+    """把场景里 image / video 引用的媒体库对象放进 Remotion public 目录，返回落成的文件名。
+
+    场景里的 `media://key` 原样保留：Remotion 侧按同一条规则（mediaFileName）把 key 落成
+    `media/<文件名>` 再经 staticFile 引用，所以这里只需要保证文件在那个位置。
+    """
+    storage = get_storage()
+    installed: list[str] = []
+    for key in media_refs(scene):
+        name = media_file_name(key)
+        target = media_public_dir() / name
+        if not target.exists():
+            target.write_bytes(storage.get_bytes(key))
+        installed.append(name)
+    return installed
 
 
 def make_silence(duration: float, out_path: Path) -> Path:

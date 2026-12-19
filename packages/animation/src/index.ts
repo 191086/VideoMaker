@@ -25,6 +25,9 @@ export {
   KATEX_FONT_FAMILIES,
 } from "./formula";
 export type { LatexRender } from "./formula";
+export { isMediaRef, mediaKeyOf, mediaFileName, videoOverlayBox, videoTimeAt, resolveSceneMedia, MEDIA_SCHEME } from "./video";
+export { HtmlVideo, VideoTimeContext } from "./video-context";
+export type { VideoRenderer, VideoSource } from "./video-context";
 export { clamp, clamp01, rawProgress, lerp, applyEasing, progressOf } from "./timing";
 export { splitLines, formatNumber, measureEm, measureTextWidth, fitFontSize, niceStep, tickValues } from "./draw";
 export { sampleScene } from "./sample-scene";

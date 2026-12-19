@@ -6,6 +6,7 @@ import { CoordinateSystem, FunctionCurve } from "./components/Charts";
 import { Flowchart } from "./components/Flowchart";
 import { BarChart, Matrix } from "./components/DataViz";
 import { ImageElement } from "./components/Image";
+import { VideoElement } from "./components/Video";
 
 // 内置组件注册。新增组件时在此登记，并与 scene-dsl 的 ELEMENT_PROP_SCHEMAS 保持同步。
 registerElement("text", TextBox);
@@ -19,3 +20,4 @@ registerElement("flowchart", Flowchart);
 registerElement("bar_chart", BarChart);
 registerElement("matrix", Matrix);
 registerElement("image", ImageElement);
+registerElement("video", VideoElement);

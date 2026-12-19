@@ -476,4 +476,36 @@ export const scenes = [
       ],
     }),
   },
+  {
+    // 视频层：video 元素画在 SVG 下方（OffthreadVideo 逐帧提取），标题、检测框与说明叠加在其上方；
+    // media:// 引用在 Remotion 侧按 mediaFileName 落成 staticFile("media/<文件名>")。
+    // 测试视频（testsrc2）带计时器与移动彩条，任意帧的内容都是确定的。
+    name: "video_layer",
+    frame: 45,
+    scene: base("video_layer", {
+      elements: [
+        {
+          id: "clip",
+          type: "video",
+          props: { x: 100, y: 420, width: 880, height: 495, src: "media://fixtures/test.mp4", fit: "contain", radius: 8 },
+        },
+        title("视频层与叠加标注"),
+        {
+          id: "box",
+          type: "bounding_box",
+          props: { x: 330, y: 540, width: 240, height: 180, stroke: "accent", strokeWidth: 4, label: "person 0.92" },
+        },
+        {
+          id: "caption",
+          type: "text",
+          props: { x: 80, y: 970, width: 920, height: 80, text: "检测框与置信度叠加在推理视频上方", fontSize: "body", align: "center", valign: "middle", color: "muted" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "box", start: 0.6, end: 1.2, easing: "ease_out" },
+        { type: "fade_in", target: "caption", start: 1.2, end: 1.8, easing: "ease_out" },
+      ],
+    }),
+  },
 ];

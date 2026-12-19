@@ -10,7 +10,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/anchors.test.ts src/tokens.test.ts src/formula.test.ts"
+    "test": "node --experimental-strip-types --test src/anchors.test.ts src/tokens.test.ts src/formula.test.ts src/video.test.ts"
   },
   "dependencies": {
     "@videomaker/scene-dsl": "workspace:*",

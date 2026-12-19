@@ -59,6 +59,8 @@ async def _export(db, job) -> str:
             audio_bytes = audio_path.read_bytes()
 
         audio_src = render_service.install_audio_for_render(shot.id, audio_bytes)
+        # 场景引用的媒体库对象（Manim 片段、素材视频 / 图片）要先放进 Remotion 的静态目录。
+        render_service.install_media_for_render(shot.scene)
         subtitles = shot.subtitles or []
         props = {
             "scene": shot.scene,

@@ -38,6 +38,10 @@ renders/
 /apps/render/public/audio/*
 !/apps/render/public/audio/.gitkeep
 
+# Remotion 渲染期间临时安装的媒体（场景引用的媒体库对象）；fixtures__test.mp4 是视觉回归用的确定性测试视频
+/apps/render/public/media/*
+!/apps/render/public/media/fixtures__test.mp4
+
 # Next.js dev 会在 apps/web 下自动生成的 agent 规则文件（仓库根目录已有 AGENTS.md）
 apps/web/AGENTS.md
 .zcode/plans/

@@ -1,4 +1,4 @@
-from app.schemas.scene import validate_scene
+from app.schemas.scene import DSL_VERSION, validate_scene
 
 
 def _scene(**overrides) -> dict:
@@ -39,7 +39,7 @@ def test_valid_scene_is_normalized_with_defaults() -> None:
     result = validate_scene(_scene())
     assert result.success, result.issue_lines()
     scene = result.scene
-    assert scene["dsl_version"] == "1.3"
+    assert scene["dsl_version"] == DSL_VERSION
     # 背景默认跟随设计令牌，而不是写死的色值。
     assert scene["canvas"]["background"] == "background"
     assert scene["animations"][0]["easing"] == "ease_in_out"

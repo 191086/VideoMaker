@@ -6,6 +6,7 @@ import io
 from functools import lru_cache
 
 from minio import Minio
+from minio.error import S3Error
 
 from app.core.config import get_settings
 
@@ -49,11 +50,26 @@ class Storage:
             response.close()
             response.release_conn()
 
-    def open_stream(self, key: str):
-        return self._client.get_object(self._bucket, key)
+    def open_stream(self, key: str, *, offset: int = 0, length: int | None = None):
+        """对象的字节流；给 offset / length 时只读这一段（HTTP Range 用）。
+
+        调用方负责 close + release_conn。
+        """
+        return self._client.get_object(
+            self._bucket, key, offset=offset, length=length if length is not None else 0
+        )
 
     def stat(self, key: str):
         return self._client.stat_object(self._bucket, key)
+
+    def exists(self, key: str) -> bool:
+        try:
+            self._client.stat_object(self._bucket, key)
+        except S3Error as error:
+            if error.code in ("NoSuchKey", "NoSuchObject"):
+                return False
+            raise
+        return True
 
 
 @lru_cache

@@ -20,7 +20,7 @@ import {
  * - 修改 Schema 时必须同步提升 DSL_VERSION，并保持向后兼容或提供迁移。
  * - 视觉值来自设计令牌（tokens.ts）：颜色字段写令牌名或 #RRGGBB，字号写令牌名或像素值。
  */
-export const DSL_VERSION = "1.3" as const;
+export const DSL_VERSION = "1.4" as const;
 
 const num = z.number();
 const positive = z.number().positive();
@@ -162,6 +162,24 @@ export const ELEMENT_PROP_SCHEMAS = {
     src: z.string().min(1),
     fit: z.enum(["contain", "cover"]).default("contain"),
   }),
+  /**
+   * 视频片段：Manim 数学动画片段，或媒体库 / 远程 URL 的视频（例如模型推理结果）。
+   * src 写 `media://<对象 key>`（由系统解析成预览地址或成片静态文件）或绝对 URL；
+   * 带 `manim` 时由服务端按模板与参数渲染后回填 src，LLM 不需要自己找视频地址。
+   */
+  video: baseProps.extend({
+    src: z.string().min(1),
+    fit: z.enum(["contain", "cover"]).default("contain"),
+    /** 从视频的第几秒开始对齐场景的 0 秒。 */
+    startAt: num.min(0).default(0),
+    /** Manim 模板与参数（服务端渲染）；已带 src 的视频不需要。 */
+    manim: z
+      .object({
+        template: z.string().min(1),
+        params: z.record(z.string(), z.unknown()).default({}),
+      })
+      .optional(),
+  }),
 } satisfies Record<string, z.ZodType>;
 
 export type ElementType = keyof typeof ELEMENT_PROP_SCHEMAS;
@@ -180,6 +198,7 @@ export const elementSchema = z.discriminatedUnion("type", [
   z.object({ id: z.string().min(1), type: z.literal("bar_chart"), props: ELEMENT_PROP_SCHEMAS.bar_chart.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("matrix"), props: ELEMENT_PROP_SCHEMAS.matrix.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("image"), props: ELEMENT_PROP_SCHEMAS.image.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("video"), props: ELEMENT_PROP_SCHEMAS.video.loose() }),
 ]);
 
 export type SceneElement = z.output<typeof elementSchema>;
@@ -407,7 +426,7 @@ export const transitionSchema = z.object({
 export const sceneSchema = z
   .object({
     // 兼容历史场景的 1.0 / 1.1；解析后统一归一化为当前版本。
-    dsl_version: z.enum(["1.0", "1.1", "1.2", "1.3"]).default(DSL_VERSION).transform(() => DSL_VERSION),
+    dsl_version: z.enum(["1.0", "1.1", "1.2", "1.3", "1.4"]).default(DSL_VERSION).transform(() => DSL_VERSION),
     scene_id: z.string().min(1),
     title: z.string().min(1),
     /** 场景时长（秒）。 */

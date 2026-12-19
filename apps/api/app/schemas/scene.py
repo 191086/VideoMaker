@@ -32,7 +32,7 @@ from app.core.tokens import (
 )
 from app.schemas.issues import SceneIssue
 
-DSL_VERSION = "1.3"
+DSL_VERSION = "1.4"
 CANVAS_WIDTH = design_tokens()["canvas"]["width"]
 CANVAS_HEIGHT = design_tokens()["canvas"]["height"]
 
@@ -206,6 +206,24 @@ class ImageProps(BoxProps):
     fit: Literal["contain", "cover"] = "contain"
 
 
+class ManimSpec(_Base):
+    """Manim 模板片段：模板名取自内置模板库，参数由模板的参数 Schema 校验（渲染时）。"""
+
+    template: str = Field(min_length=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class VideoProps(BoxProps):
+    """视频片段：Manim 数学动画，或媒体库 / 远程 URL 的视频。"""
+
+    src: str = Field(min_length=1)
+    fit: Literal["contain", "cover"] = "contain"
+    # 场景的 0 秒对应视频的第几秒。
+    start_at: float = Field(default=0, ge=0, alias="startAt")
+    # 带 manim 时由服务端渲染后回填 src；LLM 不需要自己找视频地址。
+    manim: ManimSpec | None = None
+
+
 ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {
     "text": TextProps,
     "formula": FormulaProps,
@@ -218,6 +236,7 @@ ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {
     "bar_chart": BarChartProps,
     "matrix": MatrixProps,
     "image": ImageProps,
+    "video": VideoProps,
 }
 ELEMENT_TYPES = list(ELEMENT_PROP_MODELS)
 
@@ -464,8 +483,8 @@ class Element(_Base):
 
 
 class SceneModel(_Base):
-    # 兼容历史场景的 1.0 ~ 1.2；解析后统一归一化为当前版本。
-    dsl_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.3"
+    # 兼容历史场景的 1.0 ~ 1.3；解析后统一归一化为当前版本。
+    dsl_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4"] = "1.4"
     scene_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     duration: float = Field(gt=0)
@@ -480,8 +499,8 @@ class SceneModel(_Base):
     @field_validator("dsl_version", mode="before")
     @classmethod
     def _normalize_version(cls, value: Any) -> Any:
-        """历史 1.0 ~ 1.2 场景在解析后统一归一化为当前版本。"""
-        return DSL_VERSION if value in (None, "1.0", "1.1", "1.2", "1.3") else value
+        """历史 1.0 ~ 1.3 场景在解析后统一归一化为当前版本。"""
+        return DSL_VERSION if value in (None, "1.0", "1.1", "1.2", "1.3", "1.4") else value
 
 
 # ---------------------------------------------------------------------------

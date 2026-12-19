@@ -1,8 +1,18 @@
-import { useEffect, useState, type FC } from "react";
+import { useEffect, useMemo, useState, type FC } from "react";
 import { flushSync } from "react-dom";
-import { AbsoluteFill, Audio, continueRender, delayRender, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
-import { SceneRenderer, loadLatexFonts, sceneUsesLatex, type SubtitleCue, type WordCue } from "@videomaker/animation";
-import type { Scene } from "@videomaker/scene-dsl";
+import { AbsoluteFill, Audio, OffthreadVideo, continueRender, delayRender, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import {
+  SceneRenderer,
+  isMediaRef,
+  loadLatexFonts,
+  mediaFileName,
+  mediaKeyOf,
+  sceneUsesLatex,
+  type SubtitleCue,
+  type VideoRenderer,
+  type WordCue,
+} from "@videomaker/animation";
+import { parseScene, type Scene } from "@videomaker/scene-dsl";
 
 export const FPS = 30;
 
@@ -14,6 +24,23 @@ export type SceneCompositionProps = {
   /** edge-tts 词级时间戳，供后续动画锚点使用。 */
   narrationCues?: WordCue[];
 };
+
+/**
+ * 成片里的视频：OffthreadVideo 按 Remotion 帧号提取视频帧，结果逐帧确定；
+ * 直接用 <video> 标签在无头渲染下会截到不确定的帧。
+ * 导出任务已把 `media://key` 引用的媒体放进 public/media，这里落成 staticFile 路径。
+ */
+const videoRenderer: VideoRenderer = ({ src, fit, startAt }) => (
+  <OffthreadVideo
+    src={src}
+    muted
+    startFrom={Math.round(startAt * FPS)}
+    style={{ width: "100%", height: "100%", objectFit: fit }}
+  />
+);
+
+const resolveMediaSrc = (src: string): string =>
+  isMediaRef(src) ? staticFile(`media/${mediaFileName(mediaKeyOf(src))}`) : src;
 
 /**
  * 场景里有 LaTeX 公式时，等 KaTeX 字体加载完成再挂载渲染器。
@@ -44,9 +71,15 @@ function useLatexFontsReady(scene: Scene): boolean {
  * 单个分镜的 Remotion 合成。
  * 与 web 画布预览使用同一个 SceneRenderer 与字幕层，仅时间来源不同：这里由 Remotion 帧号换算。
  */
-export const SceneComposition: FC<SceneCompositionProps> = ({ scene, audioSrc, subtitles, narrationCues }) => {
+export const SceneComposition: FC<SceneCompositionProps> = ({ scene: rawScene, audioSrc, subtitles, narrationCues }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  // 先规范化场景：补齐 Schema 默认值（fit、startAt 等）。Root 的 calculateMetadata 已经校验过，
+  // 这里只为拿到带默认值的形态；万一不合法就原样交给渲染器报出具体错误。
+  const scene = useMemo<Scene>(() => {
+    const parsed = parseScene(rawScene);
+    return parsed.success ? parsed.data : rawScene;
+  }, [rawScene]);
   const ready = useLatexFontsReady(scene);
 
   return (
@@ -59,6 +92,8 @@ export const SceneComposition: FC<SceneCompositionProps> = ({ scene, audioSrc, s
           height="100%"
           subtitles={subtitles}
           narrationCues={narrationCues}
+          videoRenderer={videoRenderer}
+          resolveMediaSrc={resolveMediaSrc}
         />
       ) : null}
       {audioSrc ? <Audio src={staticFile(audioSrc)} /> : null}

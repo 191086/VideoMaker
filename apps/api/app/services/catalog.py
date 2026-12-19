@@ -46,8 +46,12 @@ ELEMENT_CATALOG: dict[str, dict] = {
         "props": "values:[[number]]、label",
     },
     "image": {
-        "desc": "图片（绝对 URL）。",
+        "desc": "图片：媒体库引用 media://key，或绝对 URL。",
         "props": "src(必填)、fit(contain|cover)、label",
+    },
+    "video": {
+        "desc": "视频片段：Manim 数学动画，或媒体库 / 绝对 URL 的视频（例如模型推理结果）。视频在画面最底层，其它元素可以叠加在它上方。",
+        "props": "src(必填)、fit(contain|cover)、startAt(场景 0 秒对应视频第几秒)、manim:{template, params}(可选)",
     },
 }
 
@@ -97,7 +101,7 @@ LAYOUT_CATALOG: dict[str, dict[str, str]] = {
 
 BOX_PROPS = (
     "所有盒状元素（text/formula/bounding_box/shape/coordinate_system/function_curve/flowchart/"
-    "bar_chart/matrix/image）都有 x, y, width, height（画布像素，左上角），"
+    "bar_chart/matrix/image/video）都有 x, y, width, height（画布像素，左上角），"
     "可选 stroke、fill、strokeWidth、opacity(0~1)、label、color。"
 )
 

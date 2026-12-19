@@ -5,6 +5,11 @@ import raw from "../../scene-dsl/tokens/design-tokens.json" with { type: "json" 
 import type { Scene } from "@videomaker/scene-dsl";
 import { createTokens, resolveColor, resolveFontSize, resolveSceneTokens } from "./tokens.ts";
 
+/** 当前 DSL 版本：直接从 schema.ts 源码读取，升版本时不必改这里。 */
+const DSL_VERSION = readFileSync(new URL("../../scene-dsl/src/schema.ts", import.meta.url), "utf8").match(
+  /export const DSL_VERSION = "([^"]+)"/,
+)?.[1] as string;
+
 /** 与改造前散落在组件里的色值逐一对上：令牌基线不改变既有观感。 */
 const LEGACY_COLORS: Record<string, string> = {
   background: "#0E1116",
@@ -82,7 +87,7 @@ test("令牌名解析为具体值，具体值原样透传", () => {
 test("场景里的令牌引用整体解析：元素颜色、字号与画布背景", () => {
   const tokens = createTokens(raw, { palette: "violet", fontScale: 1.1, motion: "normal" });
   const scene: Scene = {
-    dsl_version: "1.3",
+    dsl_version: DSL_VERSION as Scene["dsl_version"],
     scene_id: "s",
     title: "标题",
     duration: 5,
@@ -117,7 +122,7 @@ test("场景里的令牌引用整体解析：元素颜色、字号与画布背�
 
 test("同一份场景换一套令牌，解析结果整体变化", () => {
   const scene: Scene = {
-    dsl_version: "1.3",
+    dsl_version: DSL_VERSION as Scene["dsl_version"],
     scene_id: "s",
     title: "标题",
     duration: 5,
