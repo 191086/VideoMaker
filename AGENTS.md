@@ -13,7 +13,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 | `apps/web` | Next.js 创作工作台（React 19 + Tailwind 4），端口 3000 |
 | `apps/api` | FastAPI 业务服务 + Celery worker，端口 8000；代码在 `app/{api,services,schemas,models,workers,db,core}` |
 | `apps/render` | Remotion 合成：分镜 Scene + 配音 + 字幕 → MP4 |
-| `packages/scene-dsl` | Scene DSL zod Schema（TS），前后端契约的唯一事实来源 |
+| `packages/scene-dsl` | Scene DSL zod Schema（TS），前后端契约的唯一事实来源；`tokens/design-tokens.json` 是设计令牌的唯一事实来源 |
 | `packages/animation` | 动画组件注册表 + `SceneRenderer` + 字幕层，web 预览与成片共用 |
 | `scripts/services.sh` | Homebrew 本地服务管理（PostgreSQL / Redis / MinIO），本仓库不用 Docker |
 
@@ -30,6 +30,8 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 | `pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
 | `pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
 | `pnpm render:studio` | Remotion Studio 预览合成 |
+| `pnpm --filter @videomaker/animation test` | 前端纯逻辑测试（node test）：动画锚点、设计令牌解析、渲染代码无硬编码视觉值 |
+| `pnpm --filter @videomaker/render visual` | 视觉回归：golden scene 渲染后与 baseline 做像素对比（`visual:update` 更新 baseline） |
 | `scripts/services.sh start / stop / status` | 本地 PG / Redis / MinIO |
 
 后端命令也可 `cd apps/api && uv run ...` 直接执行。LLM 连通性冒烟：`uv run python -m scripts.llm_smoke`；第一阶段验收全流程：`uv run python -m scripts.acceptance`（真实 LLM，约 5 分钟）。
@@ -42,6 +44,15 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 新增元素组件需登记四处：`ELEMENT_PROP_SCHEMAS`、`elementSchema` 联合类型、`packages/animation` 的组件实现、`apps/api/app/schemas/scene.py`。
 - 时间字段单位统一为「秒」，fps 固定 30（`apps/render` 的 `FPS`），画布 1080×1920。
 - 校验入口 `parseScene()` / `validate_scene()`，失败返回 `[{ path, message }]`；该结构可直接回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
+- 颜色字段（`color` / `stroke` / `fill` / `bracketColor` / `canvas.background`）写设计令牌名或 `#RRGGBB`，`fontSize` 写字阶令牌名或像素值；其他写法（颜色单词、`rgb()`）校验不通过。
+
+### 设计令牌（风格硬契约）
+
+- 唯一事实来源是 `packages/scene-dsl/tokens/design-tokens.json`：TS 经 `packages/scene-dsl/src/tokens.ts` 读取，Python 经 `apps/api/app/core/tokens.py` 读取同一文件。不要在任何一侧另存令牌值。
+- 令牌覆盖颜色（静态色 + 随 `style.palette` 切换的强调色）、字族 / 字阶 / 行高 / 字重、间距 / 圆角 / 描边宽度 / 安全区、缓动 / 时长刻度 / 错峰间隔。
+- 渲染代码只能消费令牌：`packages/animation` 的组件通过 `tokens` prop 取值（由 `SceneRenderer` 注入），字幕层同理；布局原型（`layouts.ts` 与 `layouts.py`）物化出的颜色与字号是令牌名，不是色值。`tokens.test.ts` 扫描源码，拒绝组件里出现硬编码色值与字号。
+- 配色在渲染时按 `scene.style` 解析，换配色即时作用于全片；字号缩放与动效强度在物化时烙入几何与动画时间，改这两项要靠 `POST /api/projects/{id}/apply-style` 重新物化。不要绕过这个分工。
+- 新增 / 调整令牌只改 JSON，TS、Python 与 LLM 目录（`catalog.token_reference()`）自动跟随；新增配色还需同步 `apps/api/app/schemas/scene.py` 的 `StylePalette`，`tests/unit/test_tokens.py` 守护两侧一致。
 
 ### 渲染与预览
 
@@ -77,4 +88,4 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 1. TS 侧改动：`pnpm typecheck && pnpm lint`。
 2. Python 侧改动：`pnpm --filter @videomaker/api test && pnpm --filter @videomaker/api check`。
-3. 改了 Scene DSL、动画组件或渲染管线：`pnpm render:studio` 目视确认，必要时跑 `uv run python -m scripts.acceptance` 验收全流程。
+3. 改了设计令牌、Scene DSL、动画组件、布局原型或渲染管线：`pnpm --filter @videomaker/render visual` 确认 golden 对比结果——纯重构应与 baseline 像素一致，有意的视觉变化才用 `visual:update` 更新 baseline 并说明原因；必要时 `pnpm render:studio` 目视确认或跑 `uv run python -m scripts.acceptance` 验收全流程。

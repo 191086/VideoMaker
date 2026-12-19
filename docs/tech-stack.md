@@ -152,13 +152,14 @@ scripts/services.sh stop     # 停止服务
 ## 7. 关键约定
 
 - **时间单位**：Scene DSL 中所有时间字段统一为秒；fps 固定 30（`apps/render/src/SceneComposition.tsx` 的 `FPS`）。
-- **DSL 版本**：`DSL_VERSION = "1.1"`，`dsl_version` 字段随 Schema 变更提升；解析时兼容历史 `1.0` 并归一化。
+- **DSL 版本**：`DSL_VERSION = "1.2"`，`dsl_version` 字段随 Schema 变更提升；解析时兼容历史 `1.0` / `1.1` 并归一化。
 - **布局原型**：`layout` 由 LLM 选择原型并填写内容槽位；`packages/animation/src/layouts.ts` 与 `apps/api/app/services/layouts.py` 各自实现同一套几何。服务端在 `validate_scene()` 中物化 layout 并执行布局 lint，客户端在渲染 layout-only 场景时展开。原型：`hero_statement` / `curve_annotation` / `bar_comparison` / `pipeline` / `token_attention`。
 - **语义化编辑**：`Shot.layout` 保存原始槽位，工作台「布局」页签可切换原型、调 `density`、编辑 slots；`Shot.locked_elements` 锁定元素，AI 修改时后端强制回填锁定元素及其动画。`Project.style_preset` 提供配色 / 字号缩放 / 动效强度。
+- **设计令牌**：唯一事实来源 `packages/scene-dsl/tokens/design-tokens.json`，TS 经 `packages/scene-dsl/src/tokens.ts`、Python 经 `apps/api/app/core/tokens.py` 读取同一文件，LLM 目录 `catalog.token_reference()` 也由它生成。覆盖颜色（静态色 + 随 `style.palette` 切换的强调色）、字族 / 字阶 / 行高 / 字重、间距 / 圆角 / 描边宽度 / 安全区、缓动 / 时长刻度 / 错峰间隔。DSL 的颜色字段写令牌名或 `#RRGGBB`，`fontSize` 写字阶名或像素值；`SceneRenderer` 按 `scene.style` 解析令牌（`resolveTokens` → `resolveSceneTokens`）并注入每个组件与字幕层，换配色即时作用于全片；字号缩放与动效强度在物化时烙入几何与动画时间，靠 `apply_style_preset` 重新物化。
 - **词级动画锚点**：动画可选 `at: "word:梯度"`（可带 `+0.3`），渲染前按 `narration_cues` 平移动画窗口。
 - **渲染预打包**：`ensure_bundle()` 按源码指纹预构建 Remotion bundle 并在进程内复用，避免每个分镜重复 webpack；源码变化自动失效。
 - **视觉自检回路**：`POST /api/shots/{id}/ai-refine` → `Director.refine_scene`：按场景时长的 35% / 70% / 末帧渲染静帧（`render_still`，复用同一 bundle，半尺寸 PNG；末帧若正有元素淡出则改取淡出开始前的一帧），多模态模型按评审清单输出 `{score, verdict, issues[]}`，问题转成逐条修改指令走 `edit` 修复通道，再复评。达标（默认 90 分）即停，只保留评分最高的版本，同分或降分保留原场景，未提分的轮次不保留、下一轮从最佳版本继续；锁定元素在复评前回填，冲突则拒绝该候选。
-- **视觉回归**：`pnpm --filter @videomaker/render visual` 用 Remotion still + pixelmatch 对 11 个 golden scene 做 0.1% 像素阈值对比。
+- **视觉回归**：`pnpm --filter @videomaker/render visual` 用 Remotion still + pixelmatch 对 13 个 golden scene（含两个令牌驱动的非默认配色场景）做 0.1% 像素阈值对比。
 - **组件坐标系**：组件在自身局部坐标系以 `(0,0)` 为左上角绘制；位移、缩放（以中心为原点）、透明度由 `SceneRenderer` 根据 `ElementState` 统一施加。
 - **校验失败反馈**：`parseScene` 返回 `[{ path, message }]`，可直接回传给 LLM 修复；Remotion 合成在 `calculateMetadata` 阶段校验，不合法即报具体字段错误。
 - **配置**：`apps/api/.env.example` 为模板，实际 `.env` 已 gitignore。
@@ -182,3 +183,6 @@ scripts/services.sh stop     # 停止服务
 15. **JSON 列持久化**：SQLAlchemy 不跟踪 JSON 列的原地修改，所有对 `shot.scene` 的更新都通过整体重新赋值完成（见 `_sync_scene_duration` 及其回归测试）。
 16. **视觉评审的边界**：评审只看得到静帧（默认 3 帧），听不到配音，判断的是版面与可读性，不是叙事质量；多模态打分有噪声，因此回路只在评分严格提高时采纳修改。评审模型需支持图片输入，主模型不支持时单独配置 `LLM_VISION_MODEL`。Mock 导演下评审是确定性的（首次 64 分、复评 91 分），用于无 key 跑通链路。
 17. **视觉自检回路的耗时**：实测（glm-5.3-flash）单次评审或修改约 1.5~2 分钟，两轮含校验重试的整次请求约 14 分钟；接口目前是同步的，期间工作台不可操作，改成带进度的后台任务是后续方向。真实运行暴露的主要浪费是评审给出越出安全区的移动建议（如「整体下移 250px」，而 y 1480 以下是字幕区）导致修改反复校验失败，已在评审 / 编辑提示词中写明安全区数值，并让安全区 lint 报错带上允许范围。
+18. **设计令牌基线的边界**：硬编码视觉值的拦截目前是 `packages/animation/src/tokens.test.ts` 的源码扫描，只覆盖进入成片的渲染代码（组件、字幕层、布局原型），编辑器选框等工作台 UI 颜色不在其内；第二阶段的组件契约 lint 再扩展到非纯函数、非确定性等检查。字阶与间距令牌原样收编了改造前手调的数值（如字阶 `label 30` / `body 32` / `callout 34`，标签偏移 10 / 12 / 14 / 16），以保证 golden 像素不变，收敛成更干净的刻度需要一次带视觉回归的调整。数据序列色板与多套风格令牌（PRD §7.2）留到后续阶段。
+19. **默认动画时长已归一到刻度**：布局原型的默认动画时长统一取自动效令牌（0.2 / 0.4 / 0.6 / 1.8 / 2.8 秒），序列错峰间隔统一为 0.1 秒。原先手写的 0.3 / 0.5 / 0.65 / 0.7 / 0.8 秒窗口因此有不超过 0.2 秒的微调，各元素全部出现后的结束帧不变。
+20. **镜头标题取值的两侧差异（既有，未在本次收口）**：`curve_annotation` / `bar_comparison` / `pipeline` / `token_attention` 的标题，TS 侧取 `layout.slots.title`，Python 物化取 `scene.title`（`hero_statement` 两侧都用场景标题）。设计令牌基线保持了两侧原有行为。

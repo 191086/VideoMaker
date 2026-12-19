@@ -10,7 +10,7 @@ AI 算法内容视频创作工作台。产品定义见 `docs/PRD.md`，技术栈
 apps/web        Next.js 创作工作台（SPA）：项目列表、分镜、画布预览、检查器
 apps/api        FastAPI 业务服务 + Celery worker（Python 3.12，uv 管理）
 apps/render     Remotion 合成：Scene + 旁白音频 + 字幕 → 分镜 MP4
-packages/scene-dsl   Scene DSL Schema（zod）与 TS 类型
+packages/scene-dsl   Scene DSL Schema（zod）与 TS 类型；tokens/design-tokens.json 设计令牌（TS / Python 共用）
 packages/animation   动画组件注册表 + SceneRenderer + 字幕层（web 预览与成片同源）
 scripts/services.sh  Homebrew 服务管理（替代 docker-compose）
 ```
@@ -104,9 +104,11 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 
 **语义化编辑**：工作台「布局」页签可切换原型、调整信息密度（compact / normal / comfortable）、编辑 slots 后重新展开；元素页可锁定元素，AI 修改会强制保留锁定元素及其动画。项目级 `style_preset`（配色 / 字号缩放 / 动效强度）挂到 Project，生成新分镜时注入 Scene。
 
+**设计令牌**：`Scene DSL 1.2` 起所有视觉值来自设计令牌，唯一事实来源是 `packages/scene-dsl/tokens/design-tokens.json`（颜色、字阶、间距 / 圆角 / 描边、缓动 / 时长刻度），TS 与 Python 读同一份文件。DSL 的颜色字段写令牌名（`"accent"`、`"muted"`）或 `#RRGGBB`，`fontSize` 写字阶名（`"title"`）或像素值；`SceneRenderer` 在渲染时按 `scene.style` 解析并注入每个组件，所以换一套配色即时作用于全片（包括 AI 生成的绝对坐标元素），字号缩放与动效强度则在物化时烙入、需「应用到全部分镜」重新物化。LLM 目录（`catalog.token_reference()`）直接由令牌文件生成。
+
 **旁白对齐**：edge-tts 以 `WordBoundary` 合成，词级时间戳写入 `Shot.narration_cues`；字幕按真实语音边界聚合，动画可用 `at: "word:梯度"`（可带 `+0.3` 偏移）把窗口锚定到真实语音时间。
 
-**视觉回归**：`pnpm --filter @videomaker/render visual` 渲染 11 个 golden scene（布局原型 + 绝对坐标 + 文本溢出等）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败；`visual:update` 更新 baseline。
+**视觉回归**：`pnpm --filter @videomaker/render visual` 渲染 13 个 golden scene（布局原型 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败；`visual:update` 更新 baseline。
 
 可用元素：`text` `formula` `bounding_box` `shape` `arrow` `coordinate_system` `function_curve` `flowchart` `bar_chart` `matrix` `image`；动画：`move` `scale` `fade_in` `fade_out` `highlight` `draw` `text_change`。
 
@@ -115,7 +117,7 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
   "scene_id": "shot_001",
   "title": "IoU 基本原理",
   "duration": 8,
-  "canvas": { "width": 1080, "height": 1920, "background": "#0E1116" },
+  "canvas": { "width": 1080, "height": 1920, "background": "background" },
   "layout": {
     "archetype": "hero_statement",
     "slots": { "headline": "IoU 越大，检测框越准", "sub": "交并比 = 交集面积 / 并集面积" }
@@ -123,3 +125,5 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
   "elements": []
 }
 ```
+
+`"background"` 是颜色令牌名：也可以写 `"#0E1116"` 这类具体色值，但令牌名会随项目配色一起变化，全片风格才一致。
