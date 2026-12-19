@@ -94,4 +94,4 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 1. TS 侧改动：`pnpm typecheck && pnpm lint`。
 2. Python 侧改动：`pnpm --filter @videomaker/api test && pnpm --filter @videomaker/api check`。
-3. 改了设计令牌、Scene DSL、动画组件、布局原型或渲染管线：`pnpm --filter @videomaker/render visual` 确认 golden 对比结果——纯重构应与 baseline 像素一致，有意的视觉变化才用 `visual:update` 更新 baseline 并说明原因；必要时 `pnpm render:studio` 目视确认或跑 `uv run python -m scripts.acceptance` 验收全流程。
+3. 改了设计令牌、Scene DSL、动画组件、布局原型或渲染管线：`pnpm --filter @videomaker/render visual` 确认 golden 对比结果——纯重构应与 baseline 像素一致，有意的视觉变化才用 `visual:update` 更新 baseline 并说明原因；必要时 `pnpm render:studio` 目视确认或跑 `uv run python -m scripts.acceptance` 验收全流程。必须跑**全量**并以最后一次代码改动之后的结果为准：只跑 `--only=` 新增场景、或沿用改动之前的通过记录，都不算验证通过（`SceneComposition` 里的 `parseScene` 规范化曾让 layout 槽位默认值生效、改变了旧 golden 的画面，而当时只验证了新场景）。
