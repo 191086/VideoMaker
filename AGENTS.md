@@ -59,6 +59,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - web 预览与 Remotion 成片必须共用 `packages/animation` 的 `SceneRenderer` 与字幕层；不要在 `apps/web` 或 `apps/render` 内另写渲染逻辑。
 - 视频不画在 SVG 里：`SceneRenderer` 通过 `videoRenderer` 把 `video` 元素交给宿主（预览 `HtmlVideo`，成片 `OffthreadVideo`），画在 SVG 下方的视频层；位置换算只在 `packages/animation/src/video.ts`。`media://key` 的文件名规则（`mediaFileName`）TS 与 Python（`app/core/media.py`）必须一致，改一侧要同步另一侧。
+- 渲染器只在 `VideoLayer`（位于时间轴 `VideoTimeContext.Provider` 之下）里调用，不要在 `SceneRenderer` 里直接调用：`HtmlVideo` 靠 context 读场景时间，hooks 落到 Provider 之上就会一直读到 0、视频永远停在第 0 帧。预览宿主要传 `playing`，视频在时间轴停住时精确停在对应帧、播放时自己走（偏差超过 0.12s 才校正）。
 - 分镜旁白修改后，旧配音与字幕自动失效，需重新配音；不要绕过该状态判断。
 - Manim 只以素材形式进入场景：`video` 元素写 `manim: {template, params}`，由 `app/services/manim.py` 渲染仓库内 `apps/api/manim_templates/` 的参数化模板并回填 `src`。不要让 LLM 或用户提交任意 Manim 代码；新增模板 = 新增一个 `Template` 场景文件 + 在 `TEMPLATES` 登记参数 Schema。模板不依赖 LaTeX（只用 Pango `Text`），文字字号按缩进竖屏画布后的可读性取（720p 下正文 ≥ 40）。任何测试都不真正运行 Manim：`conftest.py` 已换成假渲染与内存对象存储。
 

@@ -157,6 +157,7 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
               <SceneRenderer
                 scene={scene}
                 time={time}
+                playing={playing}
                 height="100%"
                 className="max-w-full rounded-lg shadow-2xl"
                 subtitles={shot.subtitles ?? undefined}

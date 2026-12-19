@@ -8,13 +8,21 @@ import { resolveElementState } from "./state";
 import { SubtitleLayer, type SubtitleCue, type WordCue } from "./subtitles";
 import { resolveTokens } from "./theme";
 import { resolveSceneTokens } from "./tokens";
-import { HtmlVideo, VideoTimeContext, type VideoRenderer } from "./video-context";
+import {
+  HtmlVideo,
+  VideoTimeContext,
+  type VideoRenderer,
+  type VideoSource,
+  type VideoTime,
+} from "./video-context";
 import { resolveSceneMedia, videoOverlayBox } from "./video";
 
 export interface SceneRendererProps {
   scene: Scene;
   /** 当前播放时间（秒）。预览与成片渲染共用同一时间轴语义。 */
   time: number;
+  /** 可选（仅预览使用）：场景时间是否在推进。HTML video 据此决定播放还是停在当前帧；成片由 Remotion 逐帧提取，不受影响。 */
+  playing?: boolean;
   /** 可选：覆盖输出尺寸（CSS 尺寸）；缺省时按 viewBox 自适应容器宽度。 */
   width?: number | string;
   height?: number | string;
@@ -46,6 +54,15 @@ const DRAG_THRESHOLD_PX = 4;
 /** 箭头命中带宽度（画布坐标）：描边本身只有几个单位，预览缩放后不足 1px，几乎点不中。 */
 const ARROW_HIT_WIDTH = 32;
 
+/**
+ * 在时间轴 Provider 之下调用注入的渲染器。
+ * 渲染器可以是带 hooks 的组件（默认的 HtmlVideo 就在这里读 VideoTimeContext）：直接在 SceneRenderer
+ * 里调用会让它的 hooks 落到 SceneRenderer 自己的 fiber 上——那在 Provider 之上，读到的永远是默认时间 0。
+ */
+function VideoLayer({ renderer, source }: { renderer: VideoRenderer; source: VideoSource }) {
+  return renderer(source);
+}
+
 interface DragSession {
   elementId: string;
   pointerId: number;
@@ -71,6 +88,7 @@ interface DragSession {
 export function SceneRenderer({
   scene,
   time,
+  playing = false,
   width,
   height,
   className,
@@ -107,6 +125,7 @@ export function SceneRenderer({
     return [{ key: element.id, element, state: resolveElementState(element, animations, time) }];
   });
   const hasVideo = videoLayers.length > 0;
+  const videoTime = useMemo<VideoTime>(() => ({ time, playing }), [time, playing]);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const sessionRef = useRef<DragSession | null>(null);
@@ -285,7 +304,7 @@ export function SceneRenderer({
   // 视频层在 SVG 下方：视频在画面最底层，其它元素（标注、检测框、文字）叠加在它上方。
   // 外层容器锁定画布比例，SVG 才不会因 preserveAspectRatio 留白而与视频层错位。
   return (
-    <VideoTimeContext.Provider value={time}>
+    <VideoTimeContext.Provider value={videoTime}>
       <div
         className={className}
         style={{
@@ -324,7 +343,10 @@ export function SceneRenderer({
                 pointerEvents: "none",
               }}
             >
-              {videoRenderer({ src: props.src ?? "", fit: props.fit ?? "contain", startAt: props.startAt ?? 0 })}
+              <VideoLayer
+                renderer={videoRenderer}
+                source={{ src: props.src ?? "", fit: props.fit ?? "contain", startAt: props.startAt ?? 0 }}
+              />
             </div>
           );
         })}
