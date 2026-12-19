@@ -9,6 +9,12 @@ import type {
   Shot,
 } from "./types";
 
+/** 保存分镜的请求体：可编辑字段 + 撤销 / 重做 / 跳转历史时附带的说明。 */
+export type ShotUpdateBody = Partial<Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "subtitles">> & {
+  history_action?: "undo" | "redo" | "jump";
+  history_label?: string;
+};
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export class ApiError extends Error {
@@ -76,7 +82,7 @@ export const api = {
     request<Shot>(`/api/projects/${projectId}/shots`, { ...json(body), method: "POST" }),
   reorderShots: (projectId: string, order: string[]) =>
     request<ProjectDetail>(`/api/projects/${projectId}/shots/reorder`, json({ order })),
-  updateShot: (id: string, body: Partial<Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "subtitles">>) =>
+  updateShot: (id: string, body: ShotUpdateBody) =>
     request<Shot>(`/api/shots/${id}`, { ...json(body), method: "PATCH" }),
   deleteShot: (id: string) => request<void>(`/api/shots/${id}`, { method: "DELETE" }),
   aiEditShot: (id: string, instruction: string) => request<Shot>(`/api/shots/${id}/ai-edit`, json({ instruction })),

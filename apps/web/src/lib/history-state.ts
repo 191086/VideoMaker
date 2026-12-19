@@ -21,6 +21,16 @@ export interface HistoryEntry {
   done: boolean;
 }
 
+/**
+ * 撤销 / 重做 / 跳转之后的那次保存：后端据此给场景版本标注来源与说明
+ * （「撤销：渲染片段」），而不是把它混进手动编辑里。
+ */
+export interface HistoryNavigation {
+  action: "undo" | "redo" | "jump";
+  /** 写进版本说明的文字：被撤销 / 重做的那步操作，或跳转到达的位置。 */
+  label: string;
+}
+
 export const initialHistory = <T>(present: T): HistoryState<T> => ({
   past: [],
   labels: [],
@@ -89,6 +99,18 @@ export function jumpHistory<T>(state: HistoryState<T>, index: number): HistorySt
     future: state.future.slice(steps),
     futureLabels: state.futureLabels.slice(steps),
   };
+}
+
+/**
+ * 从当前位置跳到第 index 步之后，这一下导航的说明（前提是 jumpHistory 确实会改变状态）。
+ * 只回退 / 前进一步时等价于撤销 / 重做，说明里写那一步操作；跨多步则写到达的位置。
+ */
+export function describeHistoryJump<T>(state: HistoryState<T>, index: number): HistoryNavigation {
+  const done = state.past.length;
+  if (index === done - 1) return { action: "undo", label: state.labels[index] };
+  if (index === done + 1) return { action: "redo", label: state.futureLabels[0] };
+  if (index === 0) return { action: "jump", label: "回到最初状态" };
+  return { action: "jump", label: `回到第 ${index} 步之后` };
 }
 
 /** 全部操作（旧的在前）与每一步是否仍然生效。 */

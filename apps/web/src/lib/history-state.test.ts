@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyHistoryStep,
+  describeHistoryJump,
   historyEntries,
   initialHistory,
   jumpHistory,
@@ -53,6 +54,9 @@ test("撤销与重做互为逆操作，被撤销的操作标为未生效", () =>
 
 test("跳到任意一步之后：回退与连续撤销等价，前进与连续重做等价", () => {
   const state = after(["a", "b", "c", "d"]);
+  // useHistory 的撤销 / 重做就是跳到相邻的一步，两种写法必须得到同一个状态。
+  assert.deepEqual(jumpHistory(state, 3), undoHistory(state));
+  assert.deepEqual(jumpHistory(undoHistory(state), 4), redoHistory(undoHistory(state)));
   const back = jumpHistory(state, 1);
   assert.equal(back.present, 1);
   assert.deepEqual(back.labels, ["a"]);
@@ -84,6 +88,19 @@ test("撤销之后再做新操作，会丢弃原来的重做分支", () => {
   assert.equal(branched.present, 99);
   assert.deepEqual(branched.labels, ["a", "b", "新操作"]);
   assert.equal(branched.future.length, 0);
+});
+
+test("导航说明：一步的回退 / 前进写成撤销 / 重做，多步写明到达的位置", () => {
+  const state = after(["编辑场景", "渲染片段", "调整顺序", "修改旁白"]);
+  // 撤销一步：写被撤销的那步操作。
+  assert.deepEqual(describeHistoryJump(state, 3), { action: "undo", label: "修改旁白" });
+  // 从第 1 步之后重做一步：写被重做的那步操作。
+  const back = jumpHistory(state, 1);
+  assert.deepEqual(describeHistoryJump(back, 2), { action: "redo", label: "渲染片段" });
+  // 跨多步：写到达的位置。
+  assert.deepEqual(describeHistoryJump(state, 0), { action: "jump", label: "回到最初状态" });
+  assert.deepEqual(describeHistoryJump(state, 1), { action: "jump", label: "回到第 1 步之后" });
+  assert.deepEqual(describeHistoryJump(back, 4), { action: "jump", label: "回到第 4 步之后" });
 });
 
 test("历史上限：超出 limit 的旧操作被丢弃，标签与状态保持对齐", () => {

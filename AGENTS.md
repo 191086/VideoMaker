@@ -81,7 +81,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - Schema 变更一律走 Alembic 迁移；不要手改已应用的迁移文件，需要变更就新增迁移。
 - SQLAlchemy 不跟踪 JSON 列的原地修改：更新 `shot.scene` 必须整体重新赋值（见 `_sync_scene_duration` 及回归测试 `tests/unit/test_shot_sync.py`）。
-- 每条改变场景的落库路径都通过 `record_scene_version` 留版本（含当时的 `layout` 与修改说明 `note`）；新增来源要同步 `VERSION_SOURCE_LABELS`。用原生 SQL 更新 ORM 对象对应的行后，要显式 `db.refresh` 该对象（见 `refresh_project_duration`），否则同一会话里会读到旧值。
+- 每条改变场景的落库路径都通过 `record_scene_version` 留版本（含当时的 `layout` 与修改说明 `note`）；新增来源要同步 `VERSION_SOURCE_LABELS`。工作台的自动保存提交全量字段：场景内容没变（只改旁白、标题）不记版本；撤销 / 重做 / 跳转历史后的保存带 `history_action` 与 `history_label`（来自 `useHistory` 的 `pendingNavigation`），版本来源记为 `history`，不要让它退化成「手动编辑」。用原生 SQL 更新 ORM 对象对应的行后，要显式 `db.refresh` 该对象（见 `refresh_project_duration`），否则同一会话里会读到旧值。
 
 ### 工具链与环境
 

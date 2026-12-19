@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -94,6 +95,14 @@ class ProjectDetail(ProjectOut):
 # ---------------------------------------------------------------------------
 
 
+class HistoryAction(enum.StrEnum):
+    """工作台撤销 / 重做 / 跳转操作历史后触发的保存。"""
+
+    UNDO = "undo"
+    REDO = "redo"
+    JUMP = "jump"
+
+
 class ShotUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     narration: str | None = Field(default=None, max_length=2000)
@@ -103,6 +112,10 @@ class ShotUpdate(BaseModel):
     layout: dict | None = None
     locked_elements: list[str] | None = None
     subtitles: list[dict] | None = None
+    # 这次保存来自撤销 / 重做 / 跳转历史时带上：场景版本的来源与说明据此标注，
+    # 而不是笼统的「手动编辑」。
+    history_action: HistoryAction | None = None
+    history_label: str | None = Field(default=None, max_length=200)
 
 
 class ShotCreate(BaseModel):

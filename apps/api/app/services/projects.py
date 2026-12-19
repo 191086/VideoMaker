@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models import Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
+    HistoryAction,
     ProjectCreate,
     ProjectUpdate,
     SceneVersionOut,
@@ -108,9 +109,27 @@ VERSION_SOURCE_LABELS = {
     "user": "手动编辑",
     "media": "渲染片段",
     "restore": "恢复版本",
+    "history": "撤销 / 重做",
 }
 
 _UNSET = object()
+
+
+def _version_origin(data: ShotUpdate) -> dict:
+    """场景版本的来源与说明。工作台撤销 / 重做 / 跳转历史后的自动保存带 history_action，
+    版本列表里要能看出这一版是「撤销了什么」，不能混进手动编辑里。
+    """
+    action = data.history_action
+    label = (data.history_label or "").strip() or None
+    match action:
+        case HistoryAction.UNDO:
+            return {"source": "history", "note": f"撤销：{label}" if label else "撤销"}
+        case HistoryAction.REDO:
+            return {"source": "history", "note": f"重做：{label}" if label else "重做"}
+        case HistoryAction.JUMP:
+            return {"source": "history", "note": label or "历史回退"}
+        case _:
+            return {"source": "user"}
 
 
 def record_scene_version(
@@ -497,6 +516,7 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
     scene_changed = False
     # 只有旁白真正变化时才让旧配音/字幕失效（自动保存可能发送未变化的全量字段）。
     narration_changed = "narration" in changes and changes["narration"] != shot.narration
+    previous_scene = shot.scene
     if "scene" in changes and changes["scene"] is not None:
         validation: SceneValidation = validate_scene(changes["scene"])
         if not validation.success:
@@ -534,8 +554,10 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
         shot.narration_cues = None
 
     _sync_scene_duration(shot)
-    if scene_changed:
-        record_scene_version(db, shot, source="user")
+    # 工作台的自动保存总是提交全量字段：场景内容没变（只改了旁白、标题……）就不记版本，
+    # 否则版本列表里会混进一串内容相同的「手动编辑」。
+    if scene_changed and shot.scene != previous_scene:
+        record_scene_version(db, shot, **_version_origin(data))
     await refresh_project_duration(db, shot.project_id)
     await db.commit()
     await db.refresh(shot)

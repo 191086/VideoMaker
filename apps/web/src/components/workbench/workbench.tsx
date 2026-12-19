@@ -15,8 +15,8 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api } from "@/lib/api";
-import { useHistory, useUndoShortcuts } from "@/lib/history";
+import { ApiError, api, type ShotUpdateBody } from "@/lib/api";
+import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
 import type { ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
 import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
@@ -27,7 +27,8 @@ import { ShotList } from "./shot-list";
 
 type ShotPatch = Partial<
   Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "layout" | "locked_elements" | "subtitles">
->;
+> &
+  Pick<ShotUpdateBody, "history_action" | "history_label">;
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
@@ -59,7 +60,8 @@ function labelForPatch(patch: ShotPatch): string {
   return labels.length > 0 ? `修改${labels.join("、")}` : "编辑分镜";
 }
 
-function shotPatch(shot: Shot): ShotPatch {
+/** 分镜的全量可编辑字段。navigation 是这次保存来自撤销 / 重做 / 跳转时的说明；普通编辑显式不带，会覆盖防抖窗口里残留的那条。 */
+function shotPatch(shot: Shot, navigation: HistoryNavigation | null = null): ShotPatch {
   return {
     title: shot.title,
     narration: shot.narration,
@@ -69,6 +71,24 @@ function shotPatch(shot: Shot): ShotPatch {
     layout: shot.layout,
     locked_elements: shot.locked_elements,
     subtitles: shot.subtitles,
+    history_action: navigation?.action,
+    history_label: navigation?.label,
+  };
+}
+
+/**
+ * 自动保存成功后合入服务端返回的分镜：场景已被规范化并回填媒体，版本号也更新了
+ * （历史面板靠它标出「当前」版本）。提交之后没有新的本地编辑时以服务端为准；
+ * 保存期间又编辑过则只带上版本号等元数据，不覆盖用户的改动。
+ */
+function mergeSavedShot(local: Shot | undefined, saved: Shot, submitted: string): Shot {
+  if (!local || JSON.stringify(local) === submitted) return saved;
+  return {
+    ...local,
+    scene_version: saved.scene_version,
+    dsl_status: saved.dsl_status,
+    dsl_errors: saved.dsl_errors,
+    updated_at: saved.updated_at,
   };
 }
 
@@ -88,7 +108,7 @@ export function Workbench({ projectId }: { projectId: string }) {
   const history = useHistory<Shot[]>([]);
   const shots = history.present;
   const synced = useRef(new Map<string, string>());
-  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; patch: ShotPatch }>());
+  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; patch: ShotPatch; snapshot: string }>());
 
   /** 把后端返回的分镜视为已同步：之后的自动保存不会把它再原样提交一遍。 */
   const syncShot = useCallback((shot: Shot) => {
@@ -122,36 +142,53 @@ export function Workbench({ projectId }: { projectId: string }) {
   }, [projectId]);
 
   // 任意来源（编辑、撤销、重做）导致的分镜变化都通过这里自动保存。
-  const scheduleSave = useCallback((shotId: string, patch: ShotPatch, snapshot: string, delay = 600) => {
-    const entry = pending.current.get(shotId);
-    if (entry) clearTimeout(entry.timer);
-    const merged = { ...(entry?.patch ?? {}), ...patch };
-    const timer = setTimeout(() => {
-      pending.current.delete(shotId);
-      api
-        .updateShot(shotId, merged)
-        .then(() => {
-          synced.current.set(shotId, snapshot);
-          setSaveState("saved");
-        })
-        .catch((err: unknown) => {
-          setSaveState("error");
-          setError(describeError(err));
-        });
-    }, delay);
-    pending.current.set(shotId, { timer, patch: merged });
-    setSaveState("saving");
-  }, []);
+  const { replace, pendingNavigation, clearNavigation } = history;
+  // 保存回调发生在之后的异步时刻：从 ref 取提交那一刻的本地分镜，判断保存期间有没有新的编辑。
+  const shotsRef = useRef(shots);
+  useEffect(() => {
+    shotsRef.current = shots;
+  }, [shots]);
+  const scheduleSave = useCallback(
+    (shotId: string, patch: ShotPatch, snapshot: string, delay = 600) => {
+      const entry = pending.current.get(shotId);
+      // 同一份内容已经在排队：不重新调度。否则 effect 的其它依赖变化（例如清掉导航说明）会用
+      // 不带 history_action 的 patch 覆盖掉排队中的那次保存。
+      if (entry?.snapshot === snapshot) return;
+      if (entry) clearTimeout(entry.timer);
+      const merged = { ...(entry?.patch ?? {}), ...patch };
+      const timer = setTimeout(() => {
+        pending.current.delete(shotId);
+        api
+          .updateShot(shotId, merged)
+          .then((saved) => {
+            const next = mergeSavedShot(shotsRef.current.find((item) => item.id === shotId), saved, snapshot);
+            replace((list) => list.map((item) => (item.id === shotId ? next : item)));
+            synced.current.set(shotId, JSON.stringify(next));
+            setSaveState("saved");
+          })
+          .catch((err: unknown) => {
+            setSaveState("error");
+            setError(describeError(err));
+          });
+      }, delay);
+      pending.current.set(shotId, { timer, patch: merged, snapshot });
+      setSaveState("saving");
+    },
+    [replace],
+  );
 
   useEffect(() => {
     if (shots.length === 0) return;
+    let navigation: HistoryNavigation | null = pendingNavigation;
     for (const shot of shots) {
       const snapshot = JSON.stringify(shot);
       if (synced.current.get(shot.id) !== snapshot) {
-        scheduleSave(shot.id, shotPatch(shot), snapshot);
+        scheduleSave(shot.id, shotPatch(shot, navigation), snapshot);
+        navigation = null;
       }
     }
-  }, [shots, scheduleSave]);
+    if (pendingNavigation) clearNavigation();
+  }, [shots, scheduleSave, pendingNavigation, clearNavigation]);
 
   useEffect(() => {
     const map = pending.current;

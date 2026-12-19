@@ -300,6 +300,83 @@ async def test_ai_edit_that_changes_nothing_records_no_version(
     assert len(await _versions(client, shot["id"])) == before
 
 
+async def test_saving_an_unchanged_scene_records_no_version(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """工作台的自动保存提交全量字段。只改旁白、或者原样再保存一次场景，都不该多出场景版本。"""
+    shot = storyboarded_project["shots"][0]
+    shot_id = shot["id"]
+
+    retitled = await client.patch(
+        f"/api/shots/{shot_id}", json={"narration": "换了一段旁白", "scene": shot["scene"]}
+    )
+    assert retitled.status_code == 200, retitled.text
+    assert retitled.json()["narration"] == "换了一段旁白"
+    assert retitled.json()["scene_version"] == shot["scene_version"]
+
+    same = await client.patch(f"/api/shots/{shot_id}", json={"scene": copy.deepcopy(shot["scene"])})
+    assert same.json()["scene_version"] == shot["scene_version"]
+    assert len(await _versions(client, shot_id)) == shot["scene_version"]
+
+    # 场景真的变了才记：版本号 +1，来源是手动编辑。
+    scene = copy.deepcopy(shot["scene"])
+    scene["elements"][0]["props"]["x"] = 7
+    changed = await client.patch(f"/api/shots/{shot_id}", json={"scene": scene})
+    assert changed.json()["scene_version"] == shot["scene_version"] + 1
+    assert (await _versions(client, shot_id))[0]["source"] == "user"
+
+
+async def test_undo_redo_and_jump_saves_are_labelled_as_history_versions(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """工作台撤销 / 重做 / 跳转历史后的自动保存带 history_action：版本列表里写明撤销了什么，
+    不能混进「手动编辑」里——否则在历史面板里点几下就多出几条来历不明的版本。
+    """
+    shot = storyboarded_project["shots"][0]
+    shot_id = shot["id"]
+    original = shot["scene"]
+    edited = copy.deepcopy(original)
+    edited["elements"][0]["props"]["text"] = "手动改过的标题"
+
+    async def save(scene: dict, **history) -> dict:
+        response = await client.patch(f"/api/shots/{shot_id}", json={"scene": scene, **history})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    await save(edited)
+    await save(original, history_action="undo", history_label="修改标题")
+    await save(edited, history_action="redo", history_label="修改标题")
+    await save(original, history_action="jump", history_label="回到最初状态")
+
+    versions = await _versions(client, shot_id)
+    assert [item["version"] for item in versions] == [5, 4, 3, 2, 1]
+    assert [(item["source"], item["source_label"], item["note"]) for item in versions] == [
+        ("history", "撤销 / 重做", "回到最初状态"),
+        ("history", "撤销 / 重做", "重做：修改标题"),
+        ("history", "撤销 / 重做", "撤销：修改标题"),
+        ("user", "手动编辑", None),
+        ("ai", "AI 生成", None),
+    ]
+    # 撤销回到的场景与最初那一版逐字节相同。
+    assert versions[0]["scene"] is None
+    first = await client.get(f"/api/shots/{shot_id}/versions/1")
+    detail = await client.get(f"/api/shots/{shot_id}/versions/5")
+    assert detail.json()["scene"] == first.json()["scene"]
+
+    # 没带说明的撤销 / 重做也要能读；动作不在枚举里按请求格式错误处理。
+    await save(edited)
+    await save(original, history_action="undo", history_label="   ")
+    assert (await _versions(client, shot_id))[0]["note"] == "撤销"
+    rejected = await client.patch(
+        f"/api/shots/{shot_id}", json={"scene": edited, "history_action": "time_travel"}
+    )
+    assert rejected.status_code == 422
+    # 被拒绝的请求没有落库：场景与版本号都停在撤销那一版。
+    current = (await client.get(f"/api/projects/{storyboarded_project['id']}")).json()
+    assert next(s for s in current["shots"] if s["id"] == shot_id)["scene"] == original
+    assert (await _versions(client, shot_id))[0]["version"] == 7
+
+
 async def test_restore_version_brings_back_the_scene_and_layout(
     client: AsyncClient, storyboarded_project: dict
 ) -> None:
