@@ -24,6 +24,7 @@ from app.schemas.scene import (
     validate_layout,
     validate_scene,
 )
+from app.services import manim as manim_service
 from app.services import render as render_service
 from app.services import tts as tts_service
 from app.services.director import CRITIQUE_FRAME_RATIOS, Director, RefineResult, StillFrame
@@ -277,10 +278,12 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
 
     for (_, shot), result in zip(targets, results, strict=True):
         if result.success:
-            shot.scene = result.scene
+            # 带 manim 的视频元素在这里渲染并回填 src；单个片段失败只记录警告，不影响这个分镜。
+            scene, media_warnings = await manim_service.prepare_scene_media(result.scene)
+            shot.scene = scene
             shot.layout = result.layout
             shot.dsl_status = "ok"
-            shot.dsl_errors = None
+            shot.dsl_errors = media_warnings or None
             record_scene_version(db, shot, source="ai")
         else:
             # 失败时保留上一个可用版本，只记录错误（PRD §13「失败可恢复」）。
@@ -366,9 +369,11 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
         validation: SceneValidation = validate_scene(changes["scene"])
         if not validation.success:
             raise SceneValidationError(validation.issues)
-        shot.scene = validation.scene
+        # manim 片段按参数哈希缓存：参数没变的 video 元素在这里直接命中，不会重复渲染。
+        scene, media_warnings = await manim_service.prepare_scene_media(validation.scene)
+        shot.scene = scene
         shot.dsl_status = "ok"
-        shot.dsl_errors = None
+        shot.dsl_errors = media_warnings or None
         scene_changed = True
 
     if "layout" in changes:
@@ -485,10 +490,12 @@ async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[
     merged = _apply_locked_elements(shot.scene, result.scene, locked)
     # 锁定元素回填后仍必须是合法 Scene；不合法则退回未加锁的 AI 结果。
     revalidation = validate_scene(merged)
-    shot.scene = revalidation.scene if revalidation.success else result.scene
+    final = revalidation.scene if revalidation.success else result.scene
+    scene, media_warnings = await manim_service.prepare_scene_media(final)
+    shot.scene = scene
     shot.layout = result.layout or shot.layout
     shot.dsl_status = "ok"
-    shot.dsl_errors = None
+    shot.dsl_errors = media_warnings or None
     record_scene_version(db, shot, source="ai_edit")
     await db.commit()
     await db.refresh(shot)
@@ -517,6 +524,9 @@ def _final_visible_frame(scene: dict, total: int, not_before: int) -> int:
 
 async def _render_critique_frames(scene: dict, base_props: dict, tmp_dir: Path) -> list[StillFrame]:
     """按取帧比例渲染评审静帧。Remotion CLI 是阻塞子进程，放到线程里跑。"""
+    # 候选场景里新加的 manim 片段要先渲染出来，静帧里才是真实画面而不是占位面板。
+    scene, _ = await manim_service.prepare_scene_media(scene)
+    render_service.install_media_for_render(scene)
     total = render_service.still_frame_count(scene)
     frames: list[StillFrame] = []
     last_sample = len(CRITIQUE_FRAME_RATIOS) - 1
@@ -601,10 +611,11 @@ async def ai_refine_shot(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     if result.changed:
-        shot.scene = result.scene
+        scene, media_warnings = await manim_service.prepare_scene_media(result.scene)
+        shot.scene = scene
         shot.layout = result.layout or shot.layout
         shot.dsl_status = "ok"
-        shot.dsl_errors = None
+        shot.dsl_errors = media_warnings or None
         record_scene_version(db, shot, source="ai_refine", issues=_refine_trace(result))
     await db.commit()
     await db.refresh(shot)
@@ -642,6 +653,25 @@ async def synthesize_shot(shot: Shot, *, voice: str | None) -> Shot:
     if needed > shot.duration:
         shot.duration = float(needed)
     _sync_scene_duration(shot)
+    return shot
+
+
+async def render_shot_media(db, shot_id: str) -> Shot:
+    """渲染（或从缓存取）场景里带 manim 的视频片段并回填 src。
+
+    片段的 key 由参数决定：src 已经等于期望 key 的元素直接命中缓存，所以反复调用是安全的。
+    场景没有任何变化时不写版本记录；渲染失败的元素保持原样，失败说明写进 dsl_errors 供工作台展示。
+    """
+    shot = await get_shot(db, shot_id)
+    if not shot.scene:
+        raise ValueError("该分镜还没有场景，请先生成分镜")
+    scene, warnings = await manim_service.prepare_scene_media(shot.scene)
+    shot.dsl_errors = warnings or None
+    if scene != shot.scene:
+        shot.scene = scene
+        record_scene_version(db, shot, source="media")
+    await db.commit()
+    await db.refresh(shot)
     return shot
 
 

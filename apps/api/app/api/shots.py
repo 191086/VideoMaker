@@ -69,6 +69,12 @@ async def ai_refine_shot(
     )
 
 
+@router.post("/{shot_id}/render-media", response_model=ShotOut)
+async def render_shot_media(shot_id: str, db: AsyncSession = Depends(get_db)):
+    """渲染（或从缓存取）场景里带 manim 的视频片段并回填 src。参数没变的片段不会重复渲染。"""
+    return await svc.render_shot_media(db, shot_id)
+
+
 @router.post("/{shot_id}/tts", response_model=ShotOut)
 async def tts_shot(
     shot_id: str, payload: TTSRequest | None = None, db: AsyncSession = Depends(get_db)

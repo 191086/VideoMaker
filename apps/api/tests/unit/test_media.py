@@ -68,7 +68,7 @@ def test_video_props_are_normalized_with_defaults() -> None:
 @pytest.mark.parametrize(
     ("props", "path"),
     [
-        ({}, "elements[0].props.src"),
+        ({}, "elements[0].props"),
         ({"src": "x", "startAt": -1}, "elements[0].props.startAt"),
         ({"src": "x", "fit": "fill"}, "elements[0].props.fit"),
         ({"src": "x", "manim": {"params": {}}}, "elements[0].props.manim.template"),
@@ -78,6 +78,20 @@ def test_video_props_reject_invalid_values(props: dict, path: str) -> None:
     result = validate_scene(_scene(props))
     assert not result.success
     assert result.issues[0].path == path, result.issue_lines()
+
+
+def test_video_without_src_is_valid_only_with_manim() -> None:
+    """带 manim 的视频可以先不给 src：服务端渲染后回填。"""
+    result = validate_scene(
+        _scene({"manim": {"template": "gradient_descent", "params": {"steps": 4}}})
+    )
+    assert result.success, result.issue_lines()
+    assert "src" not in result.scene["elements"][0]["props"]
+    # 两者都没有时报错定位到元素 props，并说明两种补法。
+    missing = validate_scene(_scene({}))
+    assert not missing.success
+    assert missing.issues[0].path == "elements[0].props"
+    assert "src" in missing.issues[0].message and "manim" in missing.issues[0].message
 
 
 def test_media_reference_rules_match_the_typescript_side() -> None:

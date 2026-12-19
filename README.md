@@ -55,7 +55,7 @@ cd apps/api && uv run python -m scripts.llm_smoke
 跑第一阶段验收（「梯度下降」→ 策划 → 脚本 → 分镜 → 配音 → 导出 MP4，约 5 分钟）：
 
 ```bash
-cd apps/api && uv run python -m scripts.acceptance                   # 全新项目
+cd apps/api && uv run python -m scripts.acceptance                   # 全新项目（含一次 Manim 模板渲染）
 uv run python -m scripts.acceptance --resume <project_id>          # 从已有项目继续
 ```
 
@@ -131,3 +131,11 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 `"background"` 是颜色令牌名：也可以写 `"#0E1116"` 这类具体色值，但令牌名会随项目配色一起变化，全片风格才一致。
 
 **视频与媒体引用**：`video` 元素承载 Manim 数学动画片段或素材视频。`src` 写 `media://<对象 key>`（后端 `GET /api/media/{key}` 流式返回，支持 Range，可拖动进度条）或绝对 URL；成片导出时由导出任务把对象安装到 `apps/render/public/media/`，Remotion 侧按同一条文件名规则经 `staticFile` 引用。视频不画在 SVG 里：`SceneRenderer` 把它交给宿主注入的 `videoRenderer`，画在 SVG 下方的视频层——画布预览用 HTML video，成片用 `OffthreadVideo`（逐帧提取，结果确定）。因此视频在画面最底层，检测框、标注、文字等其它元素叠加在它上方。
+
+**Manim 数学动画**：需要连续的数学运动（梯度下降迭代、分布随参数变化、矩阵变换整个平面）时，用 `video` 元素的 `manim` 字段引用内置模板，不需要写 `src`：
+
+```json
+{ "id": "clip", "type": "video", "props": { "x": 100, "y": 380, "width": 880, "height": 495, "manim": { "template": "gradient_descent", "params": { "learning_rate": 0.12, "steps": 8 } } } }
+```
+
+分镜生成、保存与 AI 修改时，服务端渲染片段、上传 MinIO 并回填 `media://manim/<模板>/<内容哈希>.mp4`；哈希由模板源码、参数、时长与配色决定，所以参数没变的片段不会重复渲染。内置模板在 `apps/api/manim_templates/`（`gradient_descent` / `gaussian` / `matrix_transform`），模板与参数清单见 `GET /api/manim/templates`；工作台的元素面板可以编辑参数并「立即渲染片段」。只有仓库内的参数化模板会被执行——LLM 与用户只填参数，不能提交任意 Manim 代码；渲染在独立进程组里运行，带 CPU 时间上限与超时（`MANIM_QUALITY` / `MANIM_TIMEOUT`）。模板只用 Pango 文字排版，不依赖 LaTeX。

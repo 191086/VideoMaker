@@ -45,6 +45,7 @@ SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），
    - 必须有 id 为 "title" 的 text 元素作为镜头标题（y≈220，fontSize "title"，fontWeight bold）。
    - 颜色与字号使用设计令牌名（见下方「设计令牌」），例如 color:"accent"、stroke:"blue"、fontSize:"subtitle"；不要自造色值。
    - 元素 id 使用小写 snake_case，不可重复；每个动画的 target 必须存在；元素数量 3~8 个，不要堆叠遮挡。
+   - 需要连续的数学运动（梯度下降迭代、分布随参数变化、矩阵变换整个平面）时用 video 元素 + manim 模板：{type:"video", props:{x, y, width, height, manim:{template, params}}}，不写 src（系统渲染后回填）。可用模板与参数见下方「Manim 数学动画模板」；片段是 16:9，宽高按 16:9 填；视频在画面最底层，标题、公式放在它的上方或下方，不要压在视频区域里。
    - coordinate_system 底部约 60px 是 x 轴刻度标签区，不要把其他元素放在该区域内或紧贴其下；公式、说明文字与坐标系保持至少 80px 间距。
 5. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration。
 6. 所有动画 start < end ≤ duration。让画面逐步呈现：用 draw 画曲线/箭头/流程图/柱状图，用 fade_in 出现文本，用 move 让点沿曲线移动，用 text_change 展示参数值更新。避免所有元素一开始就全部出现。需要与旁白对齐时，用 at:"word:梯度"（可加 +0.3 偏移）把动画锚定到真实语音时间；start/end 仍要填写，作为动画时长与找不到锚点时的回退，不要为了对齐而猜绝对秒数。

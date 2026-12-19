@@ -168,7 +168,8 @@ export const ELEMENT_PROP_SCHEMAS = {
    * 带 `manim` 时由服务端按模板与参数渲染后回填 src，LLM 不需要自己找视频地址。
    */
   video: baseProps.extend({
-    src: z.string().min(1),
+    /** 省略时由服务端按 manim 模板渲染后回填；没有 manim 的视频必须自己给出 src。 */
+    src: z.string().min(1).optional(),
     fit: z.enum(["contain", "cover"]).default("contain"),
     /** 从视频的第几秒开始对齐场景的 0 秒。 */
     startAt: num.min(0).default(0),
@@ -475,6 +476,13 @@ export const sceneSchema = z
           code: z.ZodIssueCode.custom,
           path: ["elements", i, "id"],
           message: `元素 id "${el.id}" 与 layout 生成的元素冲突`,
+        });
+      }
+      if (el.type === "video" && !el.props.src && !el.props.manim) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["elements", i, "props", "src"],
+          message: "video 元素必须有 src（media://key 或绝对 URL），或用 manim 指定要渲染的模板",
         });
       }
       if (el.type === "flowchart") {

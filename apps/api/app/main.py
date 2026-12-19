@@ -7,12 +7,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import health_router
+from app.api.manim import router as manim_router
 from app.api.media import router as media_router
 from app.api.projects import router as projects_router
 from app.api.render_jobs import router as render_jobs_router
 from app.api.shots import router as shots_router
 from app.core.config import get_settings
 from app.services.llm import LLMError
+from app.services.manim import ManimError
 from app.services.projects import NotFoundError, SceneValidationError
 from app.services.render import RenderError
 from app.services.storage import get_storage
@@ -47,6 +49,7 @@ def create_app() -> FastAPI:
     application.include_router(shots_router)
     application.include_router(render_jobs_router)
     application.include_router(media_router)
+    application.include_router(manim_router)
 
     @application.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
@@ -71,6 +74,10 @@ def create_app() -> FastAPI:
     @application.exception_handler(LLMError)
     async def _llm_error(_: Request, exc: LLMError) -> JSONResponse:
         return JSONResponse(status_code=502, content={"detail": f"LLM 调用失败：{exc}"})
+
+    @application.exception_handler(ManimError)
+    async def _manim_error(_: Request, exc: ManimError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": f"Manim 片段渲染失败：{exc}"})
 
     @application.exception_handler(TTSError)
     async def _tts_error(_: Request, exc: TTSError) -> JSONResponse:

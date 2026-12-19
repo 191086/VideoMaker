@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.core.tokens import design_tokens
+from app.services import manim
 
 ELEMENT_CATALOG: dict[str, dict] = {
     "text": {
@@ -51,7 +52,7 @@ ELEMENT_CATALOG: dict[str, dict] = {
     },
     "video": {
         "desc": "视频片段：Manim 数学动画，或媒体库 / 绝对 URL 的视频（例如模型推理结果）。视频在画面最底层，其它元素可以叠加在它上方。",
-        "props": "src(必填)、fit(contain|cover)、startAt(场景 0 秒对应视频第几秒)、manim:{template, params}(可选)",
+        "props": "manim:{template, params}(用内置模板时写这个，不写 src，系统渲染后回填)、src(已有视频时必填)、fit(contain|cover)、startAt(场景 0 秒对应视频第几秒)",
     },
 }
 
@@ -125,6 +126,30 @@ def token_reference() -> str:
     )
 
 
+def manim_reference() -> str:
+    """内置 Manim 模板目录：由参数 Schema 生成，提示词与实际可渲染的参数不会漂移。"""
+    lines = ["## Manim 数学动画模板（video 元素的 manim 字段）"]
+    lines.append(
+        "需要连续的数学运动（参数迭代、分布随参数变化、矩阵变换空间）时，用 video 元素 + manim 模板："
+        '{type:"video", props:{x, y, width, height, manim:{template, params}}}，不写 src（系统渲染后回填）。'
+        "片段是 16:9，宽高按 16:9 填（例如 880×495），时长跟随分镜；视频在画面最底层，标题、公式放在它的上方或下方。"
+    )
+    for item in manim.template_catalog():
+        params = "、".join(
+            f"{name}({spec['description'] or '参数'}；默认 {spec['default']}"
+            + (f"，> {spec['exclusiveMinimum']}" if "exclusiveMinimum" in spec else "")
+            + (f"，≥ {spec['minimum']}" if "minimum" in spec else "")
+            + (f"，≤ {spec['maximum']}" if "maximum" in spec else "")
+            + ")"
+            for name, spec in item["params"].items()
+        )
+        lines.append(
+            f"- {item['name']}：{item['description']} 参数：{params or '无'}；"
+            f"时长 {item['min_duration']:g}~{item['max_duration']:g} 秒（默认 {item['default_duration']:g}）。"
+        )
+    return "\n".join(lines)
+
+
 def dsl_reference() -> str:
     lines = ["## 布局原型（优先使用）"]
     lines.append(
@@ -141,6 +166,8 @@ def dsl_reference() -> str:
     lines.append("")
     lines.append("## 通用 props")
     lines.append(BOX_PROPS)
+    lines.append("")
+    lines.append(manim_reference())
     lines.append("")
     lines.append(token_reference())
     lines.append("")

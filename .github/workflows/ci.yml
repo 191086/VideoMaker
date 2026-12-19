@@ -83,8 +83,8 @@ jobs:
 
       - name: ruff 检查 + import 冒烟
         run: |
-          uv run ruff check app tests migrations
-          uv run ruff format --check app tests migrations
+          uv run ruff check app tests migrations manim_templates
+          uv run ruff format --check app tests migrations manim_templates
           uv run python -c 'import app.main'
 
       - name: pytest（unit + integration + e2e）

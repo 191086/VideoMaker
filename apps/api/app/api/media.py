@@ -55,7 +55,10 @@ def _stream(response: Any) -> Iterator[bytes]:
                 yield chunk
     finally:
         response.close()
-        response.release_conn()
+        # release_conn 是 MinIO（urllib3）响应特有的：把连接还给连接池；其它流对象没有这个方法。
+        release = getattr(response, "release_conn", None)
+        if callable(release):
+            release()
 
 
 @router.get("/{key:path}")

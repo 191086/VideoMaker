@@ -101,7 +101,8 @@ export function SceneRenderer({
   const draggable = interactive && typeof onElementDragEnd === "function";
   // 场景里的 video 元素：画面画在 SVG 下方的视频层，位置随各自的动画状态变化。
   const videoLayers = effectiveScene.elements.flatMap((element) => {
-    if (element.type !== "video") return [];
+    // 没有 src 的 video（待渲染的 manim 片段）由 SVG 里的占位面板表示，不进视频层。
+    if (element.type !== "video" || !element.props.src) return [];
     const animations = resolvedAnimations.filter((anim) => anim.target === element.id);
     return [{ key: element.id, element, state: resolveElementState(element, animations, time) }];
   });
@@ -323,7 +324,7 @@ export function SceneRenderer({
                 pointerEvents: "none",
               }}
             >
-              {videoRenderer({ src: props.src, fit: props.fit ?? "contain", startAt: props.startAt ?? 0 })}
+              {videoRenderer({ src: props.src ?? "", fit: props.fit ?? "contain", startAt: props.startAt ?? 0 })}
             </div>
           );
         })}

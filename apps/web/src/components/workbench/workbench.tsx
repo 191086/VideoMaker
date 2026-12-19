@@ -342,6 +342,15 @@ export function Workbench({ projectId }: { projectId: string }) {
     [history, selectedShot],
   );
 
+  // 渲染（或从缓存取）当前分镜的 Manim 片段：保存后的分镜替换本地版本，并视为已同步。
+  const renderMedia = useCallback(async () => {
+    if (!selectedShot) return;
+    const saved = await api.renderShotMedia(selectedShot.id);
+    history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)));
+    synced.current.set(saved.id, JSON.stringify(saved));
+    setSceneIssues([]);
+  }, [history, selectedShot]);
+
   const refresh = useCallback(async () => {
     const detail = await api.getProject(projectId);
     applyDetail(detail, selectedShotId);
@@ -644,6 +653,9 @@ export function Workbench({ projectId }: { projectId: string }) {
               return outcome;
             }}
             onTTS={async (voice) => run("配音", () => ttsShot(voice))}
+            onRenderMedia={async () => {
+              run("渲染片段", () => renderMedia());
+            }}
             busy={!!busy}
           />
         </aside>

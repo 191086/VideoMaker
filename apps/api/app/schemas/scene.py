@@ -216,12 +216,21 @@ class ManimSpec(_Base):
 class VideoProps(BoxProps):
     """视频片段：Manim 数学动画，或媒体库 / 远程 URL 的视频。"""
 
-    src: str = Field(min_length=1)
+    # 省略时由服务端按 manim 模板渲染后回填；没有 manim 的视频必须自己给出 src。
+    src: str | None = Field(default=None, min_length=1)
     fit: Literal["contain", "cover"] = "contain"
     # 场景的 0 秒对应视频的第几秒。
     start_at: float = Field(default=0, ge=0, alias="startAt")
     # 带 manim 时由服务端渲染后回填 src；LLM 不需要自己找视频地址。
     manim: ManimSpec | None = None
+
+    @model_validator(mode="after")
+    def _require_source(self) -> VideoProps:
+        if not self.src and self.manim is None:
+            raise ValueError(
+                "video 元素必须有 src（media://key 或绝对 URL），或用 manim 指定要渲染的模板"
+            )
+        return self
 
 
 ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {

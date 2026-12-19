@@ -73,6 +73,8 @@ export const api = {
   // 同步接口：渲染静帧 + 多轮评审修改，真实模型下需要几分钟到十几分钟。
   aiRefineShot: (id: string) => request<RefineResult>(`/api/shots/${id}/ai-refine`, json({})),
   ttsShot: (id: string, voice?: string) => request<Shot>(`/api/shots/${id}/tts`, json(voice ? { voice } : {})),
+  // 渲染（或从缓存取）场景里带 manim 的视频片段；参数没变的片段不会重复渲染。
+  renderShotMedia: (id: string) => request<Shot>(`/api/shots/${id}/render-media`, { method: "POST" }),
 
   getRenderJob: (id: string) => request<RenderJob>(`/api/render-jobs/${id}`),
   downloadUrl: (jobId: string) => `${API_BASE}/api/render-jobs/${jobId}/download`,

@@ -46,6 +46,8 @@ interface InspectorProps {
   /** 视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。失败时抛错，由调用方提示。 */
   onAiRefine: () => Promise<RefineResult | null>;
   onTTS: (voice?: string) => Promise<void>;
+  /** 渲染场景里带 manim 的视频片段并回填 src（参数没变的片段直接命中缓存）。 */
+  onRenderMedia?: () => Promise<void>;
   busy: boolean;
 }
 
@@ -103,9 +105,11 @@ export function Inspector(props: InspectorProps) {
           </Alert>
         ) : null}
 
-        {shot.dsl_status === "error" && shot.dsl_errors ? (
+        {shot.dsl_errors ? (
           <Alert tone="error">
-            <div className="font-medium">AI 生成的场景未通过校验，已保留上一版本：</div>
+            <div className="font-medium">
+              {shot.dsl_status === "error" ? "AI 生成的场景未通过校验，已保留上一版本：" : "部分内容需要处理："}
+            </div>
             <ul className="mt-1 list-disc pl-4">
               {shot.dsl_errors.slice(0, 4).map((issue, i) => (
                 <li key={i}>
@@ -113,6 +117,12 @@ export function Inspector(props: InspectorProps) {
                 </li>
               ))}
             </ul>
+            {/* 片段渲染失败时分镜状态仍是 ok：保留在画面里的占位面板可以在这里重试。 */}
+            {shot.dsl_status !== "error" && props.onRenderMedia ? (
+              <Button size="sm" className="mt-2" loading={props.busy} disabled={props.busy} onClick={() => void props.onRenderMedia?.()}>
+                重新渲染片段
+              </Button>
+            ) : null}
           </Alert>
         ) : null}
 
@@ -138,6 +148,8 @@ export function Inspector(props: InspectorProps) {
                 onChangeProps={(next) => props.onChangeElementProps(element.id, next)}
                 onDelete={() => props.onDeleteElement(element.id)}
                 onChangeAnimations={props.onChangeAnimations}
+                onRenderMedia={props.onRenderMedia}
+                busy={props.busy}
                 onToggleLock={() => {
                   const locked = new Set(shot.locked_elements ?? []);
                   if (locked.has(element.id)) locked.delete(element.id);
@@ -746,6 +758,8 @@ interface ElementEditorProps {
   onChangeProps: (next: Record<string, unknown>) => void;
   onDelete: () => void;
   onChangeAnimations: (animations: unknown[]) => void;
+  onRenderMedia?: () => Promise<void>;
+  busy: boolean;
   onToggleLock: () => void;
 }
 
@@ -756,6 +770,8 @@ function ElementEditor({
   onChangeProps,
   onDelete,
   onChangeAnimations,
+  onRenderMedia,
+  busy,
   onToggleLock,
 }: ElementEditorProps) {
   const props = element.props as Record<string, unknown>;
@@ -776,6 +792,26 @@ function ElementEditor({
     try {
       const parsed: unknown = JSON.parse(animText);
       if (Array.isArray(parsed)) onChangeAnimations(parsed);
+    } catch {
+      // 保持原值，解析失败时不提交
+    }
+  };
+
+  // Manim 片段的参数：只填参数、不写代码；保存分镜时按新参数渲染（命中的缓存不会重渲染）。
+  const manim = element.type === "video" ? (props.manim as { template?: string; params?: Record<string, unknown> } | undefined) : undefined;
+  const [manimText, setManimText] = useState(() => JSON.stringify(manim?.params ?? {}, null, 2));
+  const [prevManimParams, setPrevManimParams] = useState(manim?.params);
+  if (prevManimParams !== manim?.params) {
+    setPrevManimParams(manim?.params);
+    setManimText(JSON.stringify(manim?.params ?? {}, null, 2));
+  }
+  const applyManimParams = () => {
+    if (!manim) return;
+    try {
+      const parsed: unknown = JSON.parse(manimText);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        onChangeProps({ ...props, manim: { template: manim.template, params: parsed } });
+      }
     } catch {
       // 保持原值，解析失败时不提交
     }
@@ -866,6 +902,24 @@ function ElementEditor({
             </Field>
           ) : null}
           <TextField label="标注 label" value={props.label} onChange={(v) => setProp("label", v)} />
+          {manim ? (
+            <div className="col-span-2 rounded-lg border border-line bg-panel p-2 text-xs">
+              <div className="mb-1 font-medium text-ink">Manim 动画片段</div>
+              <div className="text-muted">
+                模板：<span className="font-mono text-ink/80">{manim.template}</span>
+                {!props.src ? <span className="ml-2 text-danger">片段尚未渲染</span> : null}
+              </div>
+              <Field label="参数（JSON，失焦后应用）">
+                <Textarea rows={5} className="mt-1 font-mono text-[11px]" value={manimText} onChange={(e) => setManimText(e.target.value)} onBlur={applyManimParams} />
+              </Field>
+              <p className="mt-1 text-muted/70">保存分镜时按新参数渲染片段；渲染失败时画面里是占位面板，可在这里重试。</p>
+              {onRenderMedia ? (
+                <Button size="sm" className="mt-2" loading={busy} disabled={busy} onClick={() => void onRenderMedia()}>
+                  立即渲染片段
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <details className="mt-3" open>

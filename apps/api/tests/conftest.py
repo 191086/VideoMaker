@@ -12,10 +12,15 @@
 
 integration / e2e 需要本地 PostgreSQL（``scripts/services.sh start``），不可达时自动跳过。
 测试库与开发库在同一服务器，但库名固定为 ``videomaker_test``，每次会话重建，不会触碰开发数据。
-真实 LLM / edge-tts / Remotion 导出的全链路由 ``uv run python -m scripts.acceptance`` 做人工验收。
+对象存储（MinIO）与 Manim 渲染在所有测试里都换成内存 / 确定性假实现（见 ``isolated_media``）。
+真实 LLM / edge-tts / Manim / Remotion 导出的全链路由
+``uv run python -m scripts.acceptance`` 做人工验收。
 """
 
+import io
 import os
+from pathlib import Path
+from types import SimpleNamespace
 
 # 必须先于任何 app 导入：Settings 与 app.db.session 在导入时读取并缓存配置，
 # 而环境变量优先级高于 .env。
@@ -25,6 +30,7 @@ from collections.abc import AsyncIterator, Iterator  # noqa: E402
 
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
+from minio.error import S3Error  # noqa: E402
 from sqlalchemy import create_engine, make_url, text  # noqa: E402
 from sqlalchemy.exc import OperationalError  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine  # noqa: E402
@@ -55,6 +61,85 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 def _admin_engine(url):
     """连到维护库 postgres 的自动提交连接，用于建 / 删测试库。"""
     return create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+
+
+class MemoryStorage:
+    """内存版对象存储：集成 / e2e 测试不触碰 MinIO，接口与 app.services.storage.Storage 一致。"""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, tuple[bytes, str]] = {}
+
+    def ensure_bucket(self) -> None:
+        return None
+
+    def put_bytes(
+        self, key: str, data: bytes, content_type: str = "application/octet-stream"
+    ) -> str:
+        self.objects[key] = (data, content_type)
+        return key
+
+    def put_file(self, key: str, path, content_type: str = "application/octet-stream") -> str:
+        return self.put_bytes(key, Path(path).read_bytes(), content_type)
+
+    def get_bytes(self, key: str) -> bytes:
+        if key not in self.objects:
+            raise S3Error(None, "NoSuchKey", "The specified key does not exist.", key, "", "")
+        return self.objects[key][0]
+
+    def open_stream(self, key: str, *, offset: int = 0, length: int | None = None):
+        data = self.get_bytes(key)
+        return io.BytesIO(data[offset : None if length is None else offset + length])
+
+    def stat(self, key: str):
+        if key not in self.objects:
+            raise S3Error(None, "NoSuchKey", "The specified key does not exist.", key, "", "")
+        return SimpleNamespace(size=len(self.objects[key][0]))
+
+    def exists(self, key: str) -> bool:
+        return key in self.objects
+
+
+_STORAGE_MODULES = (
+    "app.api.media",
+    "app.api.render_jobs",
+    "app.api.shots",
+    "app.main",
+    "app.services.render",
+    "app.workers.tasks.export",
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_media(monkeypatch) -> MemoryStorage:
+    """任何测试都不真正运行 Manim、不触碰 MinIO：对象存储换成内存实现，Manim 渲染换成确定性假实现。
+
+    与 LLM_PROVIDER=mock 同一规则——Manim 渲染与对象存储是外部环节，由人工验收覆盖。
+    假渲染保留真实的 key 计算（clip_key）并把片段写进内存存储，所以「参数没变不重复渲染」
+    「导出前安装媒体」这些逻辑仍然被测到；需要验证真实渲染编排的测试
+    （tests/unit/test_manim.py）会把渲染换回原实现并伪造子进程。
+    """
+    import importlib
+
+    from app.services import manim as manim_service
+
+    storage = MemoryStorage()
+    for module_name in _STORAGE_MODULES:
+        monkeypatch.setattr(importlib.import_module(module_name), "get_storage", lambda: storage)
+    monkeypatch.setattr(manim_service, "get_storage", lambda: storage)
+
+    def fake_render(name, params, duration, style):
+        key = manim_service.clip_key(name, params, duration, style)
+        storage.put_bytes(key, b"\x00\x00\x00\x18ftypmp42fake", "video/mp4")
+        return manim_service.ManimClip(
+            key=key,
+            src=f"{manim_service.MEDIA_SCHEME}{key}",
+            duration=manim_service._normalize_duration(name, duration),
+            width=1280,
+            height=720,
+        )
+
+    monkeypatch.setattr(manim_service, "render_clip", fake_render)
+    return storage
 
 
 @pytest.fixture(scope="session")

@@ -134,6 +134,22 @@ class StoryboardRequest(BaseModel):
     regenerate: bool = False
 
 
+class ManimRenderRequest(BaseModel):
+    """按内置模板渲染一段 Manim 片段。参数按模板的参数 Schema 校验。"""
+
+    template: str = Field(min_length=1)
+    params: dict = Field(default_factory=dict)
+    duration: float | None = Field(default=None, ge=1, le=120)
+
+
+class ManimClipOut(BaseModel):
+    key: str
+    src: str
+    duration: float
+    width: int
+    height: int
+
+
 # ---------------------------------------------------------------------------
 # Render job / meta
 # ---------------------------------------------------------------------------

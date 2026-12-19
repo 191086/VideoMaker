@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     render_concurrency: int = 4
     render_timeout: int = 1800
 
+    # Manim 模板片段：渲染质量（low 480p / medium 720p / high 1080p）、单次渲染超时（秒）。
+    manim_quality: str = "medium"
+    manim_timeout: int = 180
+    uv_bin: str = "uv"
+
     @property
     def repo_root(self) -> Path:
         return _REPO_ROOT

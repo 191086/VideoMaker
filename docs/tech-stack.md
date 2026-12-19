@@ -67,7 +67,7 @@ flowchart TB
 | 公式 | KaTeX | 0.19.1 | 同步渲染、体积小，预览与成片一致；`formula` 元素写 LaTeX 源码 |
 | DSL 校验 | zod | 4.6.7 | Scene DSL Schema 与 TS 类型单一来源 |
 | 视频合成 | Remotion | 4.0.550 | 组合 `Scene`，`calculateMetadata` 从 DSL 推导尺寸/时长 |
-| 数学动画 | Manim CE | 0.22.1 | 产物作为素材嵌入场景，不维护第二套动画实现 |
+| 数学动画 | Manim CE | 0.22.1 | 内置参数化模板渲染成片段，经 `video` 元素作为素材嵌入场景；不执行任意代码、不依赖 LaTeX |
 | 视频处理 | FFmpeg | 7.1.1（brew） | 编码、混音、字幕烧录 |
 | 矢量渲染依赖 | Cairo / Pango | 1.18.4 / 1.56.3（brew） | Manim / pycairo 运行时依赖 |
 | 后端语言 | Python | 3.12（uv 管理） | `apps/api/.python-version` |
@@ -172,7 +172,8 @@ scripts/services.sh stop     # 停止服务
 3. **Remotion 接入后端**：Celery 任务 `videomaker.export_project` 逐分镜调用 Remotion CLI（`apps/render`，props 含 scene / audioSrc / subtitles），FFmpeg concat 拼接；分镜片段按内容哈希缓存在 `renders/shots/`，实现局部重渲。
 4. **shadcn 在线初始化失败**：`shadcn init` 对 `ui.shadcn.com` 的请求在当前网络下超时，已手工落地等价配置（`components.json`、`src/lib/utils.ts`、`globals.css` 主题）。工作台 UI 目前是手写 Tailwind 组件；后续 `shadcn add <component>` 需要网络可达。
 5. **ESLint peer 警告**：`eslint-config-next@16.5.2` 的 peer 声明未覆盖 ESLint 10（create-next-app 模板自带），仅警告，不影响 lint。
-6. **Manim 上游警告**：`screeninfo 0.8.1` 在 Python 3.12 下有一条 `DeprecationWarning`，不影响渲染。Manim 已可运行，尚未接入场景管线（按 PRD 作为素材嵌入）。
+6. **Manim 上游警告**：`screeninfo 0.8.1` 在 Python 3.12 下有一条 `DeprecationWarning`，不影响渲染。
+   **Manim 作为素材源**（PRD 第一阶段「Manim 接入」）：场景通过 `video` 元素的 `manim: {template, params}` 引用内置模板（`apps/api/manim_templates/`，每个文件一个 `Template` 场景，参数经环境变量 `VM_PARAMS` / `VM_COLORS` 传入）。`app/services/manim.py` 只执行仓库内的参数化模板——LLM 与用户只填参数，不能提交任意代码；渲染在独立进程组里运行（`start_new_session`，超时整组 `SIGKILL`，带 `RLIMIT_CPU`），产物按内容哈希缓存到 MinIO（`manim/<模板>/<hash>.mp4`），哈希由模板源码、规范化参数、时长、质量与配色决定。`prepare_scene_media` 在每条落库路径（分镜生成、保存、AI 修改、视觉自检）前回填 `src`；单个片段失败只写 `dsl_errors`（元素保持原样，渲染成占位面板），不阻塞分镜。模板只用 Pango `Text` 排版、不依赖 LaTeX（Manim 自带的刻度数字与 `DecimalNumber` 走 LaTeX，模板里一律关掉）。
 7. **链式 move**：动画按 start 升序从当前状态插值，首尾相接的 move 可链式衔接；重叠动画以后开始者为准（近似）。
 8. **公式渲染**：`formula` 使用 KaTeX 排版 LaTeX（PRD 第一阶段的「出版级公式排版」）；不带 LaTeX 特征的历史 Unicode 公式仍走纯文本路径，`tokens` 的 `font.math` 字体栈只用于后者。
 9. **图片与视频元素**：`image` 通过 SVG `<image>` 加载 `media://` 引用或远程 URL，Remotion 不会自动等待图片加载完成，正式使用前需接入 `delayRender`。`video` 不画在 SVG 里（Remotion 不支持原生 `<video>` 的确定性逐帧）。`SceneRenderer` 把视频交给宿主注入的 `videoRenderer`，画在 SVG 下方的视频层，位置由 `video.ts` 的 `videoOverlayBox` 换算（与 SVG 元素的 `translate(cx cy) scale(s) translate(-w/2 -h/2)` 对应）；SVG 在该模式下是定位元素，否则会被绝对定位的视频层盖住。画布预览用 `HtmlVideo`（跟随场景时间轴播放 / 暂停），成片用 `OffthreadVideo`。`media://key` 在预览解析到 `/api/media/{key}`，在成片解析到 `staticFile("media/<mediaFileName(key)>")`——导出任务 `install_media_for_render` 负责把对象放到那里。
