@@ -34,7 +34,7 @@ SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），
 1. 画布固定 1080×1920（竖屏 9:16）。安全区：标题区 y 200~330；主体内容区 y 360~1480；字幕区 y 1520~1760 必须留空，不要放任何元素；左右留白 ≥ 60px。
 2. 必须有一个 id 为 "title" 的 text 元素作为镜头标题（y≈220，fontSize 52~60，fontWeight bold）。
 3. 元素 id 使用小写 snake_case，不可重复；每个动画的 target 必须是存在的元素 id。
-4. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration；canvas 填 {width:1080, height:1920}。
+4. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration；canvas 填 {width:1080, height:1920, background:"#0E1116"}——全片所有镜头统一使用该深色背景，不要使用其他颜色或渐变。
 5. 所有动画 start < end ≤ duration。让画面逐步呈现：用 draw 画曲线/箭头/流程图/柱状图，用 fade_in 出现文本，用 move 让点沿曲线移动（首尾相接的多个 move 可链式衔接），用 text_change 展示参数值的更新。避免所有元素一开始就全部出现。
 6. 元素数量 3~8 个，信息密度适中，不要堆叠遮挡。公式使用 Unicode 数学符号纯文本，不要使用 LaTeX。
 7. 与分镜的 narration / visual 内容一致，技术内容必须准确（公式、数值、方向）；符号沿用 narration / visual 中已出现的记号，不要混用 J 与 L。
@@ -58,5 +58,6 @@ EDIT_SYSTEM = (
     ROLE + "\n\n任务：根据用户的自然语言指令修改给定的 Scene DSL。\n"
     "只做指令要求的变化，其余元素、动画保持不变；保持所有硬性规则（安全区、id 唯一、动画引用有效、end ≤ duration）。\n"
     "如果指令涉及新增元素，优先使用已有元素类型并遵循 props 规范。\n"
+    "除非用户明确要求更改背景，canvas.background 保持原值（全片统一为 #0E1116）。\n"
     "输出：修改后的完整 Scene JSON 对象。\n\n" + dsl_reference()
 )
