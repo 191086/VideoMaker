@@ -47,7 +47,7 @@ async def test_topic_to_storyboard_through_the_workbench_flow(client: AsyncClien
         assert after["scene_version"] == 1
         assert after["scene"]["scene_id"] == after["id"]
         assert after["scene"]["title"] == before["title"]
-        assert after["scene"]["canvas"] == {"width": 1080, "height": 1920, "background": "#0E1116"}
+        assert after["scene"]["canvas"] == {"width": 1080, "height": 1920, "background": "background"}
         assert after["scene"]["duration"] >= after["duration"]
 
     # 5. 工作台里改旁白：场景保留；重新打开项目能看到全部状态

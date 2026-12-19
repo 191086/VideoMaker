@@ -11,27 +11,59 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_validator,
     model_validator,
 )
 
+from app.core.tokens import (
+    color_token_help,
+    design_tokens,
+    is_color_value,
+    is_type_token,
+    type_token_help,
+)
 from app.schemas.issues import SceneIssue
 
-DSL_VERSION = "1.1"
-CANVAS_WIDTH = 1080
-CANVAS_HEIGHT = 1920
+DSL_VERSION = "1.2"
+CANVAS_WIDTH = design_tokens()["canvas"]["width"]
+CANVAS_HEIGHT = design_tokens()["canvas"]["height"]
 
 Easing = Literal["linear", "ease_in", "ease_out", "ease_in_out"]
 FontWeight = Literal["normal", "medium", "bold"]
 Align = Literal["left", "center", "right"]
 TransitionType = Literal["none", "fade", "slide", "wipe"]
+# 可选项必须与 design-tokens.json 的 palettes / motion / density 键一致，
+# 由 tests/unit/test_tokens.py 守护。
 StylePalette = Literal["emerald", "blue", "violet", "amber"]
 MotionType = Literal["calm", "normal", "energetic"]
+Density = Literal["compact", "normal", "comfortable"]
+
+
+def _require_color_value(value: str) -> str:
+    if not is_color_value(value):
+        raise ValueError(
+            f'颜色 "{value}" 无效：请使用设计令牌名（{color_token_help()}）或 #RRGGBB 色值'
+        )
+    return value
+
+
+def _check_font_size(value: Any) -> Any:
+    if isinstance(value, str) and not is_type_token(value):
+        raise ValueError(f'字号 "{value}" 无效：请使用字阶令牌（{type_token_help()}）或正数像素值')
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value <= 0:
+        raise ValueError(f"字号必须大于 0，收到 {value}")
+    return value
+
+
+# 颜色：设计令牌名（如 "accent"）或十六进制色值；渲染时由 SceneRenderer 解析。
+ColorValue = Annotated[str, StringConstraints(min_length=1), AfterValidator(_require_color_value)]
 
 
 class _Base(BaseModel):
@@ -54,18 +86,24 @@ class BoxProps(_Base):
     y: float
     width: float = Field(gt=0)
     height: float = Field(gt=0)
-    stroke: str | None = None
-    fill: str | None = None
+    stroke: ColorValue | None = None
+    fill: ColorValue | None = None
     stroke_width: float | None = Field(default=None, gt=0, alias="strokeWidth")
     opacity: float | None = Field(default=None, ge=0, le=1)
     label: str | None = None
     text: str | None = None
-    font_size: float | None = Field(default=None, gt=0, alias="fontSize")
+    # 字号：字阶令牌名（跟随项目字号缩放）或具体像素值。
+    font_size: float | str | None = Field(default=None, alias="fontSize")
     font_weight: FontWeight | None = Field(default=None, alias="fontWeight")
-    color: str | None = None
+    color: ColorValue | None = None
     align: Align | None = None
     valign: Literal["top", "middle", "bottom"] | None = None
     radius: float | None = None
+
+    @field_validator("font_size")
+    @classmethod
+    def _validate_font_size(cls, value: Any) -> Any:
+        return _check_font_size(value)
 
 
 class TextProps(BoxProps):
@@ -89,7 +127,7 @@ class ArrowProps(_Base):
     y1: float
     x2: float
     y2: float
-    stroke: str | None = None
+    stroke: ColorValue | None = None
     stroke_width: float | None = Field(default=None, gt=0, alias="strokeWidth")
     opacity: float | None = Field(default=None, ge=0, le=1)
     label: str | None = None
@@ -145,7 +183,7 @@ class BarChartProps(BoxProps):
 
 class MatrixProps(BoxProps):
     values: list[list[float]] = Field(min_length=1)
-    bracket_color: str | None = Field(default=None, alias="bracketColor")
+    bracket_color: ColorValue | None = Field(default=None, alias="bracketColor")
 
 
 class ImageProps(BoxProps):
@@ -343,7 +381,7 @@ class TokenAttentionSlots(_Base):
 
 class _LayoutBase(_Base):
     archetype: str
-    density: Literal["compact", "normal", "comfortable"] = "normal"
+    density: Density = "normal"
 
 
 class HeroStatementLayout(_LayoutBase):
@@ -389,7 +427,8 @@ Layout = Annotated[
 class Canvas(_Base):
     width: float = Field(gt=0)
     height: float = Field(gt=0)
-    background: str = "#0E1116"
+    # 背景色：设计令牌名或色值。默认跟随令牌 background。
+    background: ColorValue = "background"
 
 
 class Transition(_Base):
@@ -410,7 +449,8 @@ class Element(_Base):
 
 
 class SceneModel(_Base):
-    dsl_version: Literal["1.0", "1.1"] = "1.1"
+    # 兼容历史场景的 1.0 / 1.1；解析后统一归一化为当前版本。
+    dsl_version: Literal["1.0", "1.1", "1.2"] = "1.2"
     scene_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     duration: float = Field(gt=0)
@@ -426,7 +466,7 @@ class SceneModel(_Base):
     @classmethod
     def _normalize_version(cls, value: Any) -> Any:
         """历史 1.0 场景在解析后统一归一化为当前版本。"""
-        return DSL_VERSION if value in (None, "1.0", "1.1") else value
+        return DSL_VERSION if value in (None, "1.0", "1.1", "1.2") else value
 
 
 # ---------------------------------------------------------------------------

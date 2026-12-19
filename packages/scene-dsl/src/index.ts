@@ -38,3 +38,20 @@ export type {
   StylePreset,
   TransitionType,
 } from "./schema";
+export {
+  DESIGN_TOKENS,
+  COLOR_TOKEN_NAMES,
+  TYPE_TOKEN_NAMES,
+  PALETTE_NAMES,
+  isColorToken,
+  isTypeToken,
+  isColorValue,
+} from "./tokens";
+export type {
+  AccentRole,
+  ColorTokenName,
+  DensityPresetName,
+  MotionPresetName,
+  PaletteName,
+  TypeTokenName,
+} from "./tokens";

@@ -138,36 +138,41 @@ async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
 
 
 async def apply_style_preset(db, project_id: str) -> Project:
-    """把项目级 style_preset 重新应用到所有带 layout 的分镜。
+    """把项目级 style_preset 重新应用到全部分镜。
 
-    只替换由原型生成的元素，保留已有动画与用户手动添加的绝对坐标元素；
-    没有原始 layout 的旧场景跳过。
+    - 带原始 layout 的分镜：重新物化，让字号缩放与动效强度烙入的几何与动画时间跟着更新；
+     物化输出的颜色与字号是令牌引用，渲染时按新的配色解析。
+    - 没有原始 layout 的场景（绝对坐标 / AI 修改过的）：只更新 style，
+      令牌引用的元素与组件的默认颜色会跟随新预设；历史场景里显式写死的色值保持不变。
+    用户手动添加的绝对坐标元素与已有动画保留。
     """
     project = await get_project(db, project_id, with_shots=True)
     if not project.style_preset:
         raise ValueError("项目还没有样式预设")
     for shot in project.shots:
-        if not shot.layout:
-            continue
         base = dict(shot.scene or {})
+        if not shot.layout and base.get("style") == project.style_preset:
+            # 没有原始 layout 且预设未变：没有可重新物化的内容，令牌引用早已按该预设解析。
+            continue
         base.setdefault("scene_id", shot.id)
         base.setdefault("title", shot.title)
         base.setdefault("duration", shot.duration)
         base.setdefault(
             "canvas",
-            {"width": CANVAS_WIDTH, "height": CANVAS_HEIGHT, "background": "#0E1116"},
+            {"width": CANVAS_WIDTH, "height": CANVAS_HEIGHT, "background": "background"},
         )
         base["style"] = project.style_preset
-        try:
-            elements, default_animations = materialize_layout(
-                shot.layout, scene_title=shot.title, style=project.style_preset
-            )
-        except (KeyError, TypeError, ValueError) as error:
-            logger.warning("分镜 %s 应用样式失败：%s", shot.id, error)
-            continue
-        animations = base.get("animations") or default_animations
-        candidate = {**base, "elements": elements, "animations": animations}
-        validation = validate_scene(candidate)
+        if shot.layout:
+            try:
+                elements, default_animations = materialize_layout(
+                    shot.layout, scene_title=shot.title, style=project.style_preset
+                )
+            except (KeyError, TypeError, ValueError) as error:
+                logger.warning("分镜 %s 应用样式失败：%s", shot.id, error)
+                continue
+            animations = base.get("animations") or default_animations
+            base = {**base, "elements": elements, "animations": animations}
+        validation = validate_scene(base)
         if not validation.success:
             logger.warning(
                 "分镜 %s 应用样式后校验失败：%s",

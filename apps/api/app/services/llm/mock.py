@@ -9,7 +9,7 @@ import copy
 import re
 from collections.abc import Sequence
 
-CANVAS = {"width": 1080, "height": 1920, "background": "#0E1116"}
+CANVAS = {"width": 1080, "height": 1920, "background": "background"}
 
 _CURVE_POINTS = [
     {"x": -5, "y": 15.4},

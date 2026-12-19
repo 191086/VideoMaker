@@ -51,7 +51,7 @@ async def test_director_produces_valid_scenes_for_every_variant(director: Direct
         assert result.success, result.issues
         assert result.scene["scene_id"] == shot["id"]
         assert result.scene["duration"] >= shot["duration"]
-        assert result.scene["canvas"] == {"width": 1080, "height": 1920, "background": "#0E1116"}
+        assert result.scene["canvas"] == {"width": 1080, "height": 1920, "background": "background"}
 
 
 async def test_edit_keeps_scene_valid(director: Director) -> None:

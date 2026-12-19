@@ -39,11 +39,82 @@ def test_valid_scene_is_normalized_with_defaults() -> None:
     result = validate_scene(_scene())
     assert result.success, result.issue_lines()
     scene = result.scene
-    assert scene["dsl_version"] == "1.1"
-    assert scene["canvas"]["background"] == "#0E1116"
+    assert scene["dsl_version"] == "1.2"
+    # 背景默认跟随设计令牌，而不是写死的色值。
+    assert scene["canvas"]["background"] == "background"
     assert scene["animations"][0]["easing"] == "ease_in_out"
     # 默认值被补齐
     assert scene["elements"][1]["props"]["smooth"] is False
+
+
+def test_color_and_font_size_accept_design_tokens() -> None:
+    scene = _scene()
+    scene["canvas"]["background"] = "background"
+    scene["elements"][0]["props"].update({"color": "accent", "fontSize": "title"})
+    scene["elements"][1]["props"].update({"stroke": "warm", "fill": "#34D399"})
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    # 令牌名原样保留：渲染时才按场景的样式预设解析。
+    assert result.scene["elements"][0]["props"] == {
+        "x": 80,
+        "y": 220,
+        "width": 920,
+        "height": 90,
+        "text": "你好",
+        "color": "accent",
+        "fontSize": "title",
+    }
+    assert result.scene["elements"][1]["props"]["stroke"] == "warm"
+    assert result.scene["elements"][1]["props"]["fill"] == "#34D399"
+
+
+def test_unknown_color_token_is_rejected_with_token_list() -> None:
+    scene = _scene()
+    scene["elements"][0]["props"]["color"] = "red-ish"
+    result = validate_scene(scene)
+    assert not result.success
+    issue = next(i for i in result.issues if i.path == "elements[0].props.color")
+    assert "red-ish" in issue.message and "accent" in issue.message and "#RRGGBB" in issue.message
+
+    # CSS 颜色单词与 rgb() 不在契约内：LLM 必须落到令牌或十六进制色值。
+    scene["elements"][0]["props"]["color"] = "rgb(255, 0, 0)"
+    assert not validate_scene(scene).success
+
+
+def test_unknown_type_token_is_rejected() -> None:
+    scene = _scene()
+    scene["elements"][0]["props"]["fontSize"] = "huge"
+    result = validate_scene(scene)
+    assert not result.success
+    issue = next(i for i in result.issues if i.path == "elements[0].props.fontSize")
+    assert "huge" in issue.message and "title" in issue.message
+
+    scene["elements"][0]["props"]["fontSize"] = 0
+    assert not validate_scene(scene).success
+
+
+def test_matrix_bracket_color_accepts_tokens_and_keywords() -> None:
+    scene = _scene()
+    scene["elements"].append(
+        {
+            "id": "m",
+            "type": "matrix",
+            "props": {
+                "x": 80,
+                "y": 400,
+                "width": 400,
+                "height": 200,
+                "values": [[1, 0], [0, 1]],
+                "bracketColor": "muted",
+                "stroke": "none",
+            },
+        }
+    )
+    assert validate_scene(scene).success
+    scene["elements"][2]["props"]["bracketColor"] = "not-a-color"
+    result = validate_scene(scene)
+    assert not result.success
+    assert any(i.path == "elements[2].props.bracketColor" for i in result.issues)
 
 
 def test_unknown_element_type_reports_path() -> None:

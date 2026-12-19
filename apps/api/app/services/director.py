@@ -149,7 +149,7 @@ def _normalize_scene(
     canvas = dict(scene.get("canvas") or {})
     canvas["width"] = CANVAS_WIDTH
     canvas["height"] = CANVAS_HEIGHT
-    canvas.setdefault("background", "#0E1116")
+    canvas.setdefault("background", "background")
     scene["canvas"] = canvas
 
     max_end = max(
