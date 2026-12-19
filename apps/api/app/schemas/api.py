@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.scene import ANIMATION_TYPES, ELEMENT_TYPES
+from app.core.plan import (
+    MAX_LIST_ITEMS,
+    MAX_OUTLINE_ITEMS,
+    MAX_TARGET_DURATION,
+    MIN_TARGET_DURATION,
+    PlanSection,
+    normalize_plan,
+)
+from app.schemas.scene import ANIMATION_TYPES, ELEMENT_TYPES, TransitionType
 
 
 class _ORM(BaseModel):
@@ -26,12 +35,43 @@ class ProjectCreate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
 
 
+class PlanOutlineItem(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    goal: str = Field(default="", max_length=400)
+
+
+class PlanIn(BaseModel):
+    """视频策划（PRD §5.2.2）。八项里的「目标受众」是项目字段（audience），其余七项在这里。"""
+
+    title: str = Field(default="", max_length=120)
+    core_points: list[Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=list, max_length=MAX_LIST_ITEMS
+    )
+    narrative_logic: str = Field(default="", max_length=2000)
+    outline: list[PlanOutlineItem] = Field(default_factory=list, max_length=MAX_OUTLINE_ITEMS)
+    target_duration: int = Field(default=60, ge=MIN_TARGET_DURATION, le=MAX_TARGET_DURATION)
+    visual_suggestions: list[Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=list, max_length=MAX_LIST_ITEMS
+    )
+    hook: str = Field(default="", max_length=500)
+
+
+class PlanRequest(BaseModel):
+    """生成策划的请求：不带 section 时生成完整策划，带 section 时只重新生成这一部分。"""
+
+    section: PlanSection | None = None
+    target_duration: int | None = Field(
+        default=None, ge=MIN_TARGET_DURATION, le=MAX_TARGET_DURATION
+    )
+
+
 class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     topic: str | None = Field(default=None, min_length=1, max_length=500)
     audience: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=2000)
     style_preset: dict | None = None
+    plan: PlanIn | None = None
 
 
 class ShotOut(_ORM):
@@ -41,6 +81,9 @@ class ShotOut(_ORM):
     title: str
     narration: str
     visual: str
+    key_message: str | None
+    transition: str | None
+    components: list | None
     duration: float
     scene: dict | None
     layout: dict | None
@@ -103,6 +146,12 @@ class ProjectOut(_ORM):
     created_at: datetime
     updated_at: datetime
 
+    @field_validator("plan")
+    @classmethod
+    def _fill_plan_fields(cls, value: dict | None) -> dict | None:
+        # 字段补全之前生成的策划只有旧字段：读到时补齐，前端与脚本生成不必再对缺字段做防御。
+        return normalize_plan(value) if value is not None else None
+
 
 class ProjectDetail(ProjectOut):
     shots: list[ShotOut]
@@ -125,6 +174,8 @@ class ShotUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     narration: str | None = Field(default=None, max_length=2000)
     visual: str | None = Field(default=None, max_length=2000)
+    key_message: str | None = Field(default=None, max_length=300)
+    transition: TransitionType | None = None
     duration: float | None = Field(default=None, gt=0, le=120)
     scene: dict | None = None
     layout: dict | None = None

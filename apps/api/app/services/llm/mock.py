@@ -523,18 +523,68 @@ class MockLLMClient:
                     {"title": "过程演示", "goal": "动画展示每一步的参数变化"},
                     {"title": "小结", "goal": "总结要点并给出实践建议"},
                 ],
-                "target_duration": int(payload.get("target_duration", 60)),
+                "target_duration": int(payload.get("target_duration") or 60),
+                "narrative_logic": (
+                    "先用一个直观例子说明为什么需要它，再给出核心公式与直觉解释；"
+                    "随后用动画逐步演示执行过程，最后总结要点与实践建议。"
+                ),
+                "visual_suggestions": [
+                    "问题引入：损失曲面上的小球停在半山腰，说明「为什么要往低处走」",
+                    "核心原理：在坐标系上画出损失曲线，标注当前点与负梯度方向",
+                    "过程演示：用 Manim 动画片段展示参数沿曲面逐步下降",
+                    "小结：用一张流程图收束「初始化 → 计算梯度 → 更新 → 判断收敛」",
+                ],
+                "hook": (
+                    "开场画面：损失曲面上的小球停在半山腰，字幕「为什么不直接走到最低点？」；"
+                    "第一句话：如果损失是一个山谷，该往哪走？"
+                ),
             }
+
+        if task == "plan_section":
+            # 只重写指定部分，并且和初版内容明显不同，便于在界面上看出「这一部分换了」。
+            section = str(payload.get("section", ""))
+            topic = str(payload.get("topic", "算法主题"))
+            rewritten = {
+                "title": f"{topic}：三个问题带你走通全流程",
+                "core_points": [
+                    f"{topic}在什么场景下非用不可",
+                    "一句话说清它的核心公式",
+                    f"用一个完整例子演示{topic}的每一步",
+                    "学习率、初始化这些细节怎么选",
+                ],
+                "narrative_logic": (
+                    "从三个常见困惑出发逐个解答，每个困惑配一个画面证据，"
+                    "最后用一张图把全部要点串起来。"
+                ),
+                "outline": [
+                    {"title": "困惑一", "goal": "为什么朴素做法不够用"},
+                    {"title": "困惑二", "goal": "核心公式在说什么"},
+                    {"title": "困惑三", "goal": "每一步具体怎么算"},
+                    {"title": "串起来", "goal": "一张图回顾全部要点"},
+                ],
+                "visual_suggestions": [
+                    "困惑一：左右对比两栏，朴素做法与改进做法的结果并排",
+                    "困惑二：把公式拆成三个色块逐块高亮",
+                    "串起来：一张总览流程图，逐个节点点亮",
+                ],
+                "hook": (
+                    "开场画面：先给出一个「反直觉」的失败结果；"
+                    "第一句话：这个结果为什么和直觉不一样？"
+                ),
+            }
+            return {section: rewritten[section]}
 
         if task == "script":
             topic = str(payload.get("topic", "算法主题"))
             plan = payload.get("plan") or {}
-            target = int(payload.get("target_duration", 60))
+            target = int(payload.get("target_duration") or 60)
             shots = [
                 (
                     "问题引入",
                     f"为什么我们需要{topic}？先看一个直观的例子。",
                     "标题 + 核心问题文本",
+                    f"{topic}用来在一片参数空间里找到损失更小的点",
+                    "fade",
                     8,
                     ["text"],
                 ),
@@ -542,6 +592,8 @@ class MockLLMClient:
                     "核心原理",
                     f"{topic}的核心可以用一个简洁的公式来表达。",
                     "公式 + 坐标系",
+                    "每一步都沿负梯度方向更新参数",
+                    "slide",
                     10,
                     ["formula", "coordinate_system"],
                 ),
@@ -549,6 +601,8 @@ class MockLLMClient:
                     "过程演示",
                     "跟随动画，看看参数是如何一步步逼近最优解的。",
                     "梯度下降的 Manim 动画片段 + 更新公式",
+                    "步长（学习率）决定每一步走多远",
+                    "slide",
                     12,
                     ["video", "manim", "formula"],
                 ),
@@ -556,6 +610,8 @@ class MockLLMClient:
                     "迭代流程",
                     "每一次迭代都遵循同样的流程，直到满足停止条件。",
                     "流程图",
+                    "每一轮迭代：算梯度 → 更新 → 判断收敛",
+                    "none",
                     10,
                     ["flowchart"],
                 ),
@@ -563,6 +619,8 @@ class MockLLMClient:
                     "效果观察",
                     "随着迭代进行，损失持续下降并逐渐收敛。",
                     "柱状图 + 矩阵",
+                    "损失随迭代下降并逐渐收敛",
+                    "wipe",
                     10,
                     ["bar_chart", "matrix"],
                 ),
@@ -570,6 +628,8 @@ class MockLLMClient:
                     "小结",
                     f"掌握{topic}的关键是理解更新方向与步长的权衡。",
                     "总结文本",
+                    "更新方向与步长的权衡是收敛速度的关键",
+                    "fade",
                     max(6, target - 50),
                     ["text"],
                 ),
@@ -581,10 +641,14 @@ class MockLLMClient:
                         "title": title,
                         "narration": narration,
                         "visual": visual,
+                        "key_message": key_message,
+                        "transition": transition,
                         "duration": duration,
                         "components": components,
                     }
-                    for title, narration, visual, duration, components in shots
+                    for title, narration, visual, key_message, transition, duration, components in (
+                        shots
+                    )
                 ],
             }
 

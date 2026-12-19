@@ -18,25 +18,29 @@ import {
 import { ApiError, api, assetUsagesOf, type ShotUpdateBody } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
-import type { Asset, ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
+import type { Asset, Project, ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
 import { AssetsPanel, type AssetUpload } from "./assets-panel";
+import { PlanDialog, PlanSummary } from "./plan-dialog";
 import { Inspector } from "./inspector";
 import { ScenePlayer } from "./scene-player";
 import { ShotList } from "./shot-list";
 
 type ShotPatch = Partial<
-  Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "layout" | "locked_elements" | "subtitles">
+  Pick<
+    Shot,
+    "title" | "narration" | "visual" | "key_message" | "transition" | "duration" | "scene" | "layout" | "locked_elements" | "subtitles"
+  >
 > &
   Pick<ShotUpdateBody, "history_action" | "history_label">;
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
-/** 左栏在分镜列表与素材面板之间切换。 */
-type SidebarTab = "shots" | "assets";
+/** 左栏在分镜列表、素材面板与策划摘要之间切换。 */
+type SidebarTab = "shots" | "assets" | "plan";
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
@@ -60,6 +64,8 @@ function labelForPatch(patch: ShotPatch): string {
   if (patch.title !== undefined) labels.push("标题");
   if (patch.narration !== undefined) labels.push("旁白");
   if (patch.visual !== undefined) labels.push("画面描述");
+  if (patch.key_message !== undefined) labels.push("核心知识点");
+  if (patch.transition !== undefined) labels.push("转场");
   if (patch.duration !== undefined) labels.push("时长");
   if (patch.subtitles !== undefined) labels.push("字幕");
   if (patch.layout !== undefined && patch.scene === undefined) labels.push("布局");
@@ -77,6 +83,8 @@ function shotPatch(shot: Shot, navigation: HistoryNavigation | null = null): Sho
     title: shot.title,
     narration: shot.narration,
     visual: shot.visual,
+    key_message: shot.key_message,
+    transition: shot.transition,
     duration: shot.duration,
     scene: shot.scene,
     layout: shot.layout,
@@ -115,7 +123,7 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [sceneIssuesBlocking, setSceneIssuesBlocking] = useState(false);
   const [job, setJob] = useState<RenderJob | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [showPlan, setShowPlan] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   const [showStyle, setShowStyle] = useState(false);
   // 素材库（项目级）。上传不占用全局 busy：大文件要传一会儿，期间照样能编辑分镜。
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("shots");
@@ -595,17 +603,24 @@ export function Workbench({ projectId }: { projectId: string }) {
     api.reorderShots(projectId, next.map((s) => s.id)).catch((err: unknown) => setError(describeError(err)));
   };
 
+  /** 策划生成或保存之后：合入服务端返回的项目字段，分镜以工作台为准。 */
+  const mergeProject = useCallback(
+    (next: Project) => setProject((prev) => (prev ? { ...prev, ...next, shots: prev.shots } : prev)),
+    [],
+  );
+
   const generatePlan = () =>
     run("生成策划", async () => {
-      const updated = await api.generatePlan(projectId);
-      setProject((prev) => (prev ? { ...prev, ...updated, shots: prev.shots } : prev));
-      setShowPlan(true);
+      mergeProject(await api.generatePlan(projectId));
+      setPlanOpen(true);
     });
 
   const generateScript = () =>
     run("生成脚本", async () => {
       if (shots.length > 0 && !window.confirm("重新生成脚本会替换当前全部分镜（含场景与配音），继续？")) return;
       applyDetail(await api.generateScript(projectId));
+      // 新分镜在左栏的列表里：从策划页签点过来的人要能马上看到结果。
+      setSidebarTab("shots");
     });
 
   const generateStoryboard = () =>
@@ -613,6 +628,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       const allOk = shots.length > 0 && shots.every((s) => s.dsl_status === "ok" && s.scene);
       if (allOk && !window.confirm("所有分镜都已有场景，重新生成会覆盖现有场景，继续？")) return;
       applyDetail(await api.generateStoryboard(projectId, allOk));
+      setSidebarTab("shots");
     });
 
   const generateTTS = () =>
@@ -679,7 +695,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             ↷
           </Button>
           <span className="mx-1 h-5 w-px bg-line" />
-          <Button size="sm" variant="ghost" onClick={() => setShowPlan((v) => !v)}>
+          <Button size="sm" variant="ghost" onClick={() => setPlanOpen(true)}>
             策划
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setShowStyle((v) => !v)}>
@@ -703,6 +719,10 @@ export function Workbench({ projectId }: { projectId: string }) {
           </Button>
         </div>
       </header>
+
+      {planOpen && project ? (
+        <PlanDialog project={project} busy={busy} close={() => setPlanOpen(false)} onProject={mergeProject} onSaveError={setError} />
+      ) : null}
 
       {showStyle ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2 text-xs sm:px-7 xl:px-9">
@@ -798,33 +818,13 @@ export function Workbench({ projectId }: { projectId: string }) {
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-4 xl:grid-cols-[280px_minmax(0,1fr)_360px]">
         <aside className="flex min-h-0 flex-col gap-3">
-          {showPlan && project.plan ? (
-            <div className="max-h-[40%] overflow-y-auto rounded-xl border border-line bg-panel p-3 text-xs">
-              <div className="mb-1 flex items-center gap-1.5 font-medium text-ink">
-                <Icon name="sparkle" size={13} className="text-accent-ink" />
-                {project.plan.title}
-              </div>
-              <ul className="list-disc pl-4 text-muted">
-                {project.plan.core_points.map((point, i) => (
-                  <li key={i}>{point}</li>
-                ))}
-              </ul>
-              <div className="mt-2 space-y-1">
-                {project.plan.outline.map((section, i) => (
-                  <div key={i}>
-                    <span className="text-ink/80">{section.title}</span>
-                    <span className="text-muted"> — {section.goal}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             <div className="flex shrink-0 rounded-lg border border-line bg-panel p-1" role="tablist" aria-label="左栏内容">
               {(
                 [
                   ["shots", "分镜"],
                   ["assets", "素材"],
+                  ["plan", "策划"],
                 ] as const
               ).map(([value, label]) => (
                 <button
@@ -858,7 +858,7 @@ export function Workbench({ projectId }: { projectId: string }) {
                   onAdd={addShot}
                   disabled={!!busy}
                 />
-              ) : (
+              ) : sidebarTab === "assets" ? (
                 <AssetsPanel
                   assets={assets ?? []}
                   loading={assets === null}
@@ -871,6 +871,8 @@ export function Workbench({ projectId }: { projectId: string }) {
                   onDelete={(asset) => void deleteAsset(asset)}
                   disabled={!!busy}
                 />
+              ) : (
+                <PlanSummary project={project} onEdit={() => setPlanOpen(true)} />
               )}
             </div>
           </div>

@@ -39,7 +39,7 @@ interface InspectorProps {
   onSelectElement: (id: string | null) => void;
   onPatchShot: (
     patch: Partial<
-      Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "layout" | "locked_elements">
+      Pick<Shot, "title" | "narration" | "visual" | "key_message" | "transition" | "duration" | "scene" | "layout" | "locked_elements">
     >,
   ) => void;
   onApplyLayout: (layout: SceneLayout) => void;
@@ -218,6 +218,27 @@ function ShotTab({
       </Field>
       <Field label="画面描述" hint="给 AI 的提示">
         <Textarea rows={3} value={shot!.visual} onChange={(e) => onPatchShot({ visual: e.target.value })} />
+      </Field>
+      <Field label="核心知识点" hint="这个镜头要让观众记住的一句话">
+        <Textarea
+          rows={2}
+          value={shot!.key_message ?? ""}
+          onChange={(e) => onPatchShot({ key_message: e.target.value.trim() || null })}
+        />
+      </Field>
+      {shot!.components && shot!.components.length > 0 ? (
+        <div className="text-xs text-muted">
+          建议动画类型
+          <span className="ml-1.5 font-mono text-ink/80">{shot!.components.join("、")}</span>
+        </div>
+      ) : null}
+      <Field label="入场转场" hint="写进场景的 transition">
+        <Select value={shot!.transition ?? "none"} onChange={(e) => onPatchShot({ transition: e.target.value as Shot["transition"] })}>
+          <option value="none">无</option>
+          <option value="fade">淡入</option>
+          <option value="slide">滑入</option>
+          <option value="wipe">擦除</option>
+        </Select>
       </Field>
       <Field label="时长（秒）">
         <Input

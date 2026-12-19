@@ -11,12 +11,31 @@ export interface WordCue {
 
 export type ProjectStatus = "draft" | "planned" | "scripted" | "storyboarded" | "exported";
 
+/** 视频结构里的一段。 */
+export interface PlanOutlineItem {
+  title: string;
+  goal: string;
+}
+
+/**
+ * 视频策划（PRD §5.2.2）。八项里的「目标受众」是项目字段（audience），其余七项在这里；
+ * 后端读到旧策划时会补齐字段，所以这里的字段总是齐全的。
+ */
 export interface Plan {
   title: string;
   core_points: string[];
-  outline: { title: string; goal: string }[];
+  narrative_logic: string;
+  outline: PlanOutlineItem[];
   target_duration: number;
+  visual_suggestions: string[];
+  hook: string;
 }
+
+/** 可以单独让 AI 重新生成的策划部分。 */
+export type PlanSection = "title" | "core_points" | "narrative_logic" | "outline" | "visual_suggestions" | "hook";
+
+/** 镜头的入场转场（与 Scene DSL 的 transition.type 一致）。 */
+export type TransitionType = "none" | "fade" | "slide" | "wipe";
 
 export interface SceneIssue {
   path: string;
@@ -57,6 +76,12 @@ export interface Shot {
   title: string;
   narration: string;
   visual: string;
+  /** 这个镜头要让观众记住的一个知识点（脚本字段）。 */
+  key_message: string | null;
+  /** 入场转场；手工新增的分镜没有，按「无」处理。 */
+  transition: TransitionType | null;
+  /** LLM 建议使用的元素类型（脚本的 animation_type）。 */
+  components: string[] | null;
   duration: number;
   scene: Scene | null;
   layout: SceneLayout | null;

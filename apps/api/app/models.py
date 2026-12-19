@@ -80,6 +80,10 @@ class Shot(Base):
     title: Mapped[str] = mapped_column(String(120), default="")
     narration: Mapped[str] = mapped_column(Text, default="")
     visual: Mapped[str] = mapped_column(Text, default="")
+    """脚本里这个镜头的核心知识点（一句话）：生成场景与 AI 修改时作为依据，工作台可编辑。"""
+    key_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """脚本给这个镜头的入场转场（none / fade / slide / wipe）：生成分镜时写进 scene.transition。"""
+    transition: Mapped[str | None] = mapped_column(String(16), nullable=True)
     """LLM 建议使用的元素类型，生成分镜场景时作为提示。"""
     components: Mapped[list | None] = mapped_column(JSON, nullable=True)
     duration: Mapped[float] = mapped_column(Float, default=8.0)

@@ -30,13 +30,25 @@ async def test_topic_to_storyboard_through_the_workbench_flow(client: AsyncClien
     assert planned["llm_provider"] == "mock"
     assert planned["plan"]["target_duration"] == 60
     assert 3 <= len(planned["plan"]["core_points"]) <= 5
+    # 策划覆盖 PRD §5.2.2 的各个部分；只重新生成开场钩子时其余部分保持不变。
+    plan = planned["plan"]
+    assert plan["hook"] and plan["narrative_logic"] and plan["visual_suggestions"]
+    rehooked = (
+        await client.post(f"/api/projects/{project_id}/plan", json={"section": "hook"})
+    ).json()["plan"]
+    assert rehooked["hook"] != plan["hook"]
+    assert {k: v for k, v in rehooked.items() if k != "hook"} == {
+        k: v for k, v in plan.items() if k != "hook"
+    }
 
-    # 3. 生成脚本：总时长接近目标，分镜还没有场景
+    # 3. 生成脚本：总时长接近目标，每个镜头带核心知识点与转场，分镜还没有场景
     scripted = (await client.post(f"/api/projects/{project_id}/script")).json()
     shots = scripted["shots"]
     assert scripted["status"] == "scripted"
     assert 45 <= sum(shot["duration"] for shot in shots) <= 75
-    assert all(shot["narration"] and shot["scene"] is None for shot in shots)
+    assert all(
+        shot["narration"] and shot["key_message"] and shot["scene"] is None for shot in shots
+    )
 
     # 4. 生成分镜：每个分镜都拿到通过校验、可直接渲染的 Scene，并记下第一个版本
     boarded = (await client.post(f"/api/projects/{project_id}/storyboard")).json()
@@ -53,6 +65,8 @@ async def test_topic_to_storyboard_through_the_workbench_flow(client: AsyncClien
             "background": "background",
         }
         assert after["scene"]["duration"] >= after["duration"]
+        # 脚本给这个镜头的转场写进了场景。
+        assert after["scene"]["transition"]["type"] == before["transition"]
 
     # 5. 工作台里改旁白：场景保留；重新打开项目能看到全部状态
     edited = await client.patch(f"/api/shots/{shots[0]['id']}", json={"narration": "换一段旁白"})

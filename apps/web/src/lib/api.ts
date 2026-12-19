@@ -1,6 +1,7 @@
 import type {
   Asset,
   Plan,
+  PlanSection,
   Project,
   ProjectDetail,
   RefineResult,
@@ -11,7 +12,9 @@ import type {
 import { networkError, parseApiError } from "./api-error";
 
 /** 保存分镜的请求体：可编辑字段 + 撤销 / 重做 / 跳转历史时附带的说明。 */
-export type ShotUpdateBody = Partial<Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "subtitles">> & {
+export type ShotUpdateBody = Partial<
+  Pick<Shot, "title" | "narration" | "visual" | "key_message" | "transition" | "duration" | "scene" | "subtitles">
+> & {
   history_action?: "undo" | "redo" | "jump";
   history_label?: string;
 };
@@ -73,12 +76,14 @@ export const api = {
   getProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}`),
   createProject: (body: { name: string; topic: string; audience?: string | null }) =>
     request<Project>("/api/projects", { ...json(body), method: "POST" }),
-  updateProject: (id: string, body: Partial<Pick<Project, "name" | "topic" | "audience" | "style_preset">>) =>
+  updateProject: (id: string, body: Partial<Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "plan">>) =>
     request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
   duplicateProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}/duplicate`, { method: "POST" }),
 
-  generatePlan: (id: string) => request<Project>(`/api/projects/${id}/plan`, { method: "POST" }),
+  // 不带 section 时生成完整策划；带 section 时只重新生成这一部分，其余保持不变。
+  generatePlan: (id: string, body: { section?: PlanSection; target_duration?: number } = {}) =>
+    request<Project>(`/api/projects/${id}/plan`, json(body)),
   generateScript: (id: string) => request<ProjectDetail>(`/api/projects/${id}/script`, { method: "POST" }),
   generateStoryboard: (id: string, regenerate = false) =>
     request<ProjectDetail>(`/api/projects/${id}/storyboard`, json({ regenerate })),

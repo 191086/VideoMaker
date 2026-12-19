@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.schemas.api import (
+    PlanRequest,
     ProjectCreate,
     ProjectDetail,
     ProjectOut,
@@ -59,8 +60,14 @@ async def delete_project(project_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/{project_id}/plan", response_model=ProjectOut)
-async def generate_plan(project_id: str, db: AsyncSession = Depends(get_db)):
-    return await svc.generate_plan(db, project_id)
+async def generate_plan(
+    project_id: str, payload: PlanRequest | None = None, db: AsyncSession = Depends(get_db)
+):
+    """生成策划；payload.section 指定只重新生成哪一部分，其余部分保持不变。"""
+    request = payload or PlanRequest()
+    return await svc.generate_plan(
+        db, project_id, section=request.section, target_duration=request.target_duration
+    )
 
 
 @router.post("/{project_id}/script", response_model=ProjectDetail)

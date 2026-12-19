@@ -75,6 +75,8 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 ### LLM
 
 - LLM 只产出符合 Scene DSL 的 JSON，不生成可执行代码；提示词集中在 `apps/api/app/services/prompts.py`。
+- 策划（`Project.plan`，PRD §5.2.2 的各部分）只有 `app/core/plan.py::normalize_plan` 一个规范化入口：LLM 输出、用户编辑（`PATCH /api/projects/{id}` 的 `plan`）、读取字段补全之前存的旧策划都经过它，不要在别处散写 `setdefault`。「只重新生成某一部分」走 `Director.plan_section`（`task="plan_section"`，`POST /api/projects/{id}/plan` 带 `section`），只替换指定部分，其余保持用户已经确认的内容。
+- 脚本字段（PRD §5.2.3）直接落在 `Shot` 上（`narration` / `visual` / `key_message` / `transition` / `components` / `duration`）。镜头的转场只认 `Shot.transition`：生成分镜与保存分镜时由 `apply_transition` 写进 `scene.transition`，不要让 LLM 或前端各自维护场景里的转场。
 - `LLM_API_KEY` 为空时自动切换确定性 Mock 导演，全链路可不依赖真实 key 开发测试；`llm_provider` 字段标明来源。
 - 视觉自检回路（`POST /api/shots/{id}/ai-refine`）：渲染静帧 → 多模态模型评审（`{score, verdict, issues[]}`）→ 按问题修改 → 复评，达标即停且只保留评分更高的版本。回路在 `Director.refine_scene`，静帧靠 `render_still` 复用预构建 bundle；评审清单改 `CRITIQUE_SYSTEM`，不要另写第二套评审逻辑。
 

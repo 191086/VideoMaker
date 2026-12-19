@@ -9,7 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import RenderJob, SceneVersion
+from app.models import Project, RenderJob, SceneVersion
 
 PROJECT_PAYLOAD = {"name": "梯度下降 60 秒", "topic": "梯度下降", "audience": "算法工程师"}
 
@@ -87,6 +87,162 @@ async def test_generate_plan_stores_mock_plan_and_moves_status_to_planned(
     assert body["plan"]["target_duration"] == 60
     assert 3 <= len(body["plan"]["core_points"]) <= 5
     assert body["plan"]["outline"]
+
+
+async def test_plan_honours_the_requested_duration_and_keeps_it_when_regenerating(
+    client: AsyncClient, project: dict
+) -> None:
+    path = f"/api/projects/{project['id']}/plan"
+    planned = (await client.post(path, json={"target_duration": 90})).json()
+    assert planned["plan"]["target_duration"] == 90
+    # 没再指定时长时沿用已有策划的时长：重新生成不该把用户定好的时长改掉。
+    again = (await client.post(path)).json()
+    assert again["plan"]["target_duration"] == 90
+    assert (await client.post(path, json={"target_duration": 5})).status_code == 422
+
+
+async def test_regenerating_a_plan_section_only_rewrites_that_section(
+    client: AsyncClient, project: dict
+) -> None:
+    path = f"/api/projects/{project['id']}/plan"
+    plan = (await client.post(path)).json()["plan"]
+    for section in (
+        "title",
+        "core_points",
+        "narrative_logic",
+        "outline",
+        "visual_suggestions",
+        "hook",
+    ):
+        response = await client.post(path, json={"section": section})
+        assert response.status_code == 200, response.text
+        rewritten = response.json()["plan"]
+        # 只有指定的部分变了，其余（包括用户定好的时长）保持原样。
+        assert rewritten[section] != plan[section]
+        assert rewritten[section]
+        assert {key: value for key, value in rewritten.items() if key != section} == {
+            key: value for key, value in plan.items() if key != section
+        }
+        plan = rewritten
+
+
+async def test_plan_section_needs_an_existing_plan_and_a_known_section(
+    client: AsyncClient, project: dict
+) -> None:
+    path = f"/api/projects/{project['id']}/plan"
+    missing = await client.post(path, json={"section": "hook"})
+    assert missing.status_code == 400
+    assert "先生成完整策划" in missing.json()["detail"]
+    unknown = await client.post(path, json={"section": "target_duration"})
+    assert unknown.status_code == 422
+    assert unknown.json()["detail"][0]["loc"] == ["body", "section"]
+
+
+async def test_editing_the_plan_stores_it_normalized_and_fills_legacy_plans(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    path = f"/api/projects/{project['id']}"
+    response = await client.patch(
+        path,
+        json={
+            "plan": {
+                "title": "手写标题",
+                "core_points": [" 观点一 ", "", "观点一", "观点二"],
+                "outline": [{"title": "开场", "goal": "抛出问题"}],
+                "target_duration": 45,
+            },
+            "audience": "初学者",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["plan"] == {
+        "title": "手写标题",
+        "core_points": ["观点一", "观点二"],
+        "narrative_logic": "",
+        "outline": [{"title": "开场", "goal": "抛出问题"}],
+        "target_duration": 45,
+        "visual_suggestions": [],
+        "hook": "",
+    }
+    # 目标受众是项目字段，和策划在同一个面板里编辑。
+    assert response.json()["audience"] == "初学者"
+
+    invalid = await client.patch(path, json={"plan": {"target_duration": 5}})
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["body", "plan", "target_duration"]
+
+    # 字段补全之前存下的策划：读到时补齐，脚本生成拿到的也是完整形态。
+    stored = await db.get(Project, project["id"])
+    stored.plan = {"title": "旧策划", "core_points": ["a"], "outline": [], "target_duration": 60}
+    await db.commit()
+    read = (await client.get(path)).json()["plan"]
+    assert read["title"] == "旧策划"
+    assert read["narrative_logic"] == "" and read["visual_suggestions"] == [] and read["hook"] == ""
+
+
+async def test_script_shots_carry_key_message_and_transition(
+    client: AsyncClient, project: dict
+) -> None:
+    await client.post(f"/api/projects/{project['id']}/plan")
+    shots = (await client.post(f"/api/projects/{project['id']}/script")).json()["shots"]
+    assert all(shot["key_message"] for shot in shots)
+    assert [shot["transition"] for shot in shots] == [
+        "fade",
+        "slide",
+        "slide",
+        "none",
+        "wipe",
+        "fade",
+    ]
+
+
+async def test_storyboard_writes_each_shot_transition_into_its_scene(
+    client: AsyncClient, project: dict
+) -> None:
+    base = f"/api/projects/{project['id']}"
+    await client.post(f"{base}/plan")
+    scripted = (await client.post(f"{base}/script")).json()
+    boarded = (await client.post(f"{base}/storyboard")).json()
+    for before, after in zip(scripted["shots"], boarded["shots"], strict=True):
+        kind = before["transition"]
+        assert after["scene"]["transition"]["type"] == kind
+        # 时长沿用场景里已有的值（Mock 场景带 0.4 秒）；没有转场就没有时长。
+        expected = 0 if kind == "none" else after["scene"]["transition"]["duration"]
+        assert after["scene"]["transition"] == {"type": kind, "duration": expected}
+        assert kind == "none" or expected > 0
+
+
+async def test_changing_a_shot_transition_updates_its_scene_and_records_a_version(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    shot = storyboarded_project["shots"][1]
+    response = await client.patch(f"/api/shots/{shot['id']}", json={"transition": "wipe"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["transition"] == "wipe"
+    assert body["scene"]["transition"]["type"] == "wipe"
+    # 除了转场，画面内容不变。
+    strip = lambda scene: {key: value for key, value in scene.items() if key != "transition"}  # noqa: E731
+    assert strip(body["scene"]) == strip(shot["scene"])
+    assert body["scene_version"] == shot["scene_version"] + 1
+    assert (
+        await client.patch(f"/api/shots/{shot['id']}", json={"transition": "spin"})
+    ).status_code == 422
+
+
+async def test_key_message_can_be_edited_without_touching_the_scene(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    response = await client.patch(
+        f"/api/shots/{shot['id']}", json={"key_message": "改写后的知识点"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["key_message"] == "改写后的知识点"
+    assert response.json()["scene"] == shot["scene"]
+    assert response.json()["scene_version"] == shot["scene_version"]
 
 
 async def test_generate_script_creates_ordered_shots_and_replaces_existing_ones(

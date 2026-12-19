@@ -10,9 +10,17 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import get_args
 
 from app.core.config import get_settings
-from app.schemas.scene import CANVAS_HEIGHT, CANVAS_WIDTH, SceneIssue, validate_scene
+from app.core.plan import PLAN_SECTION_LABELS, PLAN_SECTIONS, normalize_plan
+from app.schemas.scene import (
+    CANVAS_HEIGHT,
+    CANVAS_WIDTH,
+    SceneIssue,
+    TransitionType,
+    validate_scene,
+)
 from app.services import prompts
 from app.services.llm import LLMClient, LLMParseError
 
@@ -169,21 +177,46 @@ class Director:
     def provider(self) -> str:
         return self.llm.provider
 
-    async def plan(self, *, topic: str, audience: str | None, target_duration: int = 60) -> dict:
+    async def plan(
+        self, *, topic: str, audience: str | None, target_duration: int | None = None
+    ) -> dict:
         payload = {
             "topic": topic,
             "audience": audience or "通用技术受众",
             "target_duration": target_duration,
         }
-        plan = await self.llm.complete_json(
-            task="plan", system=prompts.PLAN_SYSTEM, payload=payload
-        )
-        plan.setdefault("target_duration", target_duration)
-        plan.setdefault("core_points", [])
-        plan.setdefault("outline", [])
-        if not plan.get("title"):
+        raw = await self.llm.complete_json(task="plan", system=prompts.PLAN_SYSTEM, payload=payload)
+        # 用户指定了目标时长就以它为准；没指定时由模型按主题判断，缺省 60 秒。
+        plan = normalize_plan(raw, target_duration=target_duration)
+        if not plan["title"]:
             plan["title"] = topic
         return plan
+
+    async def plan_section(
+        self, section: str, *, topic: str, audience: str | None, plan: dict
+    ) -> dict:
+        """只重新生成策划里的指定部分，其余部分原样保留。
+
+        PRD §5.2.2：用户可以要求 AI 重新生成策划的指定部分。
+        """
+        if section not in PLAN_SECTIONS:
+            raise ValueError(f"未知的策划部分：{section}")
+        payload = {
+            "topic": topic,
+            "audience": audience or "通用技术受众",
+            "target_duration": plan.get("target_duration"),
+            "plan": plan,
+            "section": section,
+        }
+        raw = await self.llm.complete_json(
+            task="plan_section",
+            system=prompts.PLAN_SECTION_SYSTEM,
+            payload=payload,
+            temperature=0.8,
+        )
+        if section not in raw:
+            raise LLMParseError(f"LLM 未返回策划的「{PLAN_SECTION_LABELS[section]}」部分")
+        return normalize_plan({**plan, section: raw[section]})
 
     async def script(self, *, topic: str, plan: dict, target_duration: int) -> list[dict]:
         payload = {"topic": topic, "plan": plan, "target_duration": target_duration}
@@ -201,6 +234,7 @@ class Director:
                 duration = float(item.get("duration") or 8)
             except (TypeError, ValueError):
                 duration = 8.0
+            transition = item.get("transition")
             normalized.append(
                 {
                     "title": str(item.get("title") or "未命名分镜")[:120],
@@ -210,6 +244,10 @@ class Director:
                     "components": [
                         str(c) for c in (item.get("components") or []) if isinstance(c, str)
                     ],
+                    # 本镜头的核心知识点（一句话）与入场转场；转场不合法时按「无转场」处理。
+                    "key_message": " ".join(str(item.get("key_message") or "").split())[:300]
+                    or None,
+                    "transition": transition if transition in get_args(TransitionType) else "none",
                 }
             )
         if not normalized:
@@ -227,6 +265,7 @@ class Director:
         index: int,
         total: int,
         topic: str,
+        key_message: str | None = None,
         components: list[str] | None = None,
         style: dict | None = None,
     ) -> SceneGenResult:
@@ -237,6 +276,9 @@ class Director:
             "visual": visual,
             "duration": duration,
         }
+        if key_message:
+            # 脚本里这个镜头的核心知识点：画面上的文字与公式围绕它组织。
+            shot["key_message"] = key_message
         payload: dict = {
             "shot": shot,
             "shot_id": shot_id,

@@ -11,20 +11,59 @@ ROLE = (
     "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
 )
 
+PLAN_OUTPUT = (
+    '{"title": string, "core_points": string[], "narrative_logic": string, '
+    '"outline": [{"title": string, "goal": string}], "target_duration": number, '
+    '"visual_suggestions": string[], "hook": string}'
+)
+
+# 各部分的写法要求：整体生成与「只重写某一部分」共用，保证两种方式产出的形态一致。
+PLAN_REQUIREMENTS = (
+    "各部分要求：\n"
+    "- title：视频标题，≤ 20 字且有信息量；\n"
+    "- core_points：3~5 条核心观点，每条一句话；\n"
+    "- narrative_logic：整条视频的讲解逻辑（为什么按这个顺序讲、各部分怎样承接），2~4 句；\n"
+    "- outline：4~6 段，按讲述顺序排列，每段的 title（≤ 12 字）与 goal（这一段要让观众明白什么）；\n"
+    "- target_duration：预计时长（秒）。输入指定了目标时长就必须等于它；没有指定时按内容需要给出 30~180 之间的整数；\n"
+    "- visual_suggestions：3~6 条关键视觉演示建议，每条写清「在哪一段、用什么画面说明什么」"
+    "（公式、曲线、流程图、动画片段等）；\n"
+    "- hook：开场钩子（前 3 秒如何吸引观众），1~2 句，给出具体的开场画面与第一句话。"
+)
+
 PLAN_SYSTEM = (
-    ROLE + "\n\n任务：根据「主题」与「受众」生成视频策划。\n"
-    '输出结构：{"title": string, "core_points": string[], "outline": [{"title": string, "goal": string}], "target_duration": number}\n'
-    "要求：标题 ≤ 20 字且有信息量；core_points 3~5 条，每条一句话；outline 4~6 段，按讲述顺序排列；target_duration 默认 60（秒）。"
+    ROLE + "\n\n任务：根据「主题」与「受众」生成视频策划（plan）。\n"
+    f"输出结构：{PLAN_OUTPUT}\n{PLAN_REQUIREMENTS}"
+)
+
+PLAN_SECTION_SYSTEM = (
+    ROLE + "\n\n任务：只重新生成视频策划中的指定部分。\n"
+    "输入给出主题、受众、目标时长、当前完整策划（plan）与要重写的部分（section，取值：title / "
+    "core_points / narrative_logic / outline / visual_suggestions / hook）。\n"
+    '只输出这个部分：{"<section>": 该部分的值}，类型与 plan 中同名部分一致；不要输出其它部分，也不要解释。\n'
+    "新内容要与策划的其余部分自洽（受众、时长、其它部分的观点与顺序不变），"
+    "并且相对原内容有实质变化，而不是换一种说法重复。\n" + PLAN_REQUIREMENTS
 )
 
 SCRIPT_SYSTEM = (
     ROLE + "\n\n任务：根据策划（plan）与主题生成整条视频的分镜脚本（shots）。\n"
-    '输出结构：{"title": string, "shots": [{"title": string, "narration": string, "visual": string, "duration": number, "components": string[]}]}\n'
+    '输出结构：{"title": string, "shots": [{"title": string, "narration": string, "visual": string, '
+    '"key_message": string, "duration": number, "components": string[], '
+    '"transition": "none" | "fade" | "slide" | "wipe"}]}\n'
     "要求：\n"
     "- 每个镜头 title ≤ 12 字；narration 为口播旁白，25~60 字，口语化、无书面连接词；"
-    "visual 描述画面里应出现什么（公式、曲线、流程、图表等）；duration 为 6~12 秒；components 从可用元素类型中挑选。\n"
+    "visual 描述画面里应出现什么（公式、曲线、流程、图表等）；"
+    "key_message 是这个镜头要让观众记住的一个知识点（一句话）；duration 为 6~12 秒；"
+    "components 从可用元素类型中挑选；transition 是这个镜头的入场转场（第一个镜头用 fade 或 none）。\n"
+    "- 旁白与画面必须对应：narration 讲到的公式、变量与结论就是 visual 里出现的，"
+    "不能旁白讲公式 A、画面展示公式 B。\n"
+    "- 叙事设计：一个镜头只讲一个想法，旁白长度服从这一点，不要为凑时长拉长；"
+    "谜题先行——先让观众看到具体问题或反直觉现象，再给解释，关键结论放在镜头后段；"
+    "视觉证明优先于符号推导——能用画面变化说明的先不讲公式，公式用来总结画面已经展示的结论；"
+    "关键画面出现后留出静默的节拍，让观众看清。\n"
+    "- 按策划拍：hook 决定开场（前 3 秒按它抛出问题或反直觉现象），core_points 与 outline 决定镜头的顺序与取舍，"
+    "visual_suggestions 里提到的画面要用上；结尾 1 个镜头小结。\n"
     "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, matrix, image。\n"
-    "- 镜头总时长应接近 target_duration；开场 1 个镜头抛出问题，结尾 1 个镜头小结。\n"
+    "- 镜头总时长应接近 target_duration。\n"
     "- 技术细节必须正确：公式、变量含义、计算顺序不能出错。"
 )
 

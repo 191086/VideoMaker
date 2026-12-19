@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.assets import asset_key, thumb_key_for
 from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
+from app.core.plan import apply_transition, normalize_plan
 from app.models import Asset, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
     HistoryAction,
@@ -207,7 +208,11 @@ async def list_projects(db) -> list[Project]:
 
 async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
     project = await get_project(db, project_id)
-    for key, value in data.model_dump(exclude_unset=True).items():
+    changes = data.model_dump(exclude_unset=True)
+    # 用户编辑过的策划与 LLM 生成的走同一个规范化入口：丢掉空项、截断超长内容。
+    if changes.get("plan") is not None:
+        changes["plan"] = normalize_plan(changes["plan"])
+    for key, value in changes.items():
         setattr(project, key, value)
     await db.commit()
     await db.refresh(project)
@@ -331,6 +336,8 @@ async def duplicate_project(db, project_id: str) -> Project:
             title=src.title,
             narration=src.narration,
             visual=src.visual,
+            key_message=src.key_message,
+            transition=src.transition,
             components=copy.deepcopy(src.components),
             duration=src.duration,
             layout=copy.deepcopy(src.layout),
@@ -420,10 +427,28 @@ def _rebind_scene(scene: dict, shot_id: str, asset_map: dict[str, str] | None = 
     return {**rebound, "elements": elements}
 
 
-async def generate_plan(db, project_id: str) -> Project:
+async def generate_plan(
+    db,
+    project_id: str,
+    *,
+    section: str | None = None,
+    target_duration: int | None = None,
+) -> Project:
+    """生成策划；给了 section 时只重新生成这一部分，其余保持用户已经确认的内容。"""
     project = await get_project(db, project_id)
     director = Director(get_llm())
-    plan = await director.plan(topic=project.topic, audience=project.audience, target_duration=60)
+    if section:
+        if not project.plan:
+            raise ValueError("还没有策划，请先生成完整策划")
+        plan = await director.plan_section(
+            section, topic=project.topic, audience=project.audience, plan=project.plan
+        )
+    else:
+        # 没指定时长时沿用已有策划的时长（重新生成不应该把用户定好的时长改掉）。
+        base = target_duration or (project.plan or {}).get("target_duration") or 60
+        plan = await director.plan(
+            topic=project.topic, audience=project.audience, target_duration=base
+        )
     project.plan = plan
     project.llm_provider = director.provider
     if project.status == "draft":
@@ -436,8 +461,10 @@ async def generate_plan(db, project_id: str) -> Project:
 async def generate_script(db, project_id: str) -> Project:
     project = await get_project(db, project_id, with_shots=True)
     director = Director(get_llm())
-    plan = project.plan or await director.plan(
-        topic=project.topic, audience=project.audience, target_duration=60
+    plan = (
+        normalize_plan(project.plan)
+        if project.plan
+        else await director.plan(topic=project.topic, audience=project.audience, target_duration=60)
     )
     target = int(plan.get("target_duration") or 60)
     shots = await director.script(topic=project.topic, plan=plan, target_duration=target)
@@ -452,6 +479,8 @@ async def generate_script(db, project_id: str) -> Project:
                 title=item["title"],
                 narration=item["narration"],
                 visual=item["visual"],
+                key_message=item["key_message"],
+                transition=item["transition"],
                 duration=item["duration"],
                 components=item["components"],
                 dsl_status="none",
@@ -490,6 +519,7 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
                 narration=shot.narration,
                 visual=shot.visual,
                 duration=shot.duration,
+                key_message=shot.key_message,
                 components=shot.components or [],
                 index=index,
                 total=len(project.shots),
@@ -502,7 +532,10 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
     for (_, shot), result in zip(targets, results, strict=True):
         if result.success:
             # 带 manim 的视频元素在这里渲染并回填 src；单个片段失败只记录警告，不影响这个分镜。
-            scene, media_warnings = await manim_service.prepare_scene_media(result.scene)
+            # 脚本给这个镜头的转场写进场景：渲染与导出按 scene.transition 取，不让模型自己决定。
+            scene, media_warnings = await manim_service.prepare_scene_media(
+                apply_transition(result.scene, shot.transition)
+            )
             shot.scene = scene
             shot.layout = result.layout
             shot.dsl_status = "ok"
@@ -618,9 +651,16 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
             dict.fromkeys(str(item) for item in (changes["locked_elements"] or []))
         )
 
-    for key in ("title", "narration", "visual", "duration", "subtitles"):
+    for key in ("title", "narration", "visual", "key_message", "duration", "subtitles"):
         if key in changes:
             setattr(shot, key, changes[key])
+
+    if "transition" in changes:
+        shot.transition = changes["transition"]
+        # 场景里的转场跟着镜头走：两处只认 shot.transition，工作台改一处即可。
+        if shot.scene and shot.transition:
+            shot.scene = apply_transition(shot.scene, shot.transition)
+            scene_changed = True
 
     if narration_changed:
         # 旁白变了，旧配音与字幕失效。
