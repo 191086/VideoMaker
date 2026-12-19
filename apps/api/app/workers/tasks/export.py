@@ -12,6 +12,7 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.core.transitions import plan_transitions
 from app.db.session import SessionLocal
 from app.services import projects as svc
 from app.services import render as render_service
@@ -82,12 +83,27 @@ async def _export(db, job) -> tuple[str, Path]:
             render_service.render_scene(props, segment)
         segments.append(segment)
 
-    job.current_step = "拼接视频"
+    # 每镜的入场转场（脚本给在 Shot.transition、写进 scene.transition）在拼接时合成；
+    # 片段长度 = 帧数 / 帧率，与 Remotion 合成的 durationInFrames 一致。
+    scenes = [shot.scene or {} for shot in shots]
+    lengths = [
+        render_service.still_frame_count(scene) / render_service.RENDER_FPS for scene in scenes
+    ]
+    transitions = plan_transitions(lengths, scenes)
+
+    job.current_step = "合成转场并拼接视频" if any(transitions) else "拼接视频"
     job.progress = 0.96
     await db.commit()
 
     final_local = render_service.renders_root() / "projects" / project.id / f"{job.id}.mp4"
-    render_service.concat_videos(segments, final_local)
+    canvas = scenes[0].get("canvas") or {}
+    render_service.concat_videos(
+        segments,
+        final_local,
+        lengths=lengths,
+        transitions=transitions,
+        size=(int(canvas.get("width") or 1080), int(canvas.get("height") or 1920)),
+    )
 
     key = f"renders/{project.id}/{job.id}.mp4"
     get_storage().put_file(key, final_local, content_type="video/mp4")

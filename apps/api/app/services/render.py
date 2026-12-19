@@ -13,6 +13,7 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.core.media import media_file_name, media_refs
+from app.core.transitions import Transition, transition_filter_graph
 from app.services.storage import get_storage
 
 RENDER_PIPELINE_VERSION = "2"
@@ -310,12 +311,28 @@ def extract_cover(video_path: Path, out_path: Path, *, at: float = 0.0, width: i
     return out_path
 
 
-def concat_videos(files: list[Path], out_path: Path) -> None:
-    """用 FFmpeg concat 拼接分镜视频；流参数不一致时回退到重编码。"""
+def concat_videos(
+    files: list[Path],
+    out_path: Path,
+    *,
+    lengths: list[float] | None = None,
+    transitions: list[Transition] | None = None,
+    size: tuple[int, int] | None = None,
+) -> None:
+    """拼接分镜视频。
+
+    没有转场时用 concat demuxer 直接拼接（流参数一致时不重编码），失败再回退到重编码。
+    有转场时改用 xfade / acrossfade 滤镜图合成（必须重编码）：转场只发生在拼接这一步，
+    分镜片段本身不变，所以改一处转场不需要重渲任何一镜。lengths 是各片段的时长（秒），
+    transitions 与之一一对应，size 是画布尺寸。
+    """
     settings = get_settings()
     if not files:
         raise RenderError("没有可拼接的视频片段")
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    if transitions and any(transitions):
+        _concat_with_transitions(files, out_path, lengths or [], transitions, size)
+        return
     list_file = out_path.parent / f"{out_path.stem}.txt"
     lines = []
     for file in files:
@@ -366,6 +383,58 @@ def concat_videos(files: list[Path], out_path: Path) -> None:
     list_file.unlink(missing_ok=True)
     if reencode.returncode != 0:
         raise RenderError(f"FFmpeg 拼接失败：\n{reencode.stderr[-800:]}")
+
+
+def _concat_with_transitions(
+    files: list[Path],
+    out_path: Path,
+    lengths: list[float],
+    transitions: list[Transition],
+    size: tuple[int, int] | None,
+) -> None:
+    """按 scene.transition 把分镜片段叠化拼接成成片（画面 xfade、声音 acrossfade，时长一致）。"""
+    settings = get_settings()
+    if size is None or len(lengths) != len(files) or len(transitions) != len(files):
+        raise RenderError("拼接转场需要每个片段的时长与画布尺寸")
+    graph, _ = transition_filter_graph(lengths, transitions, size=size, fps=RENDER_FPS)
+    inputs: list[str] = []
+    for file in files:
+        inputs.extend(["-i", str(file)])
+    result = subprocess.run(
+        [
+            settings.ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            *inputs,
+            "-filter_complex",
+            graph,
+            "-map",
+            "[out_v]",
+            "-map",
+            "[out_a]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "+faststart",
+            str(out_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=1800,
+    )
+    if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        raise RenderError(f"FFmpeg 转场拼接失败：\n{result.stderr[-800:]}")
 
 
 def probe_video(path: Path) -> dict:

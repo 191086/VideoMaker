@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, sampleScene, sceneUsesLatex, type Point } from "@videomaker/animation";
+import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, sampleScene, sceneUsesLatex, type Point } from "@videomaker/animation";
+import { DESIGN_TOKENS } from "@videomaker/scene-dsl";
 import { API_BASE, api } from "@/lib/api";
 import { useSettings } from "@/lib/settings";
 import type { Shot } from "@/lib/types";
@@ -151,27 +152,31 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
   return (
     <div className="flex h-full flex-col rounded-xl border border-line bg-sidebar p-3">
       <div className="flex flex-1 items-center justify-center overflow-hidden rounded-lg border border-line bg-[#1a1e20] p-4">
-        <div className="relative h-full max-h-full">
+        {/* 画布尺寸由宿主给出：入场层是绝对定位的，父元素要自己撑出画布的宽高比。 */}
+        <div className="relative h-full max-h-full" style={shot ? { aspectRatio: `${scene.canvas.width} / ${scene.canvas.height}`, maxWidth: "100%" } : undefined}>
           {shot ? (
             <>
-              <SceneRenderer
-                scene={scene}
-                time={time}
-                playing={playing}
-                height="100%"
-                className="max-w-full rounded-lg shadow-2xl"
-                subtitles={shot.subtitles ?? undefined}
-                narrationCues={shot.narration_cues ?? undefined}
-                resolveMediaSrc={resolveMediaSrc}
-                selectedElementId={selectedElementId ?? undefined}
-                onElementClick={onSelectElement}
-                onElementDragStart={(id) => {
-                  // 播放中拖动会让元素自己走位，先暂停再拖。
-                  setPlaying(false);
-                  onDragStartElement?.(id);
-                }}
-                onElementDragEnd={onDragElement}
-              />
+              {/* 入场转场：预览演的是这一镜的入场（叠在黑底上），成片里由拼接时的 xfade 完成两镜之间的叠化。 */}
+              <SceneEntrance transition={scene.transition} time={time} backdrop={DESIGN_TOKENS.color.black.value} radius="0.5rem">
+                <SceneRenderer
+                  scene={scene}
+                  time={time}
+                  playing={playing}
+                  height="100%"
+                  className="shadow-2xl"
+                  subtitles={shot.subtitles ?? undefined}
+                  narrationCues={shot.narration_cues ?? undefined}
+                  resolveMediaSrc={resolveMediaSrc}
+                  selectedElementId={selectedElementId ?? undefined}
+                  onElementClick={onSelectElement}
+                  onElementDragStart={(id) => {
+                    // 播放中拖动会让元素自己走位，先暂停再拖。
+                    setPlaying(false);
+                    onDragStartElement?.(id);
+                  }}
+                  onElementDragEnd={onDragElement}
+                />
+              </SceneEntrance>
               {guides ? <SafeAreaGuides width={scene.canvas.width} height={scene.canvas.height} /> : null}
             </>
           ) : (

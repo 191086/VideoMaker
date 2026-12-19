@@ -27,6 +27,9 @@ export {
 export type { LatexRender } from "./formula";
 export { isMediaRef, mediaKeyOf, mediaFileName, videoOverlayBox, videoTimeAt, resolveSceneMedia, MEDIA_SCHEME } from "./video";
 export { HtmlVideo, VideoTimeContext } from "./video-context";
+export { entranceProgress, entranceStyle, transitionSeconds, TRANSITION_DEFAULT_SECONDS } from "./transitions";
+export type { SceneTransition } from "./transitions";
+export { SceneEntrance } from "./entrance";
 export type { VideoRenderer, VideoSource } from "./video-context";
 export { clamp, clamp01, rawProgress, lerp, applyEasing, progressOf } from "./timing";
 export { splitLines, formatNumber, measureEm, measureTextWidth, fitFontSize, niceStep, tickValues } from "./draw";

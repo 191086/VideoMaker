@@ -64,6 +64,8 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - Manim 只以素材形式进入场景：`video` 元素写 `manim: {template, params}`，由 `app/services/manim.py` 渲染仓库内 `apps/api/manim_templates/` 的参数化模板并回填 `src`。不要让 LLM 或用户提交任意 Manim 代码；新增模板 = 新增一个 `Template` 场景文件 + 在 `TEMPLATES` 登记参数 Schema。模板不依赖 LaTeX（只用 Pango `Text`），文字字号按缩进竖屏画布后的可读性取（720p 下正文 ≥ 40）。任何测试都不真正运行 Manim：`conftest.py` 已换成假渲染与内存对象存储。
 
 - Remotion CLI 从预构建 bundle 的 `public/` 起静态服务，那是 bundle 构建那一刻的快照：旁白音频与媒体库对象先安装到源码 `apps/render/public`（`install_audio_for_render` / `install_media_for_render`），`_run_remotion` 每次调用 Remotion 之前用 `sync_static_assets` 把本次 props 用到的文件补进 bundle。新增静态资源类型时在这里登记，否则 bundle 已存在时渲染会 404（预构建 bundle 上线后导出曾因此在第二镜起全部失败）。
+- 场景之间的转场只发生在导出拼接这一步：分镜片段本身不带转场（按内容哈希缓存），`concat_videos` 按 `scene.transition` 用 FFmpeg xfade / acrossfade 合成（滤镜图在 `app/core/transitions.py`，纯逻辑、可单测；转场时长不超过相邻两镜各自长度的一半）。预览只演「入场」这一半（`packages/animation` 的 `SceneEntrance`，叠在黑底上），方向必须与 xfade 的实际方向一致：fade 淡入、slide 从右侧滑入、wipe 从右侧揭开并向左移动；改了其中一侧要用真实渲染核对另一侧。
+
 ### 素材库
 
 - 素材是项目级的（`Asset`，`Project 1:N Asset`），对象 key 不可变：`assets/<项目 id>/<随机串>_<文件名>`（`app/core/assets.py::asset_key`）。同一个文件再传一次是另一条素材，不要做「覆盖更新」——引用旧素材的场景与历史版本必须始终指向同一份内容。

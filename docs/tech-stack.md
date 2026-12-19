@@ -68,7 +68,7 @@ flowchart TB
 | DSL 校验 | zod | 4.6.7 | Scene DSL Schema 与 TS 类型单一来源 |
 | 视频合成 | Remotion | 4.0.550 | 组合 `Scene`，`calculateMetadata` 从 DSL 推导尺寸/时长 |
 | 数学动画 | Manim CE | 0.22.1 | 内置参数化模板渲染成片段，经 `video` 元素作为素材嵌入场景；不执行任意代码、不依赖 LaTeX |
-| 视频处理 | FFmpeg | 7.1.1（brew） | 编码、混音、字幕烧录 |
+| 视频处理 | FFmpeg | 7.1.1（brew） | 编码、混音、字幕烧录、镜头间转场（xfade / acrossfade） |
 | 矢量渲染依赖 | Cairo / Pango | 1.18.4 / 1.56.3（brew） | Manim / pycairo 运行时依赖 |
 | 后端语言 | Python | 3.12（uv 管理） | `apps/api/.python-version` |
 | Python 工具链 | uv | 0.7.4 | 依赖与虚拟环境；`uv.lock` 锁定 |
