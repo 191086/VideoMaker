@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import threading
@@ -13,6 +14,10 @@ from pathlib import Path
 from app.core.config import get_settings
 
 RENDER_PIPELINE_VERSION = "2"
+# 与 apps/render/src/SceneComposition.tsx 的 FPS 保持一致。
+RENDER_FPS = 30
+# 单帧渲染远快于整段视频，卡住时不应让同步的评审请求等到 render_timeout。
+STILL_TIMEOUT = 120
 
 _BUNDLE_LOCK = threading.Lock()
 _BUNDLE_PATH: Path | None = None
@@ -139,8 +144,10 @@ def make_silence(duration: float, out_path: Path) -> Path:
     return out_path
 
 
-def render_scene(props: dict, out_path: Path) -> None:
-    """渲染单个分镜为 MP4（含旁白音频与字幕）。props 会被写入临时 JSON 交给 Remotion CLI。"""
+def _run_remotion(
+    subcommand: str, extra: list[str], props: dict, out_path: Path, *, label: str, timeout: int
+) -> None:
+    """用预构建 bundle 调用 Remotion CLI；props 写入临时 JSON，失败时带上日志尾部。"""
     settings = get_settings()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     bundle = ensure_bundle()
@@ -152,13 +159,12 @@ def render_scene(props: dict, out_path: Path) -> None:
         settings.pnpm_bin,
         "exec",
         "remotion",
-        "render",
+        subcommand,
         str(bundle),
         "Scene",
         str(out_path.resolve()),
         f"--props={props_file.resolve()}",
-        f"--concurrency={settings.render_concurrency}",
-        "--log=error",
+        *extra,
     ]
     try:
         result = subprocess.run(
@@ -166,10 +172,10 @@ def render_scene(props: dict, out_path: Path) -> None:
             cwd=settings.render_app_dir,
             capture_output=True,
             text=True,
-            timeout=settings.render_timeout,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as error:
-        raise RenderError("Remotion 渲染超时") from error
+        raise RenderError(f"{label}超时") from error
     except FileNotFoundError as error:
         raise RenderError(f"找不到可执行文件：{command[0]}") from error
     finally:
@@ -177,7 +183,47 @@ def render_scene(props: dict, out_path: Path) -> None:
 
     if result.returncode != 0 or not out_path.exists():
         tail = (result.stderr or result.stdout)[-1200:]
-        raise RenderError(f"Remotion 渲染失败：\n{tail}")
+        raise RenderError(f"{label}失败：\n{tail}")
+
+
+def render_scene(props: dict, out_path: Path) -> None:
+    """渲染单个分镜为 MP4（含旁白音频与字幕）。props 会被写入临时 JSON 交给 Remotion CLI。"""
+    settings = get_settings()
+    _run_remotion(
+        "render",
+        [f"--concurrency={settings.render_concurrency}", "--log=error"],
+        props,
+        out_path,
+        label="Remotion 渲染",
+        timeout=settings.render_timeout,
+    )
+
+
+def still_frame_count(scene: dict) -> int:
+    """场景可渲染的总帧数，即 Remotion 合成的 durationInFrames（与 Root.tsx 的 ceil 算法一致）。"""
+    duration = float((scene or {}).get("duration") or 0)
+    return max(1, math.ceil(duration * RENDER_FPS))
+
+
+def render_still(props: dict, out_path: Path, frame: int) -> None:
+    """渲染分镜的指定帧为 PNG（半尺寸），供视觉评审使用。
+
+    frame 会被钳制在 [0, durationInFrames - 1] 内：Remotion 对越界帧号直接报错。
+    """
+    frame = min(max(0, frame), still_frame_count(props.get("scene") or {}) - 1)
+    _run_remotion(
+        "still",
+        [
+            f"--frame={frame}",
+            f"--scale={get_settings().refine_still_scale}",
+            "--log=error",
+            "--overwrite",
+        ],
+        props,
+        out_path,
+        label="Remotion 静帧渲染",
+        timeout=STILL_TIMEOUT,
+    )
 
 
 def concat_videos(files: list[Path], out_path: Path) -> None:

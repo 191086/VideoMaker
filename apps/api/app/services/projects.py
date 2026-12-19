@@ -7,6 +7,8 @@ import copy
 import hashlib
 import logging
 import math
+import shutil
+import uuid
 from pathlib import Path
 
 from sqlalchemy import select
@@ -24,7 +26,7 @@ from app.schemas.scene import (
 )
 from app.services import render as render_service
 from app.services import tts as tts_service
-from app.services.director import Director
+from app.services.director import CRITIQUE_FRAME_RATIOS, Director, RefineResult, StillFrame
 from app.services.layouts import materialize_layout
 from app.services.llm import get_llm
 from app.services.storage import get_storage
@@ -483,6 +485,122 @@ async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[
     await db.commit()
     await db.refresh(shot)
     return shot, []
+
+
+def _final_visible_frame(scene: dict, total: int, not_before: int) -> int:
+    """完整构图帧：默认取末帧；若末帧正有元素处于淡出中途，改取最早那次淡出开始前的最后一帧。
+
+    否则评审会把「正在退场」误判成内容缺失。在末帧之前就已结束的淡出是有意让元素消失，不调整；
+    not_before 保证静帧仍按时间顺序排列。
+    """
+    last = total - 1
+    end_time = last / render_service.RENDER_FPS
+    fading = [
+        float(animation["start"])
+        for animation in scene.get("animations", [])
+        if isinstance(animation, dict)
+        and animation.get("type") == "fade_out"
+        and float(animation["start"]) <= end_time <= float(animation["end"])
+    ]
+    if not fading:
+        return last
+    return max(not_before, min(last, math.floor(min(fading) * render_service.RENDER_FPS)))
+
+
+async def _render_critique_frames(scene: dict, base_props: dict, tmp_dir: Path) -> list[StillFrame]:
+    """按取帧比例渲染评审静帧。Remotion CLI 是阻塞子进程，放到线程里跑。"""
+    total = render_service.still_frame_count(scene)
+    frames: list[StillFrame] = []
+    last_sample = len(CRITIQUE_FRAME_RATIOS) - 1
+    previous = 0
+    for index, ratio in enumerate(CRITIQUE_FRAME_RATIOS):
+        frame_index = min(
+            total - 1, math.floor(float(scene["duration"]) * ratio * render_service.RENDER_FPS)
+        )
+        if index == last_sample:
+            frame_index = _final_visible_frame(scene, total, not_before=previous)
+        previous = frame_index
+        path = tmp_dir / f"frame_{index}.png"
+        await asyncio.to_thread(
+            render_service.render_still, {**base_props, "scene": scene}, path, frame_index
+        )
+        frames.append(
+            StillFrame(
+                time=round(frame_index / render_service.RENDER_FPS, 3), png=path.read_bytes()
+            )
+        )
+    return frames
+
+
+def _refine_trace(result: RefineResult) -> list[dict]:
+    """把评审回路的过程写进版本记录，便于追溯 AI 改了什么、为什么改。"""
+    rounds = [
+        {
+            "round": item.index,
+            "score_before": item.score_before,
+            "applied": item.applied,
+            "note": item.note,
+            "issues": item.issues,
+        }
+        for item in result.rounds
+    ]
+    return [
+        *rounds,
+        {
+            "final_score": result.final_score,
+            "verdict": result.verdict,
+            "issues": result.remaining_issues,
+        },
+    ]
+
+
+async def ai_refine_shot(
+    db, shot_id: str, *, max_rounds: int | None = None
+) -> tuple[Shot, RefineResult]:
+    """视觉自检回路：渲染静帧 → 多模态模型评审 → 按问题修改 → 复评，只保留评分更高的版本。
+
+    返回 (分镜, 回路结果)。评分没有提高时保留原场景，不写版本记录。
+    """
+    shot = await get_shot(db, shot_id)
+    if not shot.scene:
+        raise ValueError("该分镜还没有场景，请先生成分镜")
+    locked = {str(item) for item in (shot.locked_elements or [])}
+    base_props = {"subtitles": shot.subtitles or [], "narrationCues": shot.narration_cues or []}
+    tmp_dir = render_service.renders_root() / "tmp" / "refine" / f"{shot.id}-{uuid.uuid4().hex[:8]}"
+
+    def accept(candidate: dict) -> dict:
+        # 与 ai_edit_scene 相同的锁定语义：锁定元素及其动画原样带回。回填后不合法就拒绝该候选，
+        # 而不是像 ai_edit 那样退回未加锁的结果——回路里保留原画面永远是安全的。
+        merged = validate_scene(_apply_locked_elements(shot.scene, candidate, locked))
+        if not merged.success:
+            raise ValueError("修改与锁定的元素冲突")
+        return merged.scene
+
+    try:
+        result = await Director(get_llm()).refine_scene(
+            scene=shot.scene,
+            shot_id=shot.id,
+            shot_title=shot.title,
+            narration=shot.narration,
+            visual=shot.visual,
+            duration=shot.duration,
+            locked_elements=sorted(locked),
+            render_frames=lambda candidate: _render_critique_frames(candidate, base_props, tmp_dir),
+            accept=accept,
+            max_rounds=max_rounds,
+        )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    if result.changed:
+        shot.scene = result.scene
+        shot.layout = result.layout or shot.layout
+        shot.dsl_status = "ok"
+        shot.dsl_errors = None
+        record_scene_version(db, shot, source="ai_refine", issues=_refine_trace(result))
+    await db.commit()
+    await db.refresh(shot)
+    return shot, result
 
 
 # ---------------------------------------------------------------------------

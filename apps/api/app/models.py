@@ -97,7 +97,8 @@ class SceneVersion(Base):
     )
     version: Mapped[int] = mapped_column(Integer)
     scene: Mapped[dict] = mapped_column(JSON)
-    source: Mapped[str] = mapped_column(String(32))  # ai | ai_edit | user
+    source: Mapped[str] = mapped_column(String(32))  # ai | ai_edit | ai_refine | style | user
+    # 目前只有 ai_refine 写入：评审回路轨迹（每轮的评分 / 问题 / 是否应用，末尾一项为最终结果）。
     issues: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

@@ -13,6 +13,7 @@ from app.api.shots import router as shots_router
 from app.core.config import get_settings
 from app.services.llm import LLMError
 from app.services.projects import NotFoundError, SceneValidationError
+from app.services.render import RenderError
 from app.services.storage import get_storage
 from app.services.tts import TTSError
 
@@ -72,6 +73,10 @@ def create_app() -> FastAPI:
     @application.exception_handler(TTSError)
     async def _tts_error(_: Request, exc: TTSError) -> JSONResponse:
         return JSONResponse(status_code=502, content={"detail": f"配音失败：{exc}"})
+
+    @application.exception_handler(RenderError)
+    async def _render_error(_: Request, exc: RenderError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": f"渲染失败：{exc}"})
 
     return application
 

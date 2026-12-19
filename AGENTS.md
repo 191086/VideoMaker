@@ -51,6 +51,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - LLM 只产出符合 Scene DSL 的 JSON，不生成可执行代码；提示词集中在 `apps/api/app/services/prompts.py`。
 - `LLM_API_KEY` 为空时自动切换确定性 Mock 导演，全链路可不依赖真实 key 开发测试；`llm_provider` 字段标明来源。
+- 视觉自检回路（`POST /api/shots/{id}/ai-refine`）：渲染静帧 → 多模态模型评审（`{score, verdict, issues[]}`）→ 按问题修改 → 复评，达标即停且只保留评分更高的版本。回路在 `Director.refine_scene`，静帧靠 `render_still` 复用预构建 bundle；评审清单改 `CRITIQUE_SYSTEM`，不要另写第二套评审逻辑。
 
 ### 数据库与持久化
 

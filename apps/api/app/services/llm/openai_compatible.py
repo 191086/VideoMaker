@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 
 import httpx
 
-from app.services.llm import LLMError, _user_message, extract_json
+from app.services.llm import LLMError, _user_content, extract_json
 
 logger = logging.getLogger(__name__)
 
@@ -22,11 +23,18 @@ class OpenAICompatibleClient:
     provider = "openai_compatible"
 
     def __init__(
-        self, base_url: str, api_key: str, model: str, timeout: float = 240.0, max_retries: int = 2
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        timeout: float = 240.0,
+        max_retries: int = 2,
+        vision_model: str = "",
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._model = model
+        self._vision_model = vision_model
         self._max_retries = max_retries
         self._http = httpx.AsyncClient(timeout=timeout)
 
@@ -79,12 +87,14 @@ class OpenAICompatibleClient:
         system: str,
         payload: dict,
         temperature: float = 0.4,
+        images: Sequence[bytes] | None = None,
     ) -> dict:
         body = {
-            "model": self._model,
+            # 带图片的请求（视觉评审）使用多模态模型；未单独配置时沿用主模型。
+            "model": (self._vision_model or self._model) if images else self._model,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": _user_message(payload)},
+                {"role": "user", "content": _user_content(payload, images)},
             ],
             "temperature": temperature,
         }

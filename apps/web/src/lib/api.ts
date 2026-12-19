@@ -1,4 +1,4 @@
-import type { Plan, Project, ProjectDetail, RenderJob, SceneIssue, Shot } from "./types";
+import type { Plan, Project, ProjectDetail, RefineResult, RenderJob, SceneIssue, Shot } from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -70,6 +70,8 @@ export const api = {
     request<Shot>(`/api/shots/${id}`, { ...json(body), method: "PATCH" }),
   deleteShot: (id: string) => request<void>(`/api/shots/${id}`, { method: "DELETE" }),
   aiEditShot: (id: string, instruction: string) => request<Shot>(`/api/shots/${id}/ai-edit`, json({ instruction })),
+  // 同步接口：渲染静帧 + 多轮评审修改，通常需要 1~3 分钟。
+  aiRefineShot: (id: string) => request<RefineResult>(`/api/shots/${id}/ai-refine`, json({})),
   ttsShot: (id: string, voice?: string) => request<Shot>(`/api/shots/${id}/tts`, json(voice ? { voice } : {})),
 
   getRenderJob: (id: string) => request<RenderJob>(`/api/render-jobs/${id}`),

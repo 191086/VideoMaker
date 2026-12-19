@@ -3,7 +3,15 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
-from app.schemas.api import AIEditRequest, ShotOut, ShotUpdate, TTSRequest
+from app.schemas.api import (
+    AIEditRequest,
+    RefineOut,
+    RefineRequest,
+    RefineRoundOut,
+    ShotOut,
+    ShotUpdate,
+    TTSRequest,
+)
 from app.services import projects as svc
 from app.services.storage import get_storage
 
@@ -28,6 +36,34 @@ async def ai_edit_scene(shot_id: str, payload: AIEditRequest, db: AsyncSession =
 
         raise SceneValidationError(issues)
     return shot
+
+
+@router.post("/{shot_id}/ai-refine", response_model=RefineOut)
+async def ai_refine_shot(
+    shot_id: str, payload: RefineRequest | None = None, db: AsyncSession = Depends(get_db)
+):
+    """视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。同步执行，通常需要 1~3 分钟。"""
+    shot, result = await svc.ai_refine_shot(
+        db, shot_id, max_rounds=payload.max_rounds if payload else None
+    )
+    return RefineOut(
+        shot=shot,
+        changed=result.changed,
+        initial_score=result.initial_score,
+        final_score=result.final_score,
+        verdict=result.verdict,
+        rounds=[
+            RefineRoundOut(
+                index=item.index,
+                score_before=item.score_before,
+                issues=item.issues,
+                applied=item.applied,
+                note=item.note,
+            )
+            for item in result.rounds
+        ],
+        remaining_issues=result.remaining_issues,
+    )
 
 
 @router.post("/{shot_id}/tts", response_model=ShotOut)

@@ -74,3 +74,30 @@ export interface RenderJob {
   created_at: string;
   finished_at: string | null;
 }
+
+/** 视觉自检回路（AI 优化这一镜），与 apps/api/app/schemas/api.py 的 RefineOut 保持一致。 */
+export interface RefineIssue {
+  severity: "major" | "minor";
+  category: string;
+  element_id: string | null;
+  problem: string;
+  suggestion: string;
+}
+
+export interface RefineRound {
+  index: number;
+  score_before: number;
+  issues: RefineIssue[];
+  applied: boolean;
+  note: string;
+}
+
+export interface RefineResult {
+  shot: Shot;
+  changed: boolean;
+  initial_score: number;
+  final_score: number;
+  verdict: string;
+  rounds: RefineRound[];
+  remaining_issues: RefineIssue[];
+}

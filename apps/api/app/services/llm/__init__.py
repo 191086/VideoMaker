@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+from collections.abc import Sequence
 from typing import Protocol
 
 from app.core.config import get_settings
@@ -26,6 +28,7 @@ class LLMClient(Protocol):
         system: str,
         payload: dict,
         temperature: float = 0.4,
+        images: Sequence[bytes] | None = None,
     ) -> dict: ...
 
 
@@ -57,6 +60,20 @@ def _user_message(payload: dict) -> str:
     )
 
 
+def _user_content(payload: dict, images: Sequence[bytes] | None) -> str | list[dict]:
+    """有图片时返回多模态 content parts（OpenAI 兼容格式，PNG 以 base64 内嵌），否则纯文本。"""
+    text = _user_message(payload)
+    if not images:
+        return text
+    parts: list[dict] = [{"type": "text", "text": text}]
+    for png in images:
+        encoded = base64.b64encode(png).decode()
+        parts.append(
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}}
+        )
+    return parts
+
+
 def get_llm() -> LLMClient:
     from app.services.llm.mock import MockLLMClient
     from app.services.llm.openai_compatible import OpenAICompatibleClient
@@ -72,5 +89,6 @@ def get_llm() -> LLMClient:
             model=settings.llm_model,
             timeout=settings.llm_timeout,
             max_retries=settings.llm_max_retries,
+            vision_model=settings.llm_vision_model,
         )
     return MockLLMClient()

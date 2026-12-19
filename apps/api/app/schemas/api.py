@@ -106,6 +106,30 @@ class TTSRequest(BaseModel):
     voice: str | None = Field(default=None, max_length=64)
 
 
+class RefineRequest(BaseModel):
+    """不传 max_rounds 时使用 REFINE_MAX_ROUNDS。"""
+
+    max_rounds: int | None = Field(default=None, ge=1, le=4)
+
+
+class RefineRoundOut(BaseModel):
+    index: int
+    score_before: int
+    issues: list[dict]
+    applied: bool
+    note: str
+
+
+class RefineOut(BaseModel):
+    shot: ShotOut
+    changed: bool
+    initial_score: int
+    final_score: int
+    verdict: str
+    rounds: list[RefineRoundOut]
+    remaining_issues: list[dict]
+
+
 class StoryboardRequest(BaseModel):
     regenerate: bool = False
 

@@ -4,8 +4,9 @@ import { useState } from "react";
 import type { LayoutArchetype, LayoutDensity, Scene, SceneIssue, SceneLayout } from "@videomaker/scene-dsl";
 import type { SubtitleCue } from "@videomaker/animation";
 import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
+import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
-import type { Shot } from "@/lib/types";
+import type { RefineIssue, RefineResult, Shot } from "@/lib/types";
 
 type Tab = "shot" | "element" | "layout" | "ai" | "subtitles";
 
@@ -32,6 +33,8 @@ interface InspectorProps {
   onChangeAnimations: (animations: unknown[]) => void;
   onChangeSubtitles: (cues: SubtitleCue[]) => void;
   onAiEdit: (instruction: string) => Promise<void>;
+  /** 视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。失败时抛错，由调用方提示。 */
+  onAiRefine: () => Promise<RefineResult | null>;
   onTTS: (voice?: string) => Promise<void>;
   busy: boolean;
 }
@@ -138,7 +141,9 @@ export function Inspector(props: InspectorProps) {
           </>
         ) : null}
         {tab === "layout" ? <LayoutTab key={shot.id} shot={shot} onApplyLayout={props.onApplyLayout} /> : null}
-        {tab === "ai" ? <AiTab onAiEdit={props.onAiEdit} busy={props.busy} /> : null}
+        {tab === "ai" ? (
+          <AiTab key={shot.id} shot={shot} onAiEdit={props.onAiEdit} onAiRefine={props.onAiRefine} busy={props.busy} />
+        ) : null}
         {tab === "subtitles" ? <SubtitlesTab shot={shot} onChangeSubtitles={props.onChangeSubtitles} /> : null}
       </div>
     </div>
@@ -753,9 +758,21 @@ function ElementEditor({
 // AI 修改
 // ---------------------------------------------------------------------------
 
-function AiTab({ onAiEdit, busy }: { onAiEdit: (instruction: string) => Promise<void>; busy: boolean }) {
+function AiTab({
+  shot,
+  onAiEdit,
+  onAiRefine,
+  busy,
+}: {
+  shot: Shot;
+  onAiEdit: (instruction: string) => Promise<void>;
+  onAiRefine: () => Promise<RefineResult | null>;
+  busy: boolean;
+}) {
   const [instruction, setInstruction] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [refining, setRefining] = useState(false);
+  const [result, setResult] = useState<RefineResult | null>(null);
 
   const examples = ["把标题改成红色", "把损失曲线改成蓝色并更粗", "删掉矩阵，增加一段总结文字", "让点移动得慢一些"];
 
@@ -770,8 +787,33 @@ function AiTab({ onAiEdit, busy }: { onAiEdit: (instruction: string) => Promise<
     }
   };
 
+  const refine = async () => {
+    setRefining(true);
+    setResult(null);
+    try {
+      setResult(await onAiRefine());
+    } finally {
+      setRefining(false);
+    }
+  };
+
   return (
     <>
+      <div className="rounded-lg border border-line bg-background p-3">
+        <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-ink">
+          <Icon name="sparkle" size={13} className="text-accent-ink" />
+          AI 优化这一镜
+        </div>
+        <p className="text-xs leading-relaxed text-muted">
+          渲染当前分镜的几帧画面，由视觉模型按可读性、层级、构图与内容一致性评审，再自动修改并复评，直到达标或用完轮次。
+          只保留评分更高的版本。
+        </p>
+        <Button variant="primary" className="mt-2 w-full" loading={refining} disabled={busy || !shot.scene} onClick={refine}>
+          {refining ? "评审与修改中…" : "开始优化"}
+        </Button>
+        {result ? <RefineSummary result={result} /> : null}
+      </div>
+
       <p className="text-xs text-muted">用自然语言描述要修改的内容，AI 会在当前场景基础上修改并通过 Schema 校验；失败时保留原场景。</p>
       <Textarea rows={5} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：把标题改成红色" />
       <div className="flex flex-wrap gap-1">
@@ -787,10 +829,80 @@ function AiTab({ onAiEdit, busy }: { onAiEdit: (instruction: string) => Promise<
         ))}
       </div>
       {error ? <Alert tone="error">{error}</Alert> : null}
-      <Button variant="primary" onClick={submit} loading={busy} disabled={!instruction.trim()}>
+      <Button variant="primary" onClick={submit} loading={busy && !refining} disabled={busy || !instruction.trim()}>
         应用修改
       </Button>
     </>
+  );
+}
+
+function IssueItem({ issue }: { issue: RefineIssue }) {
+  return (
+    <li className="leading-relaxed">
+      <span className={cn("mr-1.5 font-medium", issue.severity === "major" ? "text-warning" : "text-muted")}>
+        {issue.severity === "major" ? "必须修" : "建议"}
+      </span>
+      {issue.element_id ? <span className="mr-1 font-mono text-ink/80">{issue.element_id}</span> : null}
+      <span className="text-ink/80">{issue.problem}</span>
+      {issue.suggestion ? <span className="text-muted"> → {issue.suggestion}</span> : null}
+    </li>
+  );
+}
+
+/** 评分变化、每轮针对的问题，以及最终版本仍可改进的地方。 */
+function RefineSummary({ result }: { result: RefineResult }) {
+  const delta = result.final_score - result.initial_score;
+  const applied = result.rounds.filter((round) => round.applied).length;
+  // 最后一轮没有修改时，它列出的问题与 remaining_issues 是同一批，不重复展示。
+  const last = result.rounds.at(-1);
+  const showRemaining = result.remaining_issues.length > 0 && !(last && last.issues.length > 0 && !last.applied);
+
+  return (
+    <div className="mt-3 space-y-3 rounded-lg border border-line bg-panel p-3 text-xs">
+      <div className="flex items-baseline gap-1.5">
+        <span className="text-muted">评分</span>
+        <span className="text-base font-semibold tabular-nums text-ink">{result.initial_score}</span>
+        <Icon name="right" size={13} className="translate-y-0.5 text-muted" />
+        <span className="text-base font-semibold tabular-nums text-ink">{result.final_score}</span>
+        <span className={delta > 0 ? "text-success" : "text-muted"}>{delta > 0 ? `+${delta}` : "持平"}</span>
+      </div>
+      {result.verdict ? <p className="text-ink/80">{result.verdict}</p> : null}
+      <p className="text-muted">
+        {result.changed
+          ? `已应用 ${applied} 轮修改，场景更新到 v${result.shot.scene_version}，可撤销。`
+          : "画面保持原样，原因见下方说明。"}
+      </p>
+
+      {result.rounds.map((round) =>
+        // 未修改的轮次即使没有问题也展示：note 说明了原因（已达标 / 无可执行问题 / 校验失败 / 被拒绝）。
+        round.issues.length === 0 && round.applied ? null : (
+          <div key={round.index}>
+            <div className="mb-1 font-medium text-ink">
+              第 {round.index} 轮 · {round.score_before} 分{round.applied ? "" : " · 未修改"}
+            </div>
+            {round.issues.length > 0 ? (
+              <ul className="space-y-1.5">
+                {round.issues.map((issue, i) => (
+                  <IssueItem key={i} issue={issue} />
+                ))}
+              </ul>
+            ) : null}
+            <p className="mt-1 text-muted/70">{round.note}</p>
+          </div>
+        ),
+      )}
+
+      {showRemaining ? (
+        <div>
+          <div className="mb-1 font-medium text-ink">仍可改进</div>
+          <ul className="space-y-1.5">
+            {result.remaining_issues.map((issue, i) => (
+              <IssueItem key={i} issue={issue} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

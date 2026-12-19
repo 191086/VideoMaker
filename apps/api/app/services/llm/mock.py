@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Sequence
 
 CANVAS = {"width": 1080, "height": 1920, "background": "#0E1116"}
 
@@ -367,6 +368,31 @@ def _mock_edit(scene: dict, instruction: str) -> dict:
 class MockLLMClient:
     provider = "mock"
 
+    def __init__(self) -> None:
+        # 评审调用计数：首次给出一个可修复的问题，复评即达标，模拟「评审 → 修改 → 复评」的收敛过程。
+        # 计数跟随实例，且 _mock_edit 对评审指令不做实际改动，无法按场景内容判断是否已修改过：
+        # 因此依赖 get_llm() 每次请求新建客户端，让每次 refine 都从「有问题」开始；
+        # 不要跨请求复用同一个实例。
+        self._critique_calls = 0
+
+    def _mock_critique(self) -> dict:
+        self._critique_calls += 1
+        if self._critique_calls > 1:
+            return {"score": 91, "verdict": "画面层级清晰，可读性良好。", "issues": []}
+        return {
+            "score": 64,
+            "verdict": "主体信息完整，但补充说明偏弱。",
+            "issues": [
+                {
+                    "severity": "major",
+                    "category": "hierarchy",
+                    "element_id": None,
+                    "problem": "说明文字与主体内容的视觉层级不够分明",
+                    "suggestion": "保持内容不变，只整理元素间距与字重",
+                }
+            ],
+        }
+
     async def complete_json(
         self,
         *,
@@ -374,6 +400,7 @@ class MockLLMClient:
         system: str,
         payload: dict,
         temperature: float = 0.4,
+        images: Sequence[bytes] | None = None,
     ) -> dict:
         if task == "plan":
             topic = str(payload.get("topic", "算法主题"))
@@ -462,5 +489,8 @@ class MockLLMClient:
 
         if task == "edit":
             return _mock_edit(payload["scene"], str(payload.get("instruction", "")))
+
+        if task == "critique":
+            return self._mock_critique()
 
         raise ValueError(f"Mock LLM 不支持的任务：{task}")

@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     llm_timeout: float = 240.0
     llm_max_retries: int = 2
     llm_max_repair_attempts: int = 3
+    # 评审静帧用的多模态模型；为空时沿用 llm_model。
+    llm_vision_model: str = ""
+
+    # 视觉自检回路（AI 优化这一镜）：渲染静帧 → 评审 → 修改 → 复评。
+    refine_max_rounds: int = 2
+    refine_score_threshold: int = 90
+    refine_still_scale: float = 0.5
 
     # TTS（edge-tts）
     tts_voice: str = "zh-CN-XiaoxiaoNeural"

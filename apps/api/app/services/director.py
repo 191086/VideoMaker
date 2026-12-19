@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 from app.core.config import get_settings
 from app.schemas.scene import CANVAS_HEIGHT, CANVAS_WIDTH, SceneIssue, validate_scene
 from app.services import prompts
-from app.services.llm import LLMClient
+from app.services.llm import LLMClient, LLMParseError
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,105 @@ class SceneGenResult:
     @property
     def success(self) -> bool:
         return self.scene is not None
+
+
+# ---------------------------------------------------------------------------
+# 视觉自检回路
+# ---------------------------------------------------------------------------
+
+FrameRenderer = Callable[[dict], Awaitable[list["StillFrame"]]]
+
+
+@dataclass
+class StillFrame:
+    """评审用静帧：时间（秒）与 PNG 字节。"""
+
+    time: float
+    png: bytes
+
+
+# 评审静帧的取帧位置（场景时长的比例）：中段看内容是否逐步呈现，末帧看完整构图。
+# 末帧若正有元素处于淡出中途，渲染侧改取淡出开始前的一帧（projects._final_visible_frame）。
+CRITIQUE_FRAME_RATIOS = (0.35, 0.7, 1.0)
+
+
+@dataclass
+class Critique:
+    score: int
+    verdict: str
+    issues: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class RefineRound:
+    index: int
+    """本轮开始时的评审分。"""
+    score_before: int
+    """本轮针对的问题；未做修改时为空。"""
+    issues: list[dict] = field(default_factory=list)
+    applied: bool = False
+    note: str = ""
+
+
+@dataclass
+class RefineResult:
+    scene: dict
+    layout: dict | None
+    changed: bool
+    initial_score: int
+    final_score: int
+    verdict: str
+    rounds: list[RefineRound] = field(default_factory=list)
+    """最终版本仍存在的问题。"""
+    remaining_issues: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class _Candidate:
+    """参与评分比较的一个场景版本。"""
+
+    scene: dict
+    layout: dict | None
+    critique: Critique
+    frames: list[StillFrame]
+
+
+def _parse_critique(data: dict) -> Critique:
+    """容错解析评审输出：分数钳制到 0~100，问题条目只保留结构完整的，major 排在前面。"""
+    try:
+        score = int(round(float(data.get("score"))))
+    except (TypeError, ValueError) as error:
+        raise LLMParseError("评审结果缺少有效的 score") from error
+    issues: list[dict] = []
+    for item in data.get("issues") or []:
+        if not isinstance(item, dict) or not str(item.get("problem") or "").strip():
+            continue
+        severity = str(item.get("severity") or "minor").lower()
+        issues.append(
+            {
+                "severity": severity if severity in ("major", "minor") else "minor",
+                "category": str(item.get("category") or "composition"),
+                "element_id": str(item["element_id"]) if item.get("element_id") else None,
+                "problem": str(item["problem"]).strip(),
+                "suggestion": str(item.get("suggestion") or "").strip(),
+            }
+        )
+    issues.sort(key=lambda issue: issue["severity"] != "major")
+    return Critique(
+        score=max(0, min(100, score)),
+        verdict=str(data.get("verdict") or "").strip(),
+        issues=issues[:5],
+    )
+
+
+def _refine_instruction(critique: Critique) -> str:
+    """把评审问题转成逐条可执行的修改指令。"""
+    lines = ["视觉评审发现以下问题，请逐条修复："]
+    for index, issue in enumerate(critique.issues, start=1):
+        target = f'元素 "{issue["element_id"]}"' if issue["element_id"] else "画面"
+        suggestion = f"。修改建议：{issue['suggestion']}" if issue["suggestion"] else ""
+        lines.append(f"{index}. {target}：{issue['problem']}{suggestion}")
+    return "\n".join(lines)
 
 
 def _normalize_scene(
@@ -163,6 +263,8 @@ class Director:
         shot_title: str,
         duration: float,
         locked_elements: list[str] | None = None,
+        images: Sequence[bytes] | None = None,
+        system: str = prompts.EDIT_SYSTEM,
     ) -> SceneGenResult:
         shot = {"id": shot_id, "title": shot_title, "duration": duration}
         payload = {
@@ -174,10 +276,169 @@ class Director:
         }
         return await self._generate_with_repair(
             task="edit",
-            system=prompts.EDIT_SYSTEM,
+            system=system,
             payload=payload,
             shot=shot,
             style=scene.get("style"),
+            images=images,
+        )
+
+    async def critique_scene(
+        self,
+        *,
+        scene: dict,
+        shot_id: str,
+        shot_title: str,
+        narration: str,
+        visual: str,
+        duration: float,
+        frames: list[StillFrame],
+    ) -> Critique:
+        """把渲染静帧与 Scene DSL 一起交给多模态模型，按评审清单打分并列出问题。"""
+        payload = {
+            "shot": {
+                "id": shot_id,
+                "title": shot_title,
+                "narration": narration,
+                "visual": visual,
+                "duration": duration,
+            },
+            "scene": scene,
+            "frames": [
+                {"index": i, "time": round(frame.time, 2)} for i, frame in enumerate(frames)
+            ],
+        }
+        data = await self.llm.complete_json(
+            task="critique",
+            system=prompts.CRITIQUE_SYSTEM,
+            payload=payload,
+            temperature=0.2,
+            images=[frame.png for frame in frames],
+        )
+        return _parse_critique(data)
+
+    async def refine_scene(
+        self,
+        *,
+        scene: dict,
+        shot_id: str,
+        shot_title: str,
+        narration: str,
+        visual: str,
+        duration: float,
+        locked_elements: list[str] | None = None,
+        render_frames: FrameRenderer,
+        accept: Callable[[dict], dict] | None = None,
+        max_rounds: int | None = None,
+    ) -> RefineResult:
+        """视觉自检回路：评审 → 按问题修改 → 复评，最多 max_rounds 轮，达标即停。
+
+        render_frames 把场景渲染成评审用静帧；accept 在复评前对候选场景施加约束（如回填锁定元素），
+        抛出 ValueError 表示拒绝该候选。只保留评分最高的版本，评分没有提高时保留原场景；
+        某轮复评没有超过最佳版本时，下一轮从最佳版本而不是该轮候选继续修改。
+        """
+        review_kwargs = {
+            "shot_id": shot_id,
+            "shot_title": shot_title,
+            "narration": narration,
+            "visual": visual,
+            "duration": duration,
+        }
+        frames = await render_frames(scene)
+        initial = best = current = _Candidate(
+            scene,
+            None,
+            await self.critique_scene(scene=scene, frames=frames, **review_kwargs),
+            frames,
+        )
+        rounds: list[RefineRound] = []
+        rounds_limit = max(1, max_rounds or self.settings.refine_max_rounds)
+
+        for index in range(1, rounds_limit + 1):
+            critique = current.critique
+            if critique.score >= self.settings.refine_score_threshold:
+                rounds.append(RefineRound(index, critique.score, note="画面已达标，无需修改"))
+                break
+            if not critique.issues:
+                rounds.append(
+                    RefineRound(
+                        index,
+                        critique.score,
+                        note="评分偏低，但评审没有给出可执行的问题，保留原画面",
+                    )
+                )
+                break
+
+            edited = await self.edit_scene(
+                scene=current.scene,
+                instruction=_refine_instruction(critique),
+                shot_id=shot_id,
+                shot_title=shot_title,
+                duration=duration,
+                locked_elements=locked_elements,
+                images=[frame.png for frame in current.frames],
+                system=prompts.REFINE_EDIT_SYSTEM,
+            )
+            if not edited.success:
+                logger.warning(
+                    "视觉自检：第 %d 轮修改未通过校验：%s",
+                    index,
+                    [issue.message for issue in edited.issues][:3],
+                )
+                rounds.append(
+                    RefineRound(
+                        index,
+                        critique.score,
+                        critique.issues,
+                        note="AI 修改未通过 Schema 校验，保留原画面",
+                    )
+                )
+                break
+
+            rejected: str | None = None
+            if accept is not None:
+                try:
+                    edited.scene = accept(edited.scene)
+                except ValueError as error:
+                    rejected = str(error)
+            if rejected is not None:
+                logger.warning("视觉自检：第 %d 轮候选被拒绝：%s", index, rejected)
+                rounds.append(
+                    RefineRound(
+                        index,
+                        critique.score,
+                        critique.issues,
+                        note=f"AI 修改未被接受：{rejected}；保留原画面",
+                    )
+                )
+                break
+
+            frames = await render_frames(edited.scene)
+            recritique = await self.critique_scene(
+                scene=edited.scene, frames=frames, **review_kwargs
+            )
+            current = _Candidate(edited.scene, edited.layout, recritique, frames)
+            note = f"已针对 {len(critique.issues)} 个问题修改，复评 {recritique.score} 分"
+            if recritique.score > best.critique.score:
+                best = current
+            else:
+                # 没有超过最佳版本：本轮结果不保留，下一轮从最佳版本继续，
+                # 而不是在更差的候选上接着改。
+                current = best
+                note += f"，未超过此前的 {best.critique.score} 分，本轮修改不保留"
+            rounds.append(
+                RefineRound(index, critique.score, critique.issues, applied=True, note=note)
+            )
+
+        return RefineResult(
+            scene=best.scene,
+            layout=best.layout,
+            changed=best is not initial,
+            initial_score=initial.critique.score,
+            final_score=best.critique.score,
+            verdict=best.critique.verdict,
+            rounds=rounds,
+            remaining_issues=best.critique.issues,
         )
 
     async def _generate_with_repair(
@@ -188,11 +449,14 @@ class Director:
         payload: dict,
         shot: dict,
         style: dict | None = None,
+        images: Sequence[bytes] | None = None,
     ) -> SceneGenResult:
         max_attempts = max(1, self.settings.llm_max_repair_attempts)
         last_issues: list[SceneIssue] = []
         for attempt in range(1, max_attempts + 1):
-            raw = await self.llm.complete_json(task=task, system=system, payload=payload)
+            raw = await self.llm.complete_json(
+                task=task, system=system, payload=payload, images=images
+            )
             candidate = _normalize_scene(
                 raw,
                 shot_id=shot["id"],

@@ -80,7 +80,7 @@ flowchart TB
 | 缓存 / 队列 | Redis | 8.12.2（brew） | 任务状态与缓存 |
 | 数据库 | PostgreSQL | 17.11（brew `postgresql@17`） | 结构化数据 |
 | 对象存储 | MinIO（S3 兼容） | 2025-10-15（brew） | 图片、音频、视频；生产切 S3 |
-| LLM 调用 | httpx → OpenAI 兼容接口（GLM） | 0.29.0 | 异步 HTTP；`LLM_API_KEY` 为空时自动回退到 Mock 导演 |
+| LLM 调用 | httpx → OpenAI 兼容接口（GLM） | 0.29.0 | 异步 HTTP；`LLM_API_KEY` 为空时自动回退到 Mock 导演；带图片的评审请求走 `LLM_VISION_MODEL`（缺省同主模型） |
 | 配音 | edge-tts | ≥7.0 | 免费、中文自然、pip 直装、无需 key；后续可换付费 TTS |
 | 后端质量 | ruff + pytest(+asyncio) | 0.17.7 / 9.2.0 | lint、format、测试 |
 | 前端质量 | ESLint（`eslint-config-next`）+ `tsc` | ESLint 10 | `pnpm lint` / `pnpm typecheck` |
@@ -157,6 +157,7 @@ scripts/services.sh stop     # 停止服务
 - **语义化编辑**：`Shot.layout` 保存原始槽位，工作台「布局」页签可切换原型、调 `density`、编辑 slots；`Shot.locked_elements` 锁定元素，AI 修改时后端强制回填锁定元素及其动画。`Project.style_preset` 提供配色 / 字号缩放 / 动效强度。
 - **词级动画锚点**：动画可选 `at: "word:梯度"`（可带 `+0.3`），渲染前按 `narration_cues` 平移动画窗口。
 - **渲染预打包**：`ensure_bundle()` 按源码指纹预构建 Remotion bundle 并在进程内复用，避免每个分镜重复 webpack；源码变化自动失效。
+- **视觉自检回路**：`POST /api/shots/{id}/ai-refine` → `Director.refine_scene`：按场景时长的 35% / 70% / 末帧渲染静帧（`render_still`，复用同一 bundle，半尺寸 PNG；末帧若正有元素淡出则改取淡出开始前的一帧），多模态模型按评审清单输出 `{score, verdict, issues[]}`，问题转成逐条修改指令走 `edit` 修复通道，再复评。达标（默认 90 分）即停，只保留评分最高的版本，同分或降分保留原场景，未提分的轮次不保留、下一轮从最佳版本继续；锁定元素在复评前回填，冲突则拒绝该候选。
 - **视觉回归**：`pnpm --filter @videomaker/render visual` 用 Remotion still + pixelmatch 对 11 个 golden scene 做 0.1% 像素阈值对比。
 - **组件坐标系**：组件在自身局部坐标系以 `(0,0)` 为左上角绘制；位移、缩放（以中心为原点）、透明度由 `SceneRenderer` 根据 `ElementState` 统一施加。
 - **校验失败反馈**：`parseScene` 返回 `[{ path, message }]`，可直接回传给 LLM 修复；Remotion 合成在 `calculateMetadata` 阶段校验，不合法即报具体字段错误。
@@ -179,3 +180,4 @@ scripts/services.sh stop     # 停止服务
 13. **LLM 延迟与重试**：真实 GLM（glm-5.3-flash）单次场景生成约 45s，分镜生成并发 3 路；HTTP 超时 240s，超时 / 5xx / 429 带退避重试 2 次（`LLM_TIMEOUT`、`LLM_MAX_RETRIES` 可调）。真实测试中偶发首版 `ticks` 非整数，由修复重试自动纠正。
 14. **渲染质量**：布局原型把坐标 / 字号 / 间距 / 注释落点收回到代码；文本使用真实字体度量（canvas measureText，SSR 回退估算）+ `textLength` 兜底；公式单行自动缩放；布局 lint 在 LLM 修复回路中检查安全区 / 重叠 / 文本溢出 / 字号 / 对比度。绝对坐标元素在渲染前由 `clampToSafeArea()` 推回安全区。
 15. **JSON 列持久化**：SQLAlchemy 不跟踪 JSON 列的原地修改，所有对 `shot.scene` 的更新都通过整体重新赋值完成（见 `_sync_scene_duration` 及其回归测试）。
+16. **视觉评审的边界**：评审只看得到静帧（默认 3 帧），听不到配音，判断的是版面与可读性，不是叙事质量；多模态打分有噪声，因此回路只在评分严格提高时采纳修改。评审模型需支持图片输入，主模型不支持时单独配置 `LLM_VISION_MODEL`。Mock 导演下评审是确定性的（首次 64 分、复评 91 分），用于无 key 跑通链路。

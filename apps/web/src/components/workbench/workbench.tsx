@@ -14,7 +14,7 @@ import {
 } from "@videomaker/scene-dsl";
 import { ApiError, api } from "@/lib/api";
 import { useHistory, useUndoShortcuts } from "@/lib/history";
-import type { ProjectDetail, RenderJob, Shot } from "@/lib/types";
+import type { ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
 import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
@@ -314,6 +314,18 @@ export function Workbench({ projectId }: { projectId: string }) {
     },
     [history, selectedShot],
   );
+
+  const aiRefine = useCallback(async (): Promise<RefineResult> => {
+    if (!selectedShot) throw new Error("请先选择一个分镜");
+    const result = await api.aiRefineShot(selectedShot.id);
+    // 评分没有提高时后端保留原场景：不写历史，避免多出一条空撤销记录。
+    if (result.changed) {
+      history.set((list) => list.map((s) => (s.id === result.shot.id ? { ...s, ...result.shot } : s)));
+      synced.current.set(result.shot.id, JSON.stringify(result.shot));
+      setSceneIssues([]);
+    }
+    return result;
+  }, [history, selectedShot]);
 
   const ttsShot = useCallback(
     async (voice?: string) => {
@@ -617,6 +629,14 @@ export function Workbench({ projectId }: { projectId: string }) {
             onChangeAnimations={changeAnimations}
             onChangeSubtitles={changeSubtitles}
             onAiEdit={async (instruction) => run("AI 修改", () => aiEdit(instruction))}
+            onAiRefine={async () => {
+              // run 负责全局 busy 与错误提示；把结果带回给 AI 页签展示评分与问题。
+              let outcome: RefineResult | null = null;
+              await run("AI 优化", async () => {
+                outcome = await aiRefine();
+              });
+              return outcome;
+            }}
             onTTS={async (voice) => run("配音", () => ttsShot(voice))}
             busy={!!busy}
           />

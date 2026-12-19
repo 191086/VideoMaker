@@ -42,6 +42,7 @@ LLM_PROVIDER=auto                                   # auto：有 key 走真实�
 LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 兼容接口（默认智谱 GLM）
 LLM_API_KEY=<你的 key>
 LLM_MODEL=glm-5.3-flash
+LLM_VISION_MODEL=                                   # 「AI 优化这一镜」评审静帧用的多模态模型，留空沿用 LLM_MODEL
 TTS_VOICE=zh-CN-XiaoxiaoNeural                      # xiaoxiao / xiaoyi / yunxi / yunyang
 ```
 
@@ -93,6 +94,7 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 - LLM 只产出受 Schema 约束的 Scene JSON；校验失败时把字段错误回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
 - 画布预览与成片使用同一个 `SceneRenderer`（`packages/animation`），字幕层同样共用，保证预览一致。
 - 分镜旁白修改后，旧配音与字幕自动失效，需要重新配音。
+- **视觉自检回路**：工作台「AI 修改」页签的「AI 优化这一镜」把当前分镜渲染成 3 帧静帧（复用预构建 bundle），交给多模态模型按可读性 / 层级 / 构图 / 内容一致性 / 节奏打分并列出问题，再按问题修改、复评。达标即停，只保留评分更高的版本（`REFINE_MAX_ROUNDS`、`REFINE_SCORE_THRESHOLD` 可调）。
 
 ## Scene DSL
 
