@@ -114,6 +114,7 @@ def dsl_reference() -> str:
         lines.append(f"- {desc}")
     lines.append("")
     lines.append(
-        "所有动画都有 target(元素 id)、start、end（秒）、easing(linear|ease_in|ease_out|ease_in_out，默认 ease_in_out)。"
+        "所有动画都有 target(元素 id)、start、end（秒）、easing(linear|ease_in|ease_out|ease_in_out，默认 ease_in_out)；"
+        '可选 at:"word:词"（把整个动画窗口平移到该词的真实语音时间，start/end 仍作为时长与找不到锚点时的回退）。'
     )
     return "\n".join(lines)

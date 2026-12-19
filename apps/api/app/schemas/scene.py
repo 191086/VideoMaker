@@ -176,7 +176,17 @@ class _AnimationBase(_Base):
     target: str = Field(min_length=1)
     start: float = Field(ge=0)
     end: float = Field(gt=0)
+    at: str | None = None
     easing: Easing = "ease_in_out"
+
+    @field_validator("at")
+    @classmethod
+    def _check_anchor(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        if not value.startswith("word:") or len(value.strip()) <= 5:
+            raise ValueError('动画锚点 at 必须形如 "word:梯度" 或 "word:梯度+0.3"')
+        return value
 
 
 class MoveAnimation(_AnimationBase):

@@ -105,6 +105,20 @@ def test_text_change_only_for_text_elements() -> None:
     assert any("text_change" in i.message for i in result.issues)
 
 
+def test_animation_word_anchor_format_is_validated() -> None:
+    scene = _scene()
+    scene["animations"].append(
+        {"type": "fade_in", "target": "title", "start": 1, "end": 2, "at": "word:梯度+0.3"}
+    )
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+
+    scene["animations"][-1]["at"] = "gradient"
+    result = validate_scene(scene)
+    assert not result.success
+    assert any(i.path.endswith(".at") for i in result.issues)
+
+
 def test_flowchart_edge_must_reference_existing_node() -> None:
     scene = _scene()
     scene["elements"].append(

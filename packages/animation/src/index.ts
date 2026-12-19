@@ -10,6 +10,8 @@ export { registerElement, getElementComponent, listElementComponents, elementBou
 export type { ElementComponent, ElementComponentProps } from "./registry";
 export { expandLayout, resolveSceneForRender, clampToSafeArea, validateLayout } from "./layouts";
 export type { LayoutExpansion, LayoutIssue } from "./layouts";
+export { parseWordAnchor, findWordCue, resolveAnimationAnchors } from "./anchors";
+export type { WordAnchor } from "./anchors";
 export { resolveElementState } from "./state";
 export type { ElementState } from "./state";
 export { clamp, clamp01, rawProgress, lerp, applyEasing, progressOf } from "./timing";

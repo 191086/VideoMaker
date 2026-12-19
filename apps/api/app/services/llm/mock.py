@@ -66,6 +66,7 @@ def _layout_hero(shot: dict, factor: float) -> dict:
                     "target": "headline",
                     "start": 0.2,
                     "end": 1.0,
+                    "at": "word:梯度",
                     "easing": "ease_out",
                 },
                 {

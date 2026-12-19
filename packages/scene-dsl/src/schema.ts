@@ -274,6 +274,12 @@ const animationBase = {
   start: num.min(0),
   /** 结束时间（秒）。 */
   end: num.positive(),
+  /**
+   * 词级锚点，例如 "word:梯度" 或 "word:梯度+0.3"。
+   * 命中旁白词级时间戳时，把整个动画窗口平移到该词的真实语音时间；
+   * start/end 仍然必填，作为动画时长与找不到锚点时的回退。
+   */
+  at: z.string().optional(),
   easing: z.enum(EASING_TYPES).default("ease_in_out"),
 };
 
@@ -295,7 +301,11 @@ export const animationSchema = z
     /** 文本分段变化，例如迭代过程中参数值的更新。 */
     z.object({ ...animationBase, type: z.literal("text_change"), steps: z.array(textStep).min(1) }),
   ])
-  .refine((a) => a.end > a.start, { message: "动画 end 必须大于 start", path: ["end"] });
+  .refine((a) => a.end > a.start, { message: "动画 end 必须大于 start", path: ["end"] })
+  .refine((a) => a.at === undefined || /^word:.+/.test(a.at), {
+    message: '动画锚点 at 必须形如 "word:梯度" 或 "word:梯度+0.3"',
+    path: ["at"],
+  });
 
 export const ANIMATION_TYPES = ["move", "scale", "fade_in", "fade_out", "highlight", "draw", "text_change"] as const;
 export type AnimationType = (typeof ANIMATION_TYPES)[number];

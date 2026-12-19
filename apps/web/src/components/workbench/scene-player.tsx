@@ -148,6 +148,7 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
                 height="100%"
                 className="max-w-full rounded-lg shadow-2xl"
                 subtitles={shot.subtitles ?? undefined}
+                narrationCues={shot.narration_cues ?? undefined}
                 selectedElementId={selectedElementId ?? undefined}
                 onElementClick={onSelectElement}
                 onElementDragStart={(id) => {

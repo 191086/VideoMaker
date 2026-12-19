@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } fro
 import type { Scene } from "@videomaker/scene-dsl";
 import type { Point } from "./edit";
 import { elementBounds, getElementComponent } from "./registry";
+import { resolveAnimationAnchors } from "./anchors";
 import { resolveSceneForRender } from "./layouts";
 import { resolveElementState } from "./state";
 import { SubtitleLayer, type SubtitleCue, type WordCue } from "./subtitles";
@@ -60,6 +61,7 @@ export function SceneRenderer({
   height,
   className,
   subtitles,
+  narrationCues,
   selectedElementId,
   onElementClick,
   onElementDragStart,
@@ -68,6 +70,11 @@ export function SceneRenderer({
   // 渲染前归一化：layout 展开 + 安全区钳制。服务端通常已物化，这里主要处理
   // 直接渲染 layout-only 场景的情况，并兜底修正历史绝对坐标场景。
   const effectiveScene = useMemo(() => resolveSceneForRender(scene), [scene]);
+  // 词级锚点：把 at: "word:梯度" 的动画平移到真实语音时间。
+  const resolvedAnimations = useMemo(
+    () => resolveAnimationAnchors(effectiveScene.animations, narrationCues, effectiveScene.duration),
+    [effectiveScene, narrationCues],
+  );
   const { canvas } = effectiveScene;
   const interactive = typeof onElementClick === "function";
   const draggable = interactive && typeof onElementDragEnd === "function";
@@ -158,7 +165,7 @@ export function SceneRenderer({
     >
       {effectiveScene.elements.map((element) => {
         const Component = getElementComponent(element.type);
-        const animations = effectiveScene.animations.filter((anim) => anim.target === element.id);
+        const animations = resolvedAnimations.filter((anim) => anim.target === element.id);
         const state = resolveElementState(element, animations, time);
         const bounds = elementBounds(element);
         const isDragging = dragging?.id === element.id;
