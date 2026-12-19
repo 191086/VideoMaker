@@ -173,6 +173,29 @@ def make_silence(duration: float, out_path: Path) -> Path:
     return out_path
 
 
+def sync_static_assets(bundle: Path, props: dict) -> list[str]:
+    """把本次渲染用到的静态文件从源码的 public/ 同步到 bundle 的 public/，返回同步的相对路径。
+
+    Remotion CLI 渲染预构建的 bundle 时，静态文件是从 bundle 自己的 public/ 起服务的——那是 bundle
+    构建那一刻从源码 public/ 拷过去的快照。旁白音频与媒体库对象都是渲染前才安装进源码 public/ 的
+    （见 install_audio_for_render / install_media_for_render），bundle 已经存在时它们不在快照里，
+    渲染就会 404。所以在每次调用 Remotion 之前，把这次用到的文件补进 bundle。
+    """
+    settings = get_settings()
+    source = Path(settings.render_app_dir) / "public"
+    target = bundle / "public"
+    names = [props["audioSrc"]] if isinstance(props.get("audioSrc"), str) else []
+    names.extend(f"media/{media_file_name(key)}" for key in media_refs(props.get("scene") or {}))
+    synced: list[str] = []
+    for name in names:
+        origin, destination = source / name, target / name
+        if origin.is_file() and not destination.exists():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin, destination)
+            synced.append(name)
+    return synced
+
+
 def _run_remotion(
     subcommand: str, extra: list[str], props: dict, out_path: Path, *, label: str, timeout: int
 ) -> None:
@@ -180,6 +203,7 @@ def _run_remotion(
     settings = get_settings()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     bundle = ensure_bundle()
+    sync_static_assets(bundle, props)
     props_file = renders_root() / "tmp" / f"{uuid.uuid4()}.json"
     props_file.parent.mkdir(parents=True, exist_ok=True)
     props_file.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
