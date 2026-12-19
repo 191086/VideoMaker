@@ -36,6 +36,7 @@ SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），
    可用原型：
    - hero_statement：一句核心结论 / 反直觉事实。slots: kicker?(可选), headline(必填), sub?(可选)。
    - curve_annotation：函数曲线 + 一个关键数据点的注释。slots: title, chart:{points:[{x,y}], xMin,xMax,yMin,yMax, xLabel?,yLabel?}, annotation:{at:{x,y}, text}, formula?, caption?。
+   - bar_comparison：类别 / 配置 / 优化器的柱状对比 + 一个关键柱子的注释。slots: title, chart:{data:[number], labels?:[string], yLabel?}, annotation:{index, text}, formula?, caption?。
    - pipeline：多步骤流程 / 迭代闭环。slots: title, steps:[{label, detail?}](2~6 个), note?。
    - token_attention：token / 序列之间的注意力或关联。slots: title, tokens:[{text, weight?}](2~8 个), focus?, note?。
 3. 动画 target 必须使用原型提供的元素 id（见下方目录）。不写 animations 时渲染器会使用默认动画；如需自定义，只写必要的动画，不要凭空创造 id。
@@ -68,6 +69,8 @@ EDIT_SYSTEM = (
     "只做指令要求的变化，其余元素、动画保持不变；保持所有硬性规则（安全区、id 唯一、动画引用有效、end ≤ duration）。\n"
     "场景中的元素可能是由 layout 原型物化而来的：优先修改元素的文字、颜色、可见性等语义内容；"
     "如果指令要求更换布局，输出新的 layout 并清空 elements，让渲染器重新计算几何。\n"
+    "payload.locked_elements 列出了用户锁定的元素 id：不要修改这些元素的 props、位置、尺寸或动画；"
+    "即使指令要求修改它们，也保持原样。\n"
     "如果指令涉及新增元素，优先使用已有元素类型并遵循 props 规范。\n"
     "除非用户明确要求更改背景，canvas.background 保持原值（全片统一为 #0E1116）。\n"
     "输出：修改后的完整 Scene JSON 对象。\n\n" + dsl_reference()

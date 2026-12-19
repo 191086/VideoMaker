@@ -24,6 +24,23 @@ export interface LayoutExpansion {
   animations: SceneAnimation[];
 }
 
+const DENSITY_SCALE = { compact: 0.9, normal: 1, comfortable: 1.1 } as const;
+
+/** 信息密度：目前作用于文本/公式字号，容器几何保持稳定。 */
+function applyDensity(elements: SceneElement[], density: "compact" | "normal" | "comfortable"): SceneElement[] {
+  const scale = DENSITY_SCALE[density];
+  if (scale === 1) return elements;
+  return elements.map((element) => {
+    if ((element.type === "text" || element.type === "formula") && typeof element.props.fontSize === "number") {
+      return {
+        ...element,
+        props: { ...element.props, fontSize: Math.round(element.props.fontSize * scale) },
+      } as SceneElement;
+    }
+    return element;
+  });
+}
+
 const text = (id: string, props: ElementProps<"text">): SceneElement => ({ id, type: "text", props });
 const formula = (id: string, props: ElementProps<"formula">): SceneElement => ({ id, type: "formula", props });
 const shape = (id: string, props: ElementProps<"shape">): SceneElement => ({ id, type: "shape", props });
@@ -31,6 +48,7 @@ const arrow = (id: string, props: ElementProps<"arrow">): SceneElement => ({ id,
 const axes = (id: string, props: ElementProps<"coordinate_system">): SceneElement => ({ id, type: "coordinate_system", props });
 const curve = (id: string, props: ElementProps<"function_curve">): SceneElement => ({ id, type: "function_curve", props });
 const flow = (id: string, props: ElementProps<"flowchart">): SceneElement => ({ id, type: "flowchart", props });
+const barChart = (id: string, props: ElementProps<"bar_chart">): SceneElement => ({ id, type: "bar_chart", props });
 
 const fade = (target: string, start: number, end: number): SceneAnimation => ({
   type: "fade_in",
@@ -274,6 +292,134 @@ function curveAnnotation(
 }
 
 // ---------------------------------------------------------------------------
+// bar_comparison
+// ---------------------------------------------------------------------------
+
+function barComparison(scene: Scene, layout: Extract<SceneLayout, { archetype: "bar_comparison" }>): LayoutExpansion {
+  const { title, chart, annotation, formula: formulaText, caption } = layout.slots;
+  const elements: SceneElement[] = [titleElement(scene, title)];
+
+  const box = { x: 100, y: 360, width: 880, height: 780 };
+  const n = chart.data.length;
+  const maxAbs = Math.max(...chart.data.map(Math.abs), 1);
+  const yMax = maxAbs * 1.15;
+  elements.push(
+    barChart("chart", {
+      ...box,
+      data: chart.data,
+      labels: chart.labels,
+      yMax,
+      fill: COLOR.accentBlue,
+      stroke: "none",
+    }),
+  );
+
+  // 与 BarChart 组件的内部布局保持一致，计算被注释柱子的顶部。
+  const labelFont = Math.max(TYPE.tick, Math.min(TYPE.caption, Math.round((box.width / n) * 0.22)));
+  const bottomPad = chart.labels ? labelFont * 1.9 : labelFont * 0.6;
+  const baseline = box.y + box.height - bottomPad;
+  const plotH = box.height - bottomPad;
+  const slot = box.width / n;
+  const index = clamp(annotation.index, 0, n - 1);
+  const barH = (Math.max(chart.data[index], 0) / yMax) * plotH;
+  const barCx = box.x + index * slot + slot / 2;
+  const barTop = baseline - barH;
+  const markerX = clamp(barCx - 12, box.x, box.x + box.width - 24);
+  const markerY = clamp(barTop - 12, box.y, box.y + box.height - 24);
+  elements.push(
+    shape("marker", {
+      x: markerX,
+      y: markerY,
+      width: 24,
+      height: 24,
+      shape: "circle",
+      fill: COLOR.accentWarm,
+      stroke: "#FBBF24",
+      strokeWidth: 3,
+    }),
+  );
+
+  const annW = 360;
+  const annH = 110;
+  const ax = clamp(barCx - annW / 2, SAFE_AREA.left, CANVAS_WIDTH - SAFE_AREA.right - annW);
+  let ay = barTop - annH - 40;
+  const above = ay >= box.y + 10;
+  if (!above) ay = barTop + 40;
+  ay = clamp(ay, box.y, box.y + box.height - annH);
+  elements.push(
+    text("annotation", {
+      x: ax,
+      y: ay,
+      width: annW,
+      height: annH,
+      text: annotation.text,
+      fontSize: 34,
+      align: "center",
+      valign: "middle",
+      color: "#FCA5A5",
+      fill: "#111827",
+      stroke: "#F87171",
+      strokeWidth: 2,
+      radius: 14,
+    }),
+  );
+  elements.push(
+    arrow("annotation_arrow", {
+      x: ax + annW / 2,
+      y: above ? ay + annH : ay,
+      x1: ax + annW / 2,
+      y1: above ? ay + annH : ay,
+      x2: markerX + 12,
+      y2: markerY + 12,
+      stroke: "#F87171",
+      strokeWidth: 3,
+      head: "end",
+    }),
+  );
+
+  if (formulaText) {
+    elements.push(
+      formula("formula", {
+        x: ZONES.body.x,
+        y: 1200,
+        width: ZONES.body.width,
+        height: 90,
+        text: formulaText,
+        fontSize: 52,
+        align: "center",
+        valign: "middle",
+      }),
+    );
+  }
+  if (caption) {
+    elements.push(
+      text("caption", {
+        x: ZONES.body.x,
+        y: 1310,
+        width: ZONES.body.width,
+        height: 80,
+        text: caption,
+        fontSize: TYPE.body,
+        align: "center",
+        valign: "middle",
+        color: COLOR.muted,
+      }),
+    );
+  }
+
+  const animations: SceneAnimation[] = [
+    fade("title", 0, 0.4),
+    draw("chart", 0.4, 2.2),
+    fade("marker", 2.0, 2.4),
+    fade("annotation", 2.4, 3.0),
+    draw("annotation_arrow", 2.8, 3.3),
+  ];
+  if (formulaText) animations.push(fade("formula", 1.6, 2.2));
+  if (caption) animations.push(fade("caption", 3.2, 3.8));
+  return { elements, animations };
+}
+
+// ---------------------------------------------------------------------------
 // pipeline
 // ---------------------------------------------------------------------------
 
@@ -462,16 +608,21 @@ function tokenAttention(
 
 /** 展开 layout：返回原型生成的元素与默认动画。 */
 export function expandLayout(scene: Scene, layout: SceneLayout): LayoutExpansion {
-  switch (layout.archetype) {
-    case "hero_statement":
-      return heroStatement(scene, layout);
-    case "curve_annotation":
-      return curveAnnotation(scene, layout);
-    case "pipeline":
-      return pipeline(scene, layout);
-    case "token_attention":
-      return tokenAttention(scene, layout);
-  }
+  const expansion = (() => {
+    switch (layout.archetype) {
+      case "hero_statement":
+        return heroStatement(scene, layout);
+      case "curve_annotation":
+        return curveAnnotation(scene, layout);
+      case "bar_comparison":
+        return barComparison(scene, layout);
+      case "pipeline":
+        return pipeline(scene, layout);
+      case "token_attention":
+        return tokenAttention(scene, layout);
+    }
+  })();
+  return { ...expansion, elements: applyDensity(expansion.elements, layout.density ?? "normal") };
 }
 
 // ---------------------------------------------------------------------------
@@ -558,7 +709,7 @@ export interface LayoutIssue {
   message: string;
 }
 
-const EXEMPT_OVERLAP = new Set(["arrow", "function_curve", "coordinate_system", "flowchart"]);
+const EXEMPT_OVERLAP = new Set(["arrow", "function_curve", "coordinate_system", "flowchart", "bar_chart"]);
 const CONTAINER_TYPES = new Set(["shape", "bounding_box", "image", "bar_chart", "matrix"]);
 
 function elementBox(element: SceneElement): { x: number; y: number; width: number; height: number } {

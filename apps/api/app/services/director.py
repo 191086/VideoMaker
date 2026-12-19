@@ -23,6 +23,8 @@ class SceneGenResult:
     scene: dict | None
     attempts: int
     issues: list[SceneIssue] = field(default_factory=list)
+    """LLM 产出的原始 layout（archetype + slots）；用于语义化编辑与版本追溯。"""
+    layout: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -139,7 +141,14 @@ class Director:
         )
 
     async def edit_scene(
-        self, *, scene: dict, instruction: str, shot_id: str, shot_title: str, duration: float
+        self,
+        *,
+        scene: dict,
+        instruction: str,
+        shot_id: str,
+        shot_title: str,
+        duration: float,
+        locked_elements: list[str] | None = None,
     ) -> SceneGenResult:
         shot = {"id": shot_id, "title": shot_title, "duration": duration}
         payload = {
@@ -147,6 +156,7 @@ class Director:
             "instruction": instruction,
             "shot_id": shot_id,
             "shot_duration": duration,
+            "locked_elements": locked_elements or [],
         }
         return await self._generate_with_repair(
             task="edit", system=prompts.EDIT_SYSTEM, payload=payload, shot=shot
@@ -164,7 +174,12 @@ class Director:
             )
             validation = validate_scene(candidate, lint=True)
             if validation.success and validation.scene is not None:
-                return SceneGenResult(scene=validation.scene, attempts=attempt)
+                raw_layout = candidate.get("layout")
+                return SceneGenResult(
+                    scene=validation.scene,
+                    attempts=attempt,
+                    layout=raw_layout if isinstance(raw_layout, dict) else None,
+                )
             last_issues = validation.issues
             logger.warning(
                 "Scene 生成未通过校验（第 %d 次）：%s", attempt, validation.issue_lines()[:5]

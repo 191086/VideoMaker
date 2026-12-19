@@ -148,6 +148,64 @@ def _layout_curve(shot: dict, factor: float) -> dict:
     }
 
 
+def _layout_bar(shot: dict, factor: float) -> dict:
+    return {
+        "scene_id": shot["id"],
+        "title": shot["title"],
+        "duration": shot["duration"],
+        "canvas": dict(CANVAS),
+        "layout": {
+            "archetype": "bar_comparison",
+            "slots": {
+                "title": shot["title"],
+                "chart": {
+                    "data": [3.2, 2.1, 1.4, 0.9, 0.6],
+                    "labels": ["SGD", "Momentum", "RMSProp", "Adam", "AdamW"],
+                },
+                "annotation": {"index": 0, "text": "小批量噪声大"},
+                "formula": "θ ← θ − η · ∇J(θ)",
+                "caption": "不同优化器的收敛速度对比",
+            },
+        },
+        "elements": [],
+        "animations": _scale(
+            [
+                {
+                    "type": "fade_in",
+                    "target": "title",
+                    "start": 0,
+                    "end": 0.5,
+                    "easing": "ease_out",
+                },
+                {
+                    "type": "draw",
+                    "target": "chart",
+                    "start": 0.4,
+                    "end": 2.2,
+                    "easing": "ease_out",
+                },
+                {
+                    "type": "fade_in",
+                    "target": "annotation",
+                    "start": 2.4,
+                    "end": 3.0,
+                    "easing": "ease_out",
+                },
+                {
+                    "type": "draw",
+                    "target": "annotation_arrow",
+                    "start": 2.8,
+                    "end": 3.3,
+                    "easing": "ease_out",
+                },
+            ],
+            factor,
+        ),
+        "transition": {"type": "fade", "duration": 0.4},
+        "narration_ref": shot["id"],
+    }
+
+
 def _layout_pipeline(shot: dict, factor: float) -> dict:
     return {
         "scene_id": shot["id"],
@@ -259,9 +317,9 @@ def _layout_token(shot: dict, factor: float) -> dict:
 
 
 def build_mock_scene(shot: dict, index: int) -> dict:
-    """按分镜序号在四个布局原型之间轮换。"""
+    """按分镜序号在五个布局原型之间轮换。"""
     factor = max(0.3, float(shot["duration"]) / 10.0)
-    builder = (_layout_hero, _layout_curve, _layout_pipeline, _layout_token)[index % 4]
+    builder = (_layout_hero, _layout_curve, _layout_bar, _layout_pipeline, _layout_token)[index % 5]
     return builder(shot, factor)
 
 

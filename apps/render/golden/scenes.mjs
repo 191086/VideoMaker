@@ -109,6 +109,27 @@ export const scenes = [
     }),
   },
   {
+    name: "bar_comparison",
+    frame: 150,
+    scene: base("bar_comparison", {
+      elements: [],
+      layout: {
+        archetype: "bar_comparison",
+        slots: {
+          title: "优化器怎么选",
+          chart: {
+            data: [3.2, 2.1, 1.4, 0.9, 0.6, 0.4],
+            labels: ["SGD", "Momentum", "RMSProp", "Adam", "AdamW", "LAMB"],
+          },
+          annotation: { index: 3, text: "Adam 收敛最快" },
+          formula: "θ ← θ − η · ∇J(θ)",
+          caption: "不同优化器的收敛速度对比",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
     name: "token_full",
     frame: 150,
     scene: base("token_full", {

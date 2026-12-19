@@ -166,8 +166,16 @@ export type ElementProps<T extends ElementType = ElementType> = ElementOf<T>["pr
  * 布局原型：LLM 只选择原型并填写内容槽位，几何由渲染器的原型实现计算。
  * 这是把「猜坐标」从 LLM 手里收回代码的主要手段；elements 绝对坐标保留为 escape hatch。
  */
-export const LAYOUT_ARCHETYPES = ["hero_statement", "curve_annotation", "pipeline", "token_attention"] as const;
+export const LAYOUT_ARCHETYPES = [
+  "hero_statement",
+  "curve_annotation",
+  "bar_comparison",
+  "pipeline",
+  "token_attention",
+] as const;
 export type LayoutArchetype = (typeof LAYOUT_ARCHETYPES)[number];
+export const LAYOUT_DENSITIES = ["compact", "normal", "comfortable"] as const;
+export type LayoutDensity = (typeof LAYOUT_DENSITIES)[number];
 
 const heroStatementSlots = z.object({
   kicker: z.string().optional(),
@@ -199,6 +207,18 @@ const pipelineSlots = z.object({
   note: z.string().optional(),
 });
 
+const barComparisonSlots = z.object({
+  title: z.string().min(1),
+  chart: z.object({
+    data: z.array(num).min(1),
+    labels: z.array(z.string()).optional(),
+    yLabel: z.string().optional(),
+  }),
+  annotation: z.object({ index: z.number().int().min(0), text: z.string().min(1) }),
+  formula: z.string().optional(),
+  caption: z.string().optional(),
+});
+
 const tokenAttentionSlots = z.object({
   title: z.string().min(1),
   tokens: z
@@ -210,10 +230,11 @@ const tokenAttentionSlots = z.object({
 });
 
 export const layoutSchema = z.discriminatedUnion("archetype", [
-  z.object({ archetype: z.literal("hero_statement"), slots: heroStatementSlots }),
-  z.object({ archetype: z.literal("curve_annotation"), slots: curveAnnotationSlots }),
-  z.object({ archetype: z.literal("pipeline"), slots: pipelineSlots }),
-  z.object({ archetype: z.literal("token_attention"), slots: tokenAttentionSlots }),
+  z.object({ archetype: z.literal("hero_statement"), density: z.enum(LAYOUT_DENSITIES).default("normal"), slots: heroStatementSlots }),
+  z.object({ archetype: z.literal("curve_annotation"), density: z.enum(LAYOUT_DENSITIES).default("normal"), slots: curveAnnotationSlots }),
+  z.object({ archetype: z.literal("bar_comparison"), density: z.enum(LAYOUT_DENSITIES).default("normal"), slots: barComparisonSlots }),
+  z.object({ archetype: z.literal("pipeline"), density: z.enum(LAYOUT_DENSITIES).default("normal"), slots: pipelineSlots }),
+  z.object({ archetype: z.literal("token_attention"), density: z.enum(LAYOUT_DENSITIES).default("normal"), slots: tokenAttentionSlots }),
 ]);
 
 export type SceneLayout = z.output<typeof layoutSchema>;
@@ -246,6 +267,16 @@ export function layoutElementIds(layout: SceneLayout | undefined): string[] {
       ];
     case "pipeline":
       return ["title", "flow", ...(layout.slots.note ? ["note"] : [])];
+    case "bar_comparison":
+      return [
+        "title",
+        "chart",
+        "marker",
+        "annotation",
+        "annotation_arrow",
+        ...(layout.slots.formula ? ["formula"] : []),
+        ...(layout.slots.caption ? ["caption"] : []),
+      ];
     case "token_attention": {
       const n = layout.slots.tokens.length;
       const focus = layout.slots.focus ?? 0;

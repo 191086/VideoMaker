@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
-import { parseScene, type Scene, type SceneIssue } from "@videomaker/scene-dsl";
+import { expandLayout, translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
+import { parseScene, type Scene, type SceneIssue, type SceneLayout } from "@videomaker/scene-dsl";
 import { ApiError, api } from "@/lib/api";
 import { useHistory, useUndoShortcuts } from "@/lib/history";
 import type { ProjectDetail, RenderJob, Shot } from "@/lib/types";
@@ -14,7 +14,9 @@ import { Inspector } from "./inspector";
 import { ScenePlayer } from "./scene-player";
 import { ShotList } from "./shot-list";
 
-type ShotPatch = Partial<Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "subtitles">>;
+type ShotPatch = Partial<
+  Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "layout" | "locked_elements" | "subtitles">
+>;
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
@@ -33,6 +35,8 @@ function shotPatch(shot: Shot): ShotPatch {
     visual: shot.visual,
     duration: shot.duration,
     scene: shot.scene,
+    layout: shot.layout,
+    locked_elements: shot.locked_elements,
     subtitles: shot.subtitles,
   };
 }
@@ -194,6 +198,45 @@ export function Workbench({ projectId }: { projectId: string }) {
       }));
     },
     [mutateScene],
+  );
+
+  // 语义化布局编辑：客户端展开原型，校验后同时保存 scene 与 layout。
+  const applyLayout = useCallback(
+    (layout: SceneLayout) => {
+      if (!selectedShot) return;
+      const base: Scene = selectedShot.scene ?? {
+        dsl_version: "1.1",
+        scene_id: selectedShot.id,
+        title: selectedShot.title,
+        duration: selectedShot.duration,
+        canvas: { width: 1080, height: 1920, background: "#0E1116" },
+        elements: [],
+        animations: [],
+        transition: { type: "none", duration: 0 },
+        narration_ref: selectedShot.id,
+      };
+      const expansion = expandLayout({ ...base, elements: [], layout }, layout);
+      const candidate = {
+        ...base,
+        elements: expansion.elements,
+        animations: expansion.animations,
+        layout: undefined,
+      };
+      const result = parseScene(candidate);
+      if (!result.success) {
+        setSceneIssues(result.issues);
+        return;
+      }
+      setSceneIssues(validateLayout(result.data));
+      history.set((list) =>
+        list.map((s) =>
+          s.id === selectedShot.id
+            ? { ...s, scene: result.data, layout, dsl_status: "ok" as const, dsl_errors: null }
+            : s,
+        ),
+      );
+    },
+    [history, selectedShot],
   );
 
   const deleteElement = useCallback(
@@ -488,6 +531,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             sceneIssues={sceneIssues}
             onSelectElement={setSelectedElementId}
             onPatchShot={patchShot}
+            onApplyLayout={applyLayout}
             onChangeElementProps={changeElementProps}
             onDeleteElement={deleteElement}
             onChangeAnimations={changeAnimations}

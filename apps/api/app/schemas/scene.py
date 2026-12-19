@@ -255,7 +255,9 @@ ANIMATION_TYPES = [
 # 布局原型（与 packages/scene-dsl/src/schema.ts 的 layoutSchema 同步）
 # ---------------------------------------------------------------------------
 
-LayoutArchetype = Literal["hero_statement", "curve_annotation", "pipeline", "token_attention"]
+LayoutArchetype = Literal[
+    "hero_statement", "curve_annotation", "bar_comparison", "pipeline", "token_attention"
+]
 
 
 class HeroStatementSlots(_Base):
@@ -294,6 +296,25 @@ class PipelineStep(_Base):
     detail: str | None = None
 
 
+class BarChartSlot(_Base):
+    data: list[float] = Field(min_length=1)
+    labels: list[str] | None = None
+    y_label: str | None = Field(default=None, alias="yLabel")
+
+
+class BarAnnotationSlot(_Base):
+    index: int = Field(ge=0)
+    text: str = Field(min_length=1)
+
+
+class BarComparisonSlots(_Base):
+    title: str = Field(min_length=1)
+    chart: BarChartSlot
+    annotation: BarAnnotationSlot
+    formula: str | None = None
+    caption: str | None = None
+
+
 class PipelineSlots(_Base):
     title: str = Field(min_length=1)
     steps: list[PipelineStep] = Field(min_length=2, max_length=6)
@@ -320,6 +341,7 @@ class TokenAttentionSlots(_Base):
 
 class _LayoutBase(_Base):
     archetype: str
+    density: Literal["compact", "normal", "comfortable"] = "normal"
 
 
 class HeroStatementLayout(_LayoutBase):
@@ -330,6 +352,11 @@ class HeroStatementLayout(_LayoutBase):
 class CurveAnnotationLayout(_LayoutBase):
     archetype: Literal["curve_annotation"]
     slots: CurveAnnotationSlots
+
+
+class BarComparisonLayout(_LayoutBase):
+    archetype: Literal["bar_comparison"]
+    slots: BarComparisonSlots
 
 
 class PipelineLayout(_LayoutBase):
@@ -343,7 +370,11 @@ class TokenAttentionLayout(_LayoutBase):
 
 
 Layout = Annotated[
-    HeroStatementLayout | CurveAnnotationLayout | PipelineLayout | TokenAttentionLayout,
+    HeroStatementLayout
+    | CurveAnnotationLayout
+    | BarComparisonLayout
+    | PipelineLayout
+    | TokenAttentionLayout,
     Field(discriminator="archetype"),
 ]
 
@@ -544,3 +575,15 @@ def validate_scene(data: Any, *, lint: bool = False) -> SceneValidation:
             return SceneValidation(success=False, issues=issues)
     scene_dict = clamp_to_safe_area(scene_dict)
     return SceneValidation(success=True, scene=scene_dict)
+
+
+def validate_layout(data: Any) -> SceneValidation:
+    """单独校验 layout（用于语义化编辑保存原始槽位）。"""
+    try:
+        layout = TypeAdapter(Layout).validate_python(data)
+    except ValidationError as error:
+        return SceneValidation(success=False, issues=_issues_from_error(error))
+    return SceneValidation(
+        success=True,
+        scene=layout.model_dump(by_alias=True, exclude_none=True),
+    )

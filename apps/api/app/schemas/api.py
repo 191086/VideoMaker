@@ -39,6 +39,8 @@ class ShotOut(_ORM):
     visual: str
     duration: float
     scene: dict | None
+    layout: dict | None
+    locked_elements: list | None
     scene_version: int
     dsl_status: str
     dsl_errors: list | None
@@ -77,6 +79,8 @@ class ShotUpdate(BaseModel):
     visual: str | None = Field(default=None, max_length=2000)
     duration: float | None = Field(default=None, gt=0, le=120)
     scene: dict | None = None
+    layout: dict | None = None
+    locked_elements: list[str] | None = None
     subtitles: list[dict] | None = None
 
 

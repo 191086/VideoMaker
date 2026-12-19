@@ -58,6 +58,10 @@ class Shot(Base):
     components: Mapped[list | None] = mapped_column(JSON, nullable=True)
     duration: Mapped[float] = mapped_column(Float, default=8.0)
     scene: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """生成该场景的原始 layout（archetype + slots），供语义化编辑使用。"""
+    layout: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """用户锁定的元素 id；AI 修改不得改动这些元素及其动画。"""
+    locked_elements: Mapped[list | None] = mapped_column(JSON, nullable=True)
     scene_version: Mapped[int] = mapped_column(Integer, default=0)
     dsl_status: Mapped[str] = mapped_column(String(16), default="none")  # none | ok | error
     dsl_errors: Mapped[list | None] = mapped_column(JSON, nullable=True)

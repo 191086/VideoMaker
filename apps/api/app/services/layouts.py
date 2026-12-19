@@ -78,6 +78,10 @@ def _flow(element_id: str, props: dict[str, Any]) -> dict[str, Any]:
     return {"id": element_id, "type": "flowchart", "props": props}
 
 
+def _bar(element_id: str, props: dict[str, Any]) -> dict[str, Any]:
+    return {"id": element_id, "type": "bar_chart", "props": props}
+
+
 def _fade(target: str, start: float, end: float) -> dict[str, Any]:
     return {"type": "fade_in", "target": target, "start": start, "end": end, "easing": "ease_out"}
 
@@ -341,6 +345,150 @@ def _curve_annotation(slots: dict[str, Any], *, scene_title: str) -> tuple[list[
     return elements, animations
 
 
+def _bar_comparison(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], list[dict]]:
+    chart = dict(slots["chart"])
+    annotation = dict(slots["annotation"])
+    formula_text = slots.get("formula")
+    caption = slots.get("caption")
+    elements: list[dict] = [_title(scene_title)]
+
+    box = {"x": 100, "y": 360, "width": 880, "height": 780}
+    data = [float(value) for value in chart["data"]]
+    n = len(data)
+    max_abs = max((abs(value) for value in data), default=1.0)
+    y_max = max(max_abs, 1.0) * 1.15
+    chart_props: dict[str, Any] = {
+        **box,
+        "data": data,
+        "yMax": y_max,
+        "fill": "#60A5FA",
+        "stroke": "none",
+    }
+    if chart.get("labels"):
+        chart_props["labels"] = chart["labels"]
+    elements.append(_bar("chart", chart_props))
+
+    # 与 BarChart 组件的内部布局保持一致，计算被注释柱子的顶部。
+    label_font = max(20, min(24, int((box["width"] / n) * 0.22)))
+    value_font = max(20, min(24, int((box["width"] / n) * 0.2)))
+    bottom_pad = label_font * 1.9 if chart.get("labels") else value_font * 0.6
+    baseline = box["y"] + box["height"] - bottom_pad
+    plot_h = box["height"] - bottom_pad
+    slot = box["width"] / n
+    index = int(clamp(float(annotation["index"]), 0, n - 1))
+    bar_h = (max(data[index], 0) / y_max) * plot_h
+    bar_cx = box["x"] + index * slot + slot / 2
+    bar_top = baseline - bar_h
+    marker_x = clamp(bar_cx - 12, box["x"], box["x"] + box["width"] - 24)
+    marker_y = clamp(bar_top - 12, box["y"], box["y"] + box["height"] - 24)
+    elements.append(
+        _shape(
+            "marker",
+            {
+                "x": marker_x,
+                "y": marker_y,
+                "width": 24,
+                "height": 24,
+                "shape": "circle",
+                "fill": "#F59E0B",
+                "stroke": "#FBBF24",
+                "strokeWidth": 3,
+            },
+        )
+    )
+
+    ann_w, ann_h = 360, 110
+    ax = clamp(bar_cx - ann_w / 2, SAFE_LEFT, CANVAS_WIDTH - SAFE_RIGHT - ann_w)
+    ay = bar_top - ann_h - 40
+    above = ay >= box["y"] + 10
+    if not above:
+        ay = bar_top + 40
+    ay = clamp(ay, box["y"], box["y"] + box["height"] - ann_h)
+    elements.append(
+        _text(
+            "annotation",
+            {
+                "x": ax,
+                "y": ay,
+                "width": ann_w,
+                "height": ann_h,
+                "text": str(annotation["text"]),
+                "fontSize": 34,
+                "align": "center",
+                "valign": "middle",
+                "color": "#FCA5A5",
+                "fill": "#111827",
+                "stroke": "#F87171",
+                "strokeWidth": 2,
+                "radius": 14,
+            },
+        )
+    )
+    elements.append(
+        _arrow(
+            "annotation_arrow",
+            {
+                "x": ax + ann_w / 2,
+                "y": ay + ann_h if above else ay,
+                "x1": ax + ann_w / 2,
+                "y1": ay + ann_h if above else ay,
+                "x2": marker_x + 12,
+                "y2": marker_y + 12,
+                "stroke": "#F87171",
+                "strokeWidth": 3,
+                "head": "end",
+            },
+        )
+    )
+
+    if formula_text:
+        elements.append(
+            _formula(
+                "formula",
+                {
+                    "x": BODY_X,
+                    "y": 1200,
+                    "width": BODY_W,
+                    "height": 90,
+                    "text": str(formula_text),
+                    "fontSize": 52,
+                    "align": "center",
+                    "valign": "middle",
+                },
+            )
+        )
+    if caption:
+        elements.append(
+            _text(
+                "caption",
+                {
+                    "x": BODY_X,
+                    "y": 1310,
+                    "width": BODY_W,
+                    "height": 80,
+                    "text": str(caption),
+                    "fontSize": 32,
+                    "align": "center",
+                    "valign": "middle",
+                    "color": "#94A3B8",
+                },
+            )
+        )
+
+    animations = [
+        _fade("title", 0, 0.4),
+        _draw("chart", 0.4, 2.2),
+        _fade("marker", 2.0, 2.4),
+        _fade("annotation", 2.4, 3.0),
+        _draw("annotation_arrow", 2.8, 3.3),
+    ]
+    if formula_text:
+        animations.append(_fade("formula", 1.6, 2.2))
+    if caption:
+        animations.append(_fade("caption", 3.2, 3.8))
+    return elements, animations
+
+
 def _pipeline(slots: dict[str, Any], *, scene_title: str) -> tuple[list[dict], list[dict]]:
     steps = list(slots["steps"])
     note = slots.get("note")
@@ -550,14 +698,35 @@ def materialize_layout(
     archetype = layout["archetype"]
     slots = layout.get("slots") or {}
     if archetype == "hero_statement":
-        return _hero_statement(slots, scene_title=scene_title)
-    if archetype == "curve_annotation":
-        return _curve_annotation(slots, scene_title=scene_title)
-    if archetype == "pipeline":
-        return _pipeline(slots, scene_title=scene_title)
-    if archetype == "token_attention":
-        return _token_attention(slots, scene_title=scene_title)
-    raise ValueError(f"未知布局原型：{archetype}")
+        elements, animations = _hero_statement(slots, scene_title=scene_title)
+    elif archetype == "curve_annotation":
+        elements, animations = _curve_annotation(slots, scene_title=scene_title)
+    elif archetype == "bar_comparison":
+        elements, animations = _bar_comparison(slots, scene_title=scene_title)
+    elif archetype == "pipeline":
+        elements, animations = _pipeline(slots, scene_title=scene_title)
+    elif archetype == "token_attention":
+        elements, animations = _token_attention(slots, scene_title=scene_title)
+    else:
+        raise ValueError(f"未知布局原型：{archetype}")
+    return _apply_density(elements, layout.get("density", "normal")), animations
+
+
+def _apply_density(elements: list[dict], density: str) -> list[dict]:
+    """信息密度：目前作用于文本/公式字号，容器几何保持稳定。"""
+    scale = {"compact": 0.9, "normal": 1.0, "comfortable": 1.1}.get(density, 1.0)
+    if scale == 1.0:
+        return elements
+    result: list[dict] = []
+    for element in elements:
+        props = dict(element.get("props") or {})
+        if element.get("type") in ("text", "formula") and isinstance(
+            props.get("fontSize"), (int, float)
+        ):
+            props["fontSize"] = round(props["fontSize"] * scale)
+            element = {**element, "props": props}
+        result.append(element)
+    return result
 
 
 def clamp_to_safe_area(scene: dict[str, Any]) -> dict[str, Any]:
@@ -587,7 +756,7 @@ def clamp_to_safe_area(scene: dict[str, Any]) -> dict[str, Any]:
 # 布局 lint
 # ---------------------------------------------------------------------------
 
-_EXEMPT_OVERLAP = {"arrow", "function_curve", "coordinate_system", "flowchart"}
+_EXEMPT_OVERLAP = {"arrow", "function_curve", "coordinate_system", "flowchart", "bar_chart"}
 _CONTAINER_TYPES = {"shape", "bounding_box", "image", "bar_chart", "matrix"}
 
 

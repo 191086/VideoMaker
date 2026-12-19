@@ -73,6 +73,14 @@ LAYOUT_CATALOG: dict[str, dict[str, str]] = {
         ),
         "ids": "title, axes, curve, marker, annotation, annotation_arrow, formula?, caption?",
     },
+    "bar_comparison": {
+        "use": "类别 / 配置 / 优化器的柱状对比 + 一个关键柱子的注释。",
+        "slots": (
+            "title, chart:{data:[number], labels?:[string], yLabel?}, "
+            "annotation:{index, text}, formula?, caption?"
+        ),
+        "ids": "title, chart, marker, annotation, annotation_arrow, formula?, caption?",
+    },
     "pipeline": {
         "use": "多步骤流程 / 迭代闭环 / 训练流程。",
         "slots": "title, steps:[{label, detail?}](2~6 个), note?",

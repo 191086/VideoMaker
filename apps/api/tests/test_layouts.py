@@ -1,5 +1,6 @@
-from app.schemas.scene import validate_scene
+from app.schemas.scene import validate_layout, validate_scene
 from app.services.layouts import clamp_to_safe_area, lint_layout, materialize_layout
+from app.services.projects import _apply_locked_elements
 
 
 def _scene(layout: dict, *, animations: list | None = None, elements: list | None = None) -> dict:
@@ -48,6 +49,15 @@ def test_default_layout_animations_are_scaled_to_short_duration() -> None:
     result = validate_scene(scene)
     assert result.success, result.issue_lines()
     assert all(animation["end"] <= 1.2 + 1e-6 for animation in result.scene["animations"])
+
+
+def test_layout_density_scales_font_sizes() -> None:
+    scene = _scene({"archetype": "hero_statement", "slots": {"headline": "密度测试"}})
+    scene["layout"]["density"] = "comfortable"
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    title = next(element for element in result.scene["elements"] if element["id"] == "title")
+    assert title["props"]["fontSize"] == round(56 * 1.1)
 
 
 def test_curve_annotation_places_annotation_near_point() -> None:
@@ -113,6 +123,41 @@ def test_pipeline_builds_vertical_flow() -> None:
     flow = next(e for e in result.scene["elements"] if e["id"] == "flow")
     assert len(flow["props"]["nodes"]) == 3
     assert [edge["from"] for edge in flow["props"]["edges"]] == ["step_1", "step_2"]
+
+
+def test_bar_comparison_builds_chart_and_annotation() -> None:
+    scene = _scene(
+        {
+            "archetype": "bar_comparison",
+            "slots": {
+                "title": "优化器怎么选",
+                "chart": {
+                    "data": [3.2, 2.1, 1.4, 0.9],
+                    "labels": ["SGD", "Momentum", "RMSProp", "Adam"],
+                },
+                "annotation": {"index": 3, "text": "Adam 收敛最快"},
+                "formula": "θ ← θ − η · ∇J(θ)",
+                "caption": "不同优化器的收敛速度对比",
+            },
+        }
+    )
+    result = validate_scene(scene, lint=True)
+    assert result.success, result.issue_lines()
+    elements = {element["id"]: element for element in result.scene["elements"]}
+    assert elements["chart"]["type"] == "bar_chart"
+    assert {
+        "title",
+        "chart",
+        "marker",
+        "annotation",
+        "annotation_arrow",
+        "formula",
+        "caption",
+    } <= set(elements)
+    annotation = elements["annotation"]["props"]
+    marker = elements["marker"]["props"]
+    # 注释卡片在柱子顶部上方，箭头指向 marker。
+    assert annotation["y"] + annotation["height"] <= marker["y"]
 
 
 def test_token_attention_builds_chips_and_arcs() -> None:
@@ -244,3 +289,56 @@ def test_materialize_layout_rejects_unknown_archetype() -> None:
 
     with pytest.raises(ValueError):
         materialize_layout({"archetype": "hologram", "slots": {}}, scene_title="x")
+
+
+def test_validate_layout_normalizes_and_rejects_bad_focus() -> None:
+    good = validate_layout(
+        {
+            "archetype": "hero_statement",
+            "slots": {"headline": "你好"},
+        }
+    )
+    assert good.success, good.issue_lines()
+    assert good.scene["density"] == "normal"
+
+    bad = validate_layout(
+        {
+            "archetype": "token_attention",
+            "slots": {"title": "T", "tokens": [{"text": "a"}, {"text": "b"}], "focus": 2},
+        }
+    )
+    assert not bad.success
+    assert any("focus" in issue.message for issue in bad.issues)
+
+
+def test_apply_locked_elements_preserves_locked_elements_and_animations() -> None:
+    old_scene = {
+        "elements": [
+            {"id": "title", "type": "text", "props": {"text": "旧标题"}},
+            {"id": "body", "type": "text", "props": {"text": "旧正文"}},
+        ],
+        "animations": [
+            {"type": "fade_in", "target": "title", "start": 0, "end": 1},
+            {"type": "fade_in", "target": "body", "start": 0, "end": 1},
+        ],
+    }
+    new_scene = {
+        "elements": [
+            {"id": "title", "type": "text", "props": {"text": "AI 改了标题"}},
+            {"id": "extra", "type": "text", "props": {"text": "新增"}},
+        ],
+        "animations": [
+            {"type": "fade_in", "target": "title", "start": 2, "end": 3},
+            {"type": "fade_in", "target": "extra", "start": 0, "end": 1},
+        ],
+    }
+    merged = _apply_locked_elements(old_scene, new_scene, {"title", "body"})
+    by_id = {element["id"]: element for element in merged["elements"]}
+    assert by_id["title"]["props"]["text"] == "旧标题"
+    assert by_id["body"]["props"]["text"] == "旧正文"
+    assert by_id["extra"]["props"]["text"] == "新增"
+    targets = {animation["target"] for animation in merged["animations"]}
+    assert targets == {"title", "body", "extra"}
+    # 锁定元素的动画必须来自旧场景。
+    title_anim = next(a for a in merged["animations"] if a["target"] == "title")
+    assert title_anim == {"type": "fade_in", "target": "title", "start": 0, "end": 1}

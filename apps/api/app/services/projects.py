@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import logging
 import math
@@ -13,7 +14,12 @@ from sqlalchemy.orm import selectinload
 
 from app.models import Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import ProjectCreate, ProjectUpdate, ShotCreate, ShotUpdate
-from app.schemas.scene import SceneIssue, SceneValidation, validate_scene
+from app.schemas.scene import (
+    SceneIssue,
+    SceneValidation,
+    validate_layout,
+    validate_scene,
+)
 from app.services import render as render_service
 from app.services import tts as tts_service
 from app.services.director import Director
@@ -211,6 +217,7 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
     for (_, shot), result in zip(targets, results, strict=True):
         if result.success:
             shot.scene = result.scene
+            shot.layout = result.layout
             shot.dsl_status = "ok"
             shot.dsl_errors = None
             record_scene_version(db, shot, source="ai")
@@ -303,6 +310,20 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
         shot.dsl_errors = None
         scene_changed = True
 
+    if "layout" in changes:
+        if changes["layout"] is None:
+            shot.layout = None
+        else:
+            layout_validation = validate_layout(changes["layout"])
+            if not layout_validation.success:
+                raise SceneValidationError(layout_validation.issues)
+            shot.layout = layout_validation.scene
+
+    if "locked_elements" in changes:
+        shot.locked_elements = list(
+            dict.fromkeys(str(item) for item in (changes["locked_elements"] or []))
+        )
+
     for key in ("title", "narration", "visual", "duration", "subtitles"):
         if key in changes:
             setattr(shot, key, changes[key])
@@ -343,11 +364,49 @@ async def reorder_shots(db, project_id: str, order: list[str]) -> Project:
     return project
 
 
+def _apply_locked_elements(old_scene: dict, new_scene: dict, locked_ids: set[str]) -> dict:
+    """把用户锁定的元素及其动画从旧场景原样带回新场景。"""
+    if not locked_ids:
+        return new_scene
+    old_by_id = {
+        str(element.get("id")): element
+        for element in old_scene.get("elements", [])
+        if isinstance(element, dict)
+    }
+    elements: list[dict] = []
+    seen: set[str] = set()
+    for element in new_scene.get("elements", []):
+        if not isinstance(element, dict):
+            continue
+        element_id = str(element.get("id"))
+        if element_id in locked_ids and element_id in old_by_id:
+            elements.append(copy.deepcopy(old_by_id[element_id]))
+        else:
+            elements.append(element)
+        seen.add(element_id)
+    for element_id, element in old_by_id.items():
+        if element_id in locked_ids and element_id not in seen:
+            elements.append(copy.deepcopy(element))
+
+    animations = [
+        animation
+        for animation in new_scene.get("animations", [])
+        if isinstance(animation, dict) and str(animation.get("target")) not in locked_ids
+    ]
+    animations.extend(
+        copy.deepcopy(animation)
+        for animation in old_scene.get("animations", [])
+        if isinstance(animation, dict) and str(animation.get("target")) in locked_ids
+    )
+    return {**new_scene, "elements": elements, "animations": animations}
+
+
 async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[SceneIssue]]:
     """返回 (分镜, 错误列表)。失败时保留原场景，只记录错误。"""
     shot = await get_shot(db, shot_id)
     if not shot.scene:
         raise ValueError("该分镜还没有场景，请先生成分镜")
+    locked = {str(item) for item in (shot.locked_elements or [])}
     director = Director(get_llm())
     result = await director.edit_scene(
         scene=shot.scene,
@@ -355,13 +414,18 @@ async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[
         shot_id=shot.id,
         shot_title=shot.title,
         duration=shot.duration,
+        locked_elements=sorted(locked),
     )
     if not result.success:
         shot.dsl_errors = [issue.as_dict() for issue in result.issues]
         await db.commit()
         await db.refresh(shot)
         return shot, result.issues
-    shot.scene = result.scene
+    merged = _apply_locked_elements(shot.scene, result.scene, locked)
+    # 锁定元素回填后仍必须是合法 Scene；不合法则退回未加锁的 AI 结果。
+    revalidation = validate_scene(merged)
+    shot.scene = revalidation.scene if revalidation.success else result.scene
+    shot.layout = result.layout or shot.layout
     shot.dsl_status = "ok"
     shot.dsl_errors = None
     record_scene_version(db, shot, source="ai_edit")

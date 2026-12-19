@@ -1,13 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import type { Scene, SceneIssue } from "@videomaker/scene-dsl";
+import type { LayoutArchetype, LayoutDensity, Scene, SceneIssue, SceneLayout } from "@videomaker/scene-dsl";
 import type { SubtitleCue } from "@videomaker/animation";
 import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import type { Shot } from "@/lib/types";
 
-type Tab = "shot" | "element" | "ai" | "subtitles";
+type Tab = "shot" | "element" | "layout" | "ai" | "subtitles";
 
 export const TTS_VOICES = [
   { value: "xiaoxiao", label: "晓晓（女声，温和）" },
@@ -21,7 +21,12 @@ interface InspectorProps {
   selectedElementId: string | null;
   sceneIssues: SceneIssue[];
   onSelectElement: (id: string | null) => void;
-  onPatchShot: (patch: Partial<Pick<Shot, "title" | "narration" | "visual" | "duration">>) => void;
+  onPatchShot: (
+    patch: Partial<
+      Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "layout" | "locked_elements">
+    >,
+  ) => void;
+  onApplyLayout: (layout: SceneLayout) => void;
   onChangeElementProps: (elementId: string, props: Record<string, unknown>) => void;
   onDeleteElement: (elementId: string) => void;
   onChangeAnimations: (animations: unknown[]) => void;
@@ -55,6 +60,7 @@ export function Inspector(props: InspectorProps) {
           [
             ["shot", "分镜"],
             ["element", "元素"],
+            ["layout", "布局"],
             ["ai", "AI 修改"],
             ["subtitles", "字幕"],
           ] as [Tab, string][]
@@ -115,15 +121,23 @@ export function Inspector(props: InspectorProps) {
                 key={element.id}
                 element={element}
                 scene={shot.scene as Scene}
+                locked={(shot.locked_elements ?? []).includes(element.id)}
                 onChangeProps={(next) => props.onChangeElementProps(element.id, next)}
                 onDelete={() => props.onDeleteElement(element.id)}
                 onChangeAnimations={props.onChangeAnimations}
+                onToggleLock={() => {
+                  const locked = new Set(shot.locked_elements ?? []);
+                  if (locked.has(element.id)) locked.delete(element.id);
+                  else locked.add(element.id);
+                  props.onPatchShot({ locked_elements: [...locked] });
+                }}
               />
             ) : (
               <p className="text-xs text-muted/70">该分镜还没有场景，或尚未选择元素。</p>
             )}
           </>
         ) : null}
+        {tab === "layout" ? <LayoutTab key={shot.id} shot={shot} onApplyLayout={props.onApplyLayout} /> : null}
         {tab === "ai" ? <AiTab onAiEdit={props.onAiEdit} busy={props.busy} /> : null}
         {tab === "subtitles" ? <SubtitlesTab shot={shot} onChangeSubtitles={props.onChangeSubtitles} /> : null}
       </div>
@@ -187,6 +201,400 @@ function ShotTab({
 }
 
 // ---------------------------------------------------------------------------
+// 布局（语义化编辑）
+// ---------------------------------------------------------------------------
+
+type HeroSlots = Extract<SceneLayout, { archetype: "hero_statement" }>["slots"];
+type CurveSlots = Extract<SceneLayout, { archetype: "curve_annotation" }>["slots"];
+type BarSlots = Extract<SceneLayout, { archetype: "bar_comparison" }>["slots"];
+type PipelineSlots = Extract<SceneLayout, { archetype: "pipeline" }>["slots"];
+type TokenSlots = Extract<SceneLayout, { archetype: "token_attention" }>["slots"];
+
+function defaultLayout(archetype: LayoutArchetype, shot: Shot): SceneLayout {
+  if (archetype === "hero_statement") {
+    return { archetype, density: "normal", slots: { headline: shot.title } };
+  }
+  if (archetype === "curve_annotation") {
+    return {
+      archetype,
+      density: "normal",
+      slots: {
+        title: shot.title,
+        chart: {
+          points: [
+            { x: 0, y: 1 },
+            { x: 1, y: 0.5 },
+            { x: 2, y: 1 },
+          ],
+          xMin: 0,
+          xMax: 2,
+          yMin: 0,
+          yMax: 1,
+          smooth: true,
+          areaFill: true,
+        },
+        annotation: { at: { x: 1, y: 0.5 }, text: "关键点" },
+      },
+    };
+  }
+  if (archetype === "pipeline") {
+    return {
+      archetype,
+      density: "normal",
+      slots: {
+        title: shot.title,
+        steps: [
+          { label: "步骤 1", detail: "说明" },
+          { label: "步骤 2", detail: "说明" },
+        ],
+      },
+    };
+  }
+  if (archetype === "bar_comparison") {
+    return {
+      archetype,
+      density: "normal",
+      slots: {
+        title: shot.title,
+        chart: {
+          data: [3.2, 2.1, 1.4, 0.9],
+          labels: ["A", "B", "C", "D"],
+        },
+        annotation: { index: 0, text: "最高" },
+      },
+    };
+  }
+  return {
+    archetype,
+    density: "normal",
+    slots: {
+      title: shot.title,
+      tokens: [
+        { text: "token 1", weight: 0.8 },
+        { text: "token 2", weight: 0.5 },
+      ],
+      focus: 0,
+    },
+  };
+}
+
+function LayoutTab({ shot, onApplyLayout }: { shot: Shot; onApplyLayout: (layout: SceneLayout) => void }) {
+  const [draft, setDraft] = useState<SceneLayout>(() =>
+    shot.layout ? { ...shot.layout, density: shot.layout.density ?? "normal" } : defaultLayout("hero_statement", shot),
+  );
+  const updateSlots = (patch: Record<string, unknown>) =>
+    setDraft({ ...draft, slots: { ...draft.slots, ...patch } } as SceneLayout);
+
+  return (
+    <>
+      {!shot.layout ? (
+        <Alert>
+          当前分镜没有 layout（可能是绝对坐标场景）。选择原型并应用，即可转换为可语义编辑的布局。
+        </Alert>
+      ) : null}
+
+      <Field label="布局原型">
+        <Select
+          value={draft.archetype}
+          onChange={(event) => {
+            const next = event.target.value as LayoutArchetype;
+            if (next !== draft.archetype) setDraft(defaultLayout(next, shot));
+          }}
+        >
+          <option value="hero_statement">hero_statement · 核心结论</option>
+          <option value="curve_annotation">curve_annotation · 曲线注释</option>
+          <option value="bar_comparison">bar_comparison · 柱状对比</option>
+          <option value="pipeline">pipeline · 流程</option>
+          <option value="token_attention">token_attention · 注意力</option>
+        </Select>
+      </Field>
+      <Field label="信息密度">
+        <Select
+          value={draft.density}
+          onChange={(event) => setDraft({ ...draft, density: event.target.value as LayoutDensity })}
+        >
+          <option value="compact">紧凑</option>
+          <option value="normal">标准</option>
+          <option value="comfortable">舒适</option>
+        </Select>
+      </Field>
+
+      {draft.archetype === "hero_statement" ? (
+        <HeroSlotsEditor slots={draft.slots} onChange={(slots) => updateSlots({ ...slots })} />
+      ) : null}
+      {draft.archetype === "curve_annotation" ? (
+        <CurveSlotsEditor slots={draft.slots} onChange={(slots) => updateSlots({ ...slots })} />
+      ) : null}
+      {draft.archetype === "bar_comparison" ? (
+        <BarSlotsEditor slots={draft.slots} onChange={(slots) => updateSlots({ ...slots })} />
+      ) : null}
+      {draft.archetype === "pipeline" ? (
+        <PipelineSlotsEditor slots={draft.slots} onChange={(slots) => updateSlots({ ...slots })} />
+      ) : null}
+      {draft.archetype === "token_attention" ? (
+        <TokenSlotsEditor slots={draft.slots} onChange={(slots) => updateSlots({ ...slots })} />
+      ) : null}
+
+      <Button variant="primary" onClick={() => onApplyLayout(draft)}>
+        应用布局
+      </Button>
+      <p className="text-xs text-muted/70">应用后会重新计算几何并覆盖当前元素；已锁定的元素会原样保留。</p>
+    </>
+  );
+}
+
+function HeroSlotsEditor({ slots, onChange }: { slots: HeroSlots; onChange: (slots: HeroSlots) => void }) {
+  return (
+    <>
+      <Field label="小标题 kicker">
+        <Input value={slots.kicker ?? ""} onChange={(event) => onChange({ ...slots, kicker: event.target.value || undefined })} />
+      </Field>
+      <Field label="大字标题 headline">
+        <Textarea rows={3} value={slots.headline} onChange={(event) => onChange({ ...slots, headline: event.target.value })} />
+      </Field>
+      <Field label="补充说明 sub">
+        <Textarea rows={3} value={slots.sub ?? ""} onChange={(event) => onChange({ ...slots, sub: event.target.value || undefined })} />
+      </Field>
+    </>
+  );
+}
+
+function CurveSlotsEditor({ slots, onChange }: { slots: CurveSlots; onChange: (slots: CurveSlots) => void }) {
+  const [pointsText, setPointsText] = useState(() => JSON.stringify(slots.chart.points, null, 2));
+  const [pointsError, setPointsError] = useState<string | null>(null);
+  const applyPoints = () => {
+    try {
+      const points = JSON.parse(pointsText);
+      if (!Array.isArray(points) || points.length < 2) throw new Error("至少需要 2 个点");
+      onChange({ ...slots, chart: { ...slots.chart, points } });
+      setPointsError(null);
+    } catch (error) {
+      setPointsError(error instanceof Error ? error.message : "JSON 解析失败");
+    }
+  };
+  return (
+    <>
+      <Field label="标题">
+        <Input value={slots.title} onChange={(event) => onChange({ ...slots, title: event.target.value })} />
+      </Field>
+      <Field label="注释文字">
+        <Input
+          value={slots.annotation.text}
+          onChange={(event) => onChange({ ...slots, annotation: { ...slots.annotation, text: event.target.value } })}
+        />
+      </Field>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="注释 at.x">
+          <Input
+            type="number"
+            value={slots.annotation.at.x}
+            onChange={(event) =>
+              onChange({ ...slots, annotation: { ...slots.annotation, at: { ...slots.annotation.at, x: Number(event.target.value) } } })
+            }
+          />
+        </Field>
+        <Field label="注释 at.y">
+          <Input
+            type="number"
+            value={slots.annotation.at.y}
+            onChange={(event) =>
+              onChange({ ...slots, annotation: { ...slots.annotation, at: { ...slots.annotation.at, y: Number(event.target.value) } } })
+            }
+          />
+        </Field>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="xMin">
+          <Input type="number" value={slots.chart.xMin} onChange={(event) => onChange({ ...slots, chart: { ...slots.chart, xMin: Number(event.target.value) } })} />
+        </Field>
+        <Field label="xMax">
+          <Input type="number" value={slots.chart.xMax} onChange={(event) => onChange({ ...slots, chart: { ...slots.chart, xMax: Number(event.target.value) } })} />
+        </Field>
+        <Field label="yMin">
+          <Input type="number" value={slots.chart.yMin} onChange={(event) => onChange({ ...slots, chart: { ...slots.chart, yMin: Number(event.target.value) } })} />
+        </Field>
+        <Field label="yMax">
+          <Input type="number" value={slots.chart.yMax} onChange={(event) => onChange({ ...slots, chart: { ...slots.chart, yMax: Number(event.target.value) } })} />
+        </Field>
+      </div>
+      <Field label="曲线点 points（JSON）">
+        <Textarea rows={6} className="font-mono text-[11px]" value={pointsText} onChange={(event) => setPointsText(event.target.value)} />
+        <div className="mt-1 flex items-center gap-2">
+          <Button size="sm" onClick={applyPoints}>
+            应用 points
+          </Button>
+          {pointsError ? <span className="text-xs text-danger">{pointsError}</span> : null}
+        </div>
+      </Field>
+      <Field label="公式 formula">
+        <Input value={slots.formula ?? ""} onChange={(event) => onChange({ ...slots, formula: event.target.value || undefined })} />
+      </Field>
+      <Field label="说明 caption">
+        <Input value={slots.caption ?? ""} onChange={(event) => onChange({ ...slots, caption: event.target.value || undefined })} />
+      </Field>
+    </>
+  );
+}
+
+function BarSlotsEditor({ slots, onChange }: { slots: BarSlots; onChange: (slots: BarSlots) => void }) {
+  const [dataText, setDataText] = useState(() => JSON.stringify(slots.chart.data, null, 2));
+  const [dataError, setDataError] = useState<string | null>(null);
+  const applyData = () => {
+    try {
+      const data = JSON.parse(dataText);
+      if (!Array.isArray(data) || data.length === 0 || data.some((value) => typeof value !== "number")) {
+        throw new Error("data 必须是非空数字数组");
+      }
+      onChange({ ...slots, chart: { ...slots.chart, data } });
+      setDataError(null);
+    } catch (error) {
+      setDataError(error instanceof Error ? error.message : "JSON 解析失败");
+    }
+  };
+  return (
+    <>
+      <Field label="标题">
+        <Input value={slots.title} onChange={(event) => onChange({ ...slots, title: event.target.value })} />
+      </Field>
+      <Field label="柱子数值 data（JSON 数组）">
+        <Textarea rows={4} className="font-mono text-[11px]" value={dataText} onChange={(event) => setDataText(event.target.value)} />
+        <div className="mt-1 flex items-center gap-2">
+          <Button size="sm" onClick={applyData}>
+            应用 data
+          </Button>
+          {dataError ? <span className="text-xs text-danger">{dataError}</span> : null}
+        </div>
+      </Field>
+      <Field label="类别标签 labels（逗号分隔）">
+        <Input
+          value={(slots.chart.labels ?? []).join(", ")}
+          onChange={(event) =>
+            onChange({
+              ...slots,
+              chart: {
+                ...slots.chart,
+                labels: event.target.value.trim() ? event.target.value.split(/[,，]/).map((item) => item.trim()) : undefined,
+              },
+            })
+          }
+        />
+      </Field>
+      <Field label="注释柱下标 index">
+        <Input
+          type="number"
+          min={0}
+          max={Math.max(0, slots.chart.data.length - 1)}
+          value={slots.annotation.index}
+          onChange={(event) => onChange({ ...slots, annotation: { ...slots.annotation, index: Number(event.target.value) } })}
+        />
+      </Field>
+      <Field label="注释文字">
+        <Input value={slots.annotation.text} onChange={(event) => onChange({ ...slots, annotation: { ...slots.annotation, text: event.target.value } })} />
+      </Field>
+      <Field label="公式 formula">
+        <Input value={slots.formula ?? ""} onChange={(event) => onChange({ ...slots, formula: event.target.value || undefined })} />
+      </Field>
+      <Field label="说明 caption">
+        <Input value={slots.caption ?? ""} onChange={(event) => onChange({ ...slots, caption: event.target.value || undefined })} />
+      </Field>
+    </>
+  );
+}
+
+function PipelineSlotsEditor({ slots, onChange }: { slots: PipelineSlots; onChange: (slots: PipelineSlots) => void }) {
+  const updateStep = (index: number, patch: Partial<PipelineSlots["steps"][number]>) =>
+    onChange({ ...slots, steps: slots.steps.map((step, i) => (i === index ? { ...step, ...patch } : step)) });
+  return (
+    <>
+      <Field label="标题">
+        <Input value={slots.title} onChange={(event) => onChange({ ...slots, title: event.target.value })} />
+      </Field>
+      <div className="space-y-2">
+        {slots.steps.map((step, index) => (
+          <div key={index} className="rounded-lg border border-line bg-background p-2">
+            <div className="mb-1 text-xs text-muted">步骤 {index + 1}</div>
+            <Input value={step.label} onChange={(event) => updateStep(index, { label: event.target.value })} />
+            <Input className="mt-2" value={step.detail ?? ""} onChange={(event) => updateStep(index, { detail: event.target.value || undefined })} />
+            <div className="mt-2 flex justify-end">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={slots.steps.length <= 2}
+                onClick={() => onChange({ ...slots, steps: slots.steps.filter((_, i) => i !== index) })}
+              >
+                删除步骤
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <Button size="sm" disabled={slots.steps.length >= 6} onClick={() => onChange({ ...slots, steps: [...slots.steps, { label: "新步骤" }] })}>
+        + 添加步骤
+      </Button>
+      <Field label="补充说明 note">
+        <Input value={slots.note ?? ""} onChange={(event) => onChange({ ...slots, note: event.target.value || undefined })} />
+      </Field>
+    </>
+  );
+}
+
+function TokenSlotsEditor({ slots, onChange }: { slots: TokenSlots; onChange: (slots: TokenSlots) => void }) {
+  const updateToken = (index: number, patch: Partial<TokenSlots["tokens"][number]>) =>
+    onChange({ ...slots, tokens: slots.tokens.map((token, i) => (i === index ? { ...token, ...patch } : token)) });
+  return (
+    <>
+      <Field label="标题">
+        <Input value={slots.title} onChange={(event) => onChange({ ...slots, title: event.target.value })} />
+      </Field>
+      <div className="space-y-2">
+        {slots.tokens.map((token, index) => (
+          <div key={index} className="rounded-lg border border-line bg-background p-2">
+            <div className="mb-1 text-xs text-muted">token {index + 1}</div>
+            <Input value={token.text} onChange={(event) => updateToken(index, { text: event.target.value })} />
+            <Input
+              className="mt-2"
+              type="number"
+              min={0}
+              max={1}
+              step={0.05}
+              value={token.weight ?? ""}
+              onChange={(event) => updateToken(index, { weight: event.target.value === "" ? undefined : Number(event.target.value) })}
+            />
+            <div className="mt-2 flex justify-end">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={slots.tokens.length <= 2}
+                onClick={() => onChange({ ...slots, tokens: slots.tokens.filter((_, i) => i !== index) })}
+              >
+                删除 token
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <Button size="sm" disabled={slots.tokens.length >= 8} onClick={() => onChange({ ...slots, tokens: [...slots.tokens, { text: "新 token" }] })}>
+        + 添加 token
+      </Button>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="focus 下标">
+          <Input
+            type="number"
+            min={0}
+            max={Math.max(0, slots.tokens.length - 1)}
+            value={slots.focus ?? 0}
+            onChange={(event) => onChange({ ...slots, focus: Number(event.target.value) })}
+          />
+        </Field>
+        <Field label="补充说明 note">
+          <Input value={slots.note ?? ""} onChange={(event) => onChange({ ...slots, note: event.target.value || undefined })} />
+        </Field>
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 元素
 // ---------------------------------------------------------------------------
 
@@ -214,12 +622,22 @@ function TextField({ label, value, onChange }: { label: string; value: unknown; 
 interface ElementEditorProps {
   element: Scene["elements"][number];
   scene: Scene;
+  locked: boolean;
   onChangeProps: (next: Record<string, unknown>) => void;
   onDelete: () => void;
   onChangeAnimations: (animations: unknown[]) => void;
+  onToggleLock: () => void;
 }
 
-function ElementEditor({ element, scene, onChangeProps, onDelete, onChangeAnimations }: ElementEditorProps) {
+function ElementEditor({
+  element,
+  scene,
+  locked,
+  onChangeProps,
+  onDelete,
+  onChangeAnimations,
+  onToggleLock,
+}: ElementEditorProps) {
   const props = element.props as Record<string, unknown>;
   const setProp = (key: string, value: unknown) => onChangeProps({ ...props, [key]: value });
   const isArrow = element.type === "arrow";
@@ -250,9 +668,14 @@ function ElementEditor({ element, scene, onChangeProps, onDelete, onChangeAnimat
           <span className="font-mono text-xs text-muted">
             {element.id} <span className="text-muted/70">· {element.type}</span>
           </span>
-          <Button size="sm" variant="danger" onClick={onDelete}>
-            删除元素
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="ghost" onClick={onToggleLock} title={locked ? "解锁元素" : "锁定元素，AI 修改不会改动它"}>
+              {locked ? "🔒 已锁定" : "🔓 锁定"}
+            </Button>
+            <Button size="sm" variant="danger" onClick={onDelete}>
+              删除元素
+            </Button>
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-2">
           {isArrow ? (

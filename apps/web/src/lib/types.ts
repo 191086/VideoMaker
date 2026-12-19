@@ -1,4 +1,4 @@
-import type { Scene } from "@videomaker/scene-dsl";
+import type { Scene, SceneLayout } from "@videomaker/scene-dsl";
 import type { SubtitleCue } from "@videomaker/animation";
 
 /** 与 apps/api/app/schemas/api.py 的响应结构保持一致（snake_case）。 */
@@ -32,6 +32,8 @@ export interface Shot {
   visual: string;
   duration: number;
   scene: Scene | null;
+  layout: SceneLayout | null;
+  locked_elements: string[] | null;
   scene_version: number;
   dsl_status: "none" | "ok" | "error";
   dsl_errors: SceneIssue[] | null;
