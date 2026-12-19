@@ -210,6 +210,7 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
                 index=index,
                 total=len(project.shots),
                 topic=project.topic,
+                style=project.style_preset,
             )
 
     results = await asyncio.gather(*(generate(index, shot) for index, shot in targets))

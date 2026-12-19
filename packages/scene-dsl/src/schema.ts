@@ -349,6 +349,18 @@ export type SceneAnimation = z.output<typeof animationSchema>;
 export const TRANSITION_TYPES = ["none", "fade", "slide", "wipe"] as const;
 export type TransitionType = (typeof TRANSITION_TYPES)[number];
 
+export const STYLE_PALETTES = ["emerald", "blue", "violet", "amber"] as const;
+export type StylePalette = (typeof STYLE_PALETTES)[number];
+export const MOTION_TYPES = ["calm", "normal", "energetic"] as const;
+export type MotionType = (typeof MOTION_TYPES)[number];
+
+export const stylePresetSchema = z.object({
+  palette: z.enum(STYLE_PALETTES).default("emerald"),
+  fontScale: z.number().min(0.8).max(1.2).default(1),
+  motion: z.enum(MOTION_TYPES).default("normal"),
+});
+export type StylePreset = z.output<typeof stylePresetSchema>;
+
 export const transitionSchema = z.object({
   type: z.enum(TRANSITION_TYPES),
   /** 转场时长（秒）。 */
@@ -376,6 +388,8 @@ export const sceneSchema = z
     elements: z.array(elementSchema).default([]),
     /** 布局原型：LLM 只填内容，几何由渲染器计算。 */
     layout: layoutSchema.optional(),
+    /** 项目级样式预设；由服务端注入，LLM 不需要填写。 */
+    style: stylePresetSchema.optional(),
     animations: z.array(animationSchema).default([]),
     transition: transitionSchema.default({ type: "none", duration: 0 }),
     /** 关联的旁白/分镜 id。 */

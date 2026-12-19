@@ -60,6 +60,25 @@ def test_layout_density_scales_font_sizes() -> None:
     assert title["props"]["fontSize"] == round(56 * 1.1)
 
 
+def test_style_preset_changes_palette_font_scale_and_motion() -> None:
+    scene = _scene(
+        {
+            "archetype": "hero_statement",
+            "slots": {"headline": "样式预设", "sub": "配色与字号跟随项目"},
+        }
+    )
+    scene["style"] = {"palette": "violet", "fontScale": 1.1, "motion": "energetic"}
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    elements = {element["id"]: element for element in result.scene["elements"]}
+    assert elements["rule"]["props"]["fill"] == "#A78BFA"
+    assert elements["headline"]["props"]["fontSize"] == round(88 * 1.1)
+    title_fade = next(
+        animation for animation in result.scene["animations"] if animation["target"] == "title"
+    )
+    assert title_fade["end"] == round(0.4 * 0.85, 2)
+
+
 def test_curve_annotation_places_annotation_near_point() -> None:
     scene = _scene(
         {

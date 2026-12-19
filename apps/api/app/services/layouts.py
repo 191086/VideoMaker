@@ -692,7 +692,7 @@ def _token_attention(slots: dict[str, Any], *, scene_title: str) -> tuple[list[d
 
 
 def materialize_layout(
-    layout: dict[str, Any], *, scene_title: str
+    layout: dict[str, Any], *, scene_title: str, style: dict[str, Any] | None = None
 ) -> tuple[list[dict], list[dict]]:
     """把 layout 展开为 (elements, default_animations)。"""
     archetype = layout["archetype"]
@@ -709,12 +709,16 @@ def materialize_layout(
         elements, animations = _token_attention(slots, scene_title=scene_title)
     else:
         raise ValueError(f"未知布局原型：{archetype}")
-    return _apply_density(elements, layout.get("density", "normal")), animations
+    font_scale = float(style.get("fontScale", style.get("font_scale", 1.0))) if style else 1.0
+    elements = _apply_density(elements, layout.get("density", "normal"), font_scale)
+    elements = _apply_style(elements, style)
+    animations = _apply_motion(animations, style.get("motion", "normal") if style else "normal")
+    return elements, animations
 
 
-def _apply_density(elements: list[dict], density: str) -> list[dict]:
+def _apply_density(elements: list[dict], density: str, font_scale: float = 1.0) -> list[dict]:
     """信息密度：目前作用于文本/公式字号，容器几何保持稳定。"""
-    scale = {"compact": 0.9, "normal": 1.0, "comfortable": 1.1}.get(density, 1.0)
+    scale = {"compact": 0.9, "normal": 1.0, "comfortable": 1.1}.get(density, 1.0) * font_scale
     if scale == 1.0:
         return elements
     result: list[dict] = []
@@ -727,6 +731,85 @@ def _apply_density(elements: list[dict], density: str) -> list[dict]:
             element = {**element, "props": props}
         result.append(element)
     return result
+
+
+_PALETTES = {
+    "emerald": {
+        "accent": "#34D399",
+        "warm": "#F59E0B",
+        "blue": "#60A5FA",
+        "warmLight": "#FBBF24",
+        "danger": "#F87171",
+        "dangerLight": "#FCA5A5",
+    },
+    "blue": {
+        "accent": "#60A5FA",
+        "warm": "#FBBF24",
+        "blue": "#93C5FD",
+        "warmLight": "#FDE68A",
+        "danger": "#F87171",
+        "dangerLight": "#FCA5A5",
+    },
+    "violet": {
+        "accent": "#A78BFA",
+        "warm": "#F472B6",
+        "blue": "#C4B5FD",
+        "warmLight": "#FBCFE8",
+        "danger": "#FB7185",
+        "dangerLight": "#FECDD3",
+    },
+    "amber": {
+        "accent": "#FBBF24",
+        "warm": "#F97316",
+        "blue": "#FCD34D",
+        "warmLight": "#FDE68A",
+        "danger": "#FB923C",
+        "dangerLight": "#FED7AA",
+    },
+}
+
+
+def _apply_style(elements: list[dict], style: dict[str, Any] | None) -> list[dict]:
+    """把默认配色替换为项目 palette；只替换已知默认色，不碰用户显式指定的其他颜色。"""
+    if not style:
+        return elements
+    palette = _PALETTES.get(str(style.get("palette", "emerald")), _PALETTES["emerald"])
+    color_map = {
+        "#34D399": palette["accent"],
+        "#60A5FA": palette["blue"],
+        "#F59E0B": palette["warm"],
+        "#FBBF24": palette["warmLight"],
+        "#F87171": palette["danger"],
+        "#FCA5A5": palette["dangerLight"],
+    }
+    result: list[dict] = []
+    for element in elements:
+        props = dict(element.get("props") or {})
+        changed = False
+        for key in ("color", "stroke", "fill"):
+            value = props.get(key)
+            if isinstance(value, str) and value.startswith("#"):
+                replacement = color_map.get(value.upper())
+                if replacement:
+                    props[key] = replacement
+                    changed = True
+        result.append({**element, "props": props} if changed else element)
+    return result
+
+
+def _apply_motion(animations: list[dict], motion: str) -> list[dict]:
+    """动效强度：缩放原型默认动画的时间窗口。"""
+    scale = {"calm": 1.15, "normal": 1.0, "energetic": 0.85}.get(motion, 1.0)
+    if scale == 1.0:
+        return animations
+    return [
+        {
+            **animation,
+            "start": round(float(animation["start"]) * scale, 2),
+            "end": round(float(animation["end"]) * scale, 2),
+        }
+        for animation in animations
+    ]
 
 
 def clamp_to_safe_area(scene: dict[str, Any]) -> dict[str, Any]:

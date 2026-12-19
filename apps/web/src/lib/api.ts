@@ -50,7 +50,7 @@ export const api = {
   getProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}`),
   createProject: (body: { name: string; topic: string; audience?: string | null }) =>
     request<Project>("/api/projects", { ...json(body), method: "POST" }),
-  updateProject: (id: string, body: Partial<Pick<Project, "name" | "topic" | "audience">>) =>
+  updateProject: (id: string, body: Partial<Pick<Project, "name" | "topic" | "audience" | "style_preset">>) =>
     request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
 

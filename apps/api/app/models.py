@@ -30,6 +30,8 @@ class Project(Base):
     status: Mapped[str] = mapped_column(String(32), default="draft")
     plan: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     llm_provider: Mapped[str] = mapped_column(String(32), default="mock")
+    """项目级样式预设：配色 / 字号缩放 / 动效强度。"""
+    style_preset: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     settings: Mapped[dict] = mapped_column(
         JSON, default=lambda: {"width": 1080, "height": 1920, "fps": 30}
     )

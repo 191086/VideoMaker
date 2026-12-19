@@ -31,9 +31,18 @@ class SceneGenResult:
         return self.scene is not None
 
 
-def _normalize_scene(raw: dict, *, shot_id: str, shot_title: str, duration: float) -> dict:
+def _normalize_scene(
+    raw: dict,
+    *,
+    shot_id: str,
+    shot_title: str,
+    duration: float,
+    style: dict | None = None,
+) -> dict:
     """强制场景的画布、时长与引用字段与分镜一致。"""
     scene = dict(raw)
+    if style is not None:
+        scene["style"] = style
     scene["scene_id"] = shot_id
     scene["narration_ref"] = shot_id
     scene["title"] = str(scene.get("title") or shot_title)
@@ -119,6 +128,7 @@ class Director:
         total: int,
         topic: str,
         components: list[str] | None = None,
+        style: dict | None = None,
     ) -> SceneGenResult:
         shot = {
             "id": shot_id,
@@ -137,7 +147,11 @@ class Director:
             "topic": topic,
         }
         return await self._generate_with_repair(
-            task="scene", system=prompts.SCENE_SYSTEM, payload=payload, shot=shot
+            task="scene",
+            system=prompts.SCENE_SYSTEM,
+            payload=payload,
+            shot=shot,
+            style=style,
         )
 
     async def edit_scene(
@@ -159,18 +173,32 @@ class Director:
             "locked_elements": locked_elements or [],
         }
         return await self._generate_with_repair(
-            task="edit", system=prompts.EDIT_SYSTEM, payload=payload, shot=shot
+            task="edit",
+            system=prompts.EDIT_SYSTEM,
+            payload=payload,
+            shot=shot,
+            style=scene.get("style"),
         )
 
     async def _generate_with_repair(
-        self, *, task: str, system: str, payload: dict, shot: dict
+        self,
+        *,
+        task: str,
+        system: str,
+        payload: dict,
+        shot: dict,
+        style: dict | None = None,
     ) -> SceneGenResult:
         max_attempts = max(1, self.settings.llm_max_repair_attempts)
         last_issues: list[SceneIssue] = []
         for attempt in range(1, max_attempts + 1):
             raw = await self.llm.complete_json(task=task, system=system, payload=payload)
             candidate = _normalize_scene(
-                raw, shot_id=shot["id"], shot_title=shot["title"], duration=shot["duration"]
+                raw,
+                shot_id=shot["id"],
+                shot_title=shot["title"],
+                duration=shot["duration"],
+                style=style,
             )
             validation = validate_scene(candidate, lint=True)
             if validation.success and validation.scene is not None:

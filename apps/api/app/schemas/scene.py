@@ -30,6 +30,8 @@ Easing = Literal["linear", "ease_in", "ease_out", "ease_in_out"]
 FontWeight = Literal["normal", "medium", "bold"]
 Align = Literal["left", "center", "right"]
 TransitionType = Literal["none", "fade", "slide", "wipe"]
+StylePalette = Literal["emerald", "blue", "violet", "amber"]
+MotionType = Literal["calm", "normal", "energetic"]
 
 
 class _Base(BaseModel):
@@ -395,6 +397,12 @@ class Transition(_Base):
     duration: float = Field(default=0, ge=0)
 
 
+class StylePreset(_Base):
+    palette: StylePalette = "emerald"
+    font_scale: float = Field(default=1.0, ge=0.8, le=1.2, alias="fontScale")
+    motion: MotionType = "normal"
+
+
 class Element(_Base):
     id: str = Field(min_length=1)
     type: str = Field(min_length=1)
@@ -409,6 +417,7 @@ class SceneModel(_Base):
     canvas: Canvas
     elements: list[Element] = Field(default_factory=list)
     layout: Layout | None = None
+    style: StylePreset | None = None
     animations: list[Animation] = Field(default_factory=list)
     transition: Transition = Field(default_factory=Transition)
     narration_ref: str | None = None
@@ -517,8 +526,13 @@ def validate_scene(data: Any, *, lint: bool = False) -> SceneValidation:
         from app.services.layouts import materialize_layout
 
         layout_dict = scene.layout.model_dump(by_alias=True, exclude_none=True)
+        style_dict = (
+            scene.style.model_dump(by_alias=True, exclude_none=True) if scene.style else None
+        )
         try:
-            elements, default_animations = materialize_layout(layout_dict, scene_title=scene.title)
+            elements, default_animations = materialize_layout(
+                layout_dict, scene_title=scene.title, style=style_dict
+            )
         except (KeyError, TypeError, ValueError) as error:
             return SceneValidation(
                 success=False,

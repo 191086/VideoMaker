@@ -28,6 +28,7 @@ class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     topic: str | None = Field(default=None, min_length=1, max_length=500)
     audience: str | None = Field(default=None, max_length=500)
+    style_preset: dict | None = None
 
 
 class ShotOut(_ORM):
@@ -60,6 +61,7 @@ class ProjectOut(_ORM):
     status: str
     plan: dict | None
     llm_provider: str
+    style_preset: dict | None
     created_at: datetime
     updated_at: datetime
 

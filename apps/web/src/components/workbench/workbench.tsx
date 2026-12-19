@@ -3,11 +3,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { expandLayout, translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
-import { parseScene, type Scene, type SceneIssue, type SceneLayout } from "@videomaker/scene-dsl";
+import {
+  parseScene,
+  type MotionType,
+  type Scene,
+  type SceneIssue,
+  type SceneLayout,
+  type StylePalette,
+  type StylePreset,
+} from "@videomaker/scene-dsl";
 import { ApiError, api } from "@/lib/api";
 import { useHistory, useUndoShortcuts } from "@/lib/history";
 import type { ProjectDetail, RenderJob, Shot } from "@/lib/types";
-import { Alert, Badge, Button, ProgressBar, Spinner, iconButton } from "@/components/ui";
+import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
 import { Inspector } from "./inspector";
@@ -52,6 +60,7 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [job, setJob] = useState<RenderJob | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [showPlan, setShowPlan] = useState(false);
+  const [showStyle, setShowStyle] = useState(false);
 
   const history = useHistory<Shot[]>([]);
   const shots = history.present;
@@ -239,6 +248,22 @@ export function Workbench({ projectId }: { projectId: string }) {
     [history, selectedShot],
   );
 
+  // 项目级样式预设：影响后续生成的分镜场景；已有场景保留生成时的样式。
+  const updateStyle = useCallback(
+    (patch: Partial<StylePreset>) => {
+      if (!project) return;
+      const current: StylePreset = project.style_preset ?? {
+        palette: "emerald",
+        fontScale: 1,
+        motion: "normal",
+      };
+      const next = { ...current, ...patch };
+      setProject((prev) => (prev ? { ...prev, style_preset: next } : prev));
+      api.updateProject(projectId, { style_preset: next }).catch((err: unknown) => setError(describeError(err)));
+    },
+    [project, projectId],
+  );
+
   const deleteElement = useCallback(
     (elementId: string) => {
       mutateScene((scene) => ({
@@ -416,6 +441,9 @@ export function Workbench({ projectId }: { projectId: string }) {
           <Button size="sm" variant="ghost" onClick={() => setShowPlan((v) => !v)}>
             策划
           </Button>
+          <Button size="sm" variant="ghost" onClick={() => setShowStyle((v) => !v)}>
+            样式
+          </Button>
           <Button size="sm" onClick={generatePlan} loading={busy === "生成策划"} disabled={!!busy}>
             生成策划
           </Button>
@@ -434,6 +462,43 @@ export function Workbench({ projectId }: { projectId: string }) {
           </Button>
         </div>
       </header>
+
+      {showStyle ? (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2 text-xs sm:px-7 xl:px-9">
+          <span className="text-muted">配色</span>
+          <Select
+            className="w-28"
+            value={project.style_preset?.palette ?? "emerald"}
+            onChange={(event) => updateStyle({ palette: event.target.value as StylePalette })}
+          >
+            <option value="emerald">翠绿</option>
+            <option value="blue">海蓝</option>
+            <option value="violet">紫色</option>
+            <option value="amber">琥珀</option>
+          </Select>
+          <span className="ml-2 text-muted">字号</span>
+          <Select
+            className="w-28"
+            value={String(project.style_preset?.fontScale ?? 1)}
+            onChange={(event) => updateStyle({ fontScale: Number(event.target.value) })}
+          >
+            <option value="0.9">紧凑 0.9</option>
+            <option value="1">标准 1.0</option>
+            <option value="1.1">放大 1.1</option>
+          </Select>
+          <span className="ml-2 text-muted">动效</span>
+          <Select
+            className="w-28"
+            value={project.style_preset?.motion ?? "normal"}
+            onChange={(event) => updateStyle({ motion: event.target.value as MotionType })}
+          >
+            <option value="calm">舒缓</option>
+            <option value="normal">标准</option>
+            <option value="energetic">轻快</option>
+          </Select>
+          <span className="text-muted/70">重新生成分镜场景后应用；已有场景保留生成时的样式。</span>
+        </div>
+      ) : null}
 
       {error ? (
         <div className="px-4 pt-3 sm:px-7 xl:px-9">

@@ -1,9 +1,11 @@
 import type {
   ElementProps,
+  MotionType,
   Scene,
   SceneAnimation,
   SceneElement,
   SceneLayout,
+  StylePreset,
 } from "@videomaker/scene-dsl";
 import { layoutElementIds } from "@videomaker/scene-dsl";
 import { MATH_FONT, SANS_FONT, measureTextWidth, rectBorderPoint, splitLines } from "./draw";
@@ -26,9 +28,49 @@ export interface LayoutExpansion {
 
 const DENSITY_SCALE = { compact: 0.9, normal: 1, comfortable: 1.1 } as const;
 
+const PALETTES = {
+  emerald: { accent: "#34D399", warm: "#F59E0B", blue: "#60A5FA", warmLight: "#FBBF24", danger: "#F87171", dangerLight: "#FCA5A5" },
+  blue: { accent: "#60A5FA", warm: "#FBBF24", blue: "#93C5FD", warmLight: "#FDE68A", danger: "#F87171", dangerLight: "#FCA5A5" },
+  violet: { accent: "#A78BFA", warm: "#F472B6", blue: "#C4B5FD", warmLight: "#FBCFE8", danger: "#FB7185", dangerLight: "#FECDD3" },
+  amber: { accent: "#FBBF24", warm: "#F97316", blue: "#FCD34D", warmLight: "#FDE68A", danger: "#FB923C", dangerLight: "#FED7AA" },
+} as const;
+
+/** 把默认配色替换为项目 palette；只替换已知的默认色，不碰用户显式指定的其他颜色。 */
+function applyStyle(elements: SceneElement[], style: StylePreset | undefined): SceneElement[] {
+  if (!style) return elements;
+  const palette = PALETTES[style.palette];
+  const map = new Map<string, string>([
+    ["#34D399", palette.accent],
+    ["#60A5FA", palette.blue],
+    ["#F59E0B", palette.warm],
+    ["#FBBF24", palette.warmLight],
+    ["#F87171", palette.danger],
+    ["#FCA5A5", palette.dangerLight],
+  ]);
+  return elements.map((element) => {
+    const props = { ...element.props };
+    let changed = false;
+    for (const key of ["color", "stroke", "fill"] as const) {
+      const value = props[key];
+      if (typeof value === "string" && value.startsWith("#")) {
+        const next = map.get(value.toUpperCase());
+        if (next) {
+          props[key] = next;
+          changed = true;
+        }
+      }
+    }
+    return changed ? ({ ...element, props } as SceneElement) : element;
+  });
+}
+
 /** 信息密度：目前作用于文本/公式字号，容器几何保持稳定。 */
-function applyDensity(elements: SceneElement[], density: "compact" | "normal" | "comfortable"): SceneElement[] {
-  const scale = DENSITY_SCALE[density];
+function applyDensity(
+  elements: SceneElement[],
+  density: "compact" | "normal" | "comfortable",
+  fontScale = 1,
+): SceneElement[] {
+  const scale = DENSITY_SCALE[density] * fontScale;
   if (scale === 1) return elements;
   return elements.map((element) => {
     if ((element.type === "text" || element.type === "formula") && typeof element.props.fontSize === "number") {
@@ -39,6 +81,17 @@ function applyDensity(elements: SceneElement[], density: "compact" | "normal" | 
     }
     return element;
   });
+}
+
+/** 动效强度：缩放原型默认动画的时间窗口。 */
+function applyMotion(animations: SceneAnimation[], motion: MotionType | undefined): SceneAnimation[] {
+  const scale = motion === "calm" ? 1.15 : motion === "energetic" ? 0.85 : 1;
+  if (scale === 1) return animations;
+  return animations.map((animation) => ({
+    ...animation,
+    start: Math.round(animation.start * scale * 100) / 100,
+    end: Math.round(animation.end * scale * 100) / 100,
+  }));
 }
 
 const text = (id: string, props: ElementProps<"text">): SceneElement => ({ id, type: "text", props });
@@ -622,7 +675,14 @@ export function expandLayout(scene: Scene, layout: SceneLayout): LayoutExpansion
         return tokenAttention(scene, layout);
     }
   })();
-  return { ...expansion, elements: applyDensity(expansion.elements, layout.density ?? "normal") };
+  const style = scene.style;
+  return {
+    elements: applyStyle(
+      applyDensity(expansion.elements, layout.density ?? "normal", style?.fontScale ?? 1),
+      style,
+    ),
+    animations: applyMotion(expansion.animations, style?.motion),
+  };
 }
 
 // ---------------------------------------------------------------------------

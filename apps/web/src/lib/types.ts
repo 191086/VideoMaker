@@ -1,4 +1,4 @@
-import type { Scene, SceneLayout } from "@videomaker/scene-dsl";
+import type { Scene, SceneLayout, StylePreset } from "@videomaker/scene-dsl";
 import type { SubtitleCue } from "@videomaker/animation";
 
 /** 与 apps/api/app/schemas/api.py 的响应结构保持一致（snake_case）。 */
@@ -53,6 +53,7 @@ export interface Project {
   status: ProjectStatus;
   plan: Plan | null;
   llm_provider: string;
+  style_preset: StylePreset | null;
   created_at: string;
   updated_at: string;
 }
