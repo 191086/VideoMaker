@@ -70,6 +70,13 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
 
+      # manimpango / pycairo 没有 Linux 预编译 wheel，uv 会从源码构建，需要 cairo / pango 开发库；
+      # 缺少时 uv sync 在 pkg-config 检查 pangocairo 处失败。
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libcairo2-dev libpango1.0-dev
+
       - name: 安装依赖
         run: uv sync --locked
 
