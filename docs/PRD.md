@@ -668,10 +668,13 @@ Scene DSL 是 AI 内容导演与动画渲染引擎之间的标准协议。
 
 - `hero_statement`：核心结论 / 反直觉事实，大字强调。
 - `curve_annotation`：函数曲线 + 关键数据点注释。
+- `bar_comparison`：类别 / 配置 / 优化器的柱状对比 + 关键柱子注释。
 - `pipeline`：多步骤流程 / 迭代闭环。
 - `token_attention`：token / 序列之间的注意力或关联。
 
 服务端在 LLM 输出进入系统时把 layout 物化为确定几何的元素，并执行布局 lint（安全区、重叠、文本溢出、字号、对比度）；失败时把 `[{ path, message }]` 回传给 LLM 修复。绝对坐标 `elements` 保留为 escape hatch。
+
+工作台支持语义化编辑：切换原型、调整信息密度（compact / normal / comfortable）、编辑 slots 后重新展开；元素可锁定，AI 修改不会改动锁定元素。项目级 `style_preset`（配色 / 字号缩放 / 动效强度）挂到 Project，生成新分镜时注入 Scene。
 
 ### 5.5.2 场景结构
 
@@ -922,7 +925,7 @@ AI 应当优先进行局部修改，并展示修改前后的差异。
 
 字幕时间应尽可能与实际配音音频对齐，而不是简单按文本长度平均分配。
 
-当前实现：edge-tts 以 `WordBoundary` 模式合成，词级时间戳写入 `Shot.narration_cues`，字幕按真实语音边界聚合；没有时间戳时回退到按字符数比例估算。
+当前实现：edge-tts 以 `WordBoundary` 模式合成，词级时间戳写入 `Shot.narration_cues`，字幕按真实语音边界聚合；没有时间戳时回退到按字符数比例估算。动画可用 `at: "word:梯度"`（可带 `+0.3` 偏移）把动画窗口锚定到真实语音时间。
 
 ### 5.7.3 音频编辑
 

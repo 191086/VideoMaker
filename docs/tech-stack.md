@@ -153,7 +153,11 @@ scripts/services.sh stop     # 停止服务
 
 - **时间单位**：Scene DSL 中所有时间字段统一为秒；fps 固定 30（`apps/render/src/SceneComposition.tsx` 的 `FPS`）。
 - **DSL 版本**：`DSL_VERSION = "1.1"`，`dsl_version` 字段随 Schema 变更提升；解析时兼容历史 `1.0` 并归一化。
-- **布局原型**：`layout` 由 LLM 选择原型并填写内容槽位；`packages/animation/src/layouts.ts` 与 `apps/api/app/services/layouts.py` 各自实现同一套几何。服务端在 `validate_scene()` 中物化 layout 并执行布局 lint，客户端在渲染 layout-only 场景时展开。
+- **布局原型**：`layout` 由 LLM 选择原型并填写内容槽位；`packages/animation/src/layouts.ts` 与 `apps/api/app/services/layouts.py` 各自实现同一套几何。服务端在 `validate_scene()` 中物化 layout 并执行布局 lint，客户端在渲染 layout-only 场景时展开。原型：`hero_statement` / `curve_annotation` / `bar_comparison` / `pipeline` / `token_attention`。
+- **语义化编辑**：`Shot.layout` 保存原始槽位，工作台「布局」页签可切换原型、调 `density`、编辑 slots；`Shot.locked_elements` 锁定元素，AI 修改时后端强制回填锁定元素及其动画。`Project.style_preset` 提供配色 / 字号缩放 / 动效强度。
+- **词级动画锚点**：动画可选 `at: "word:梯度"`（可带 `+0.3`），渲染前按 `narration_cues` 平移动画窗口。
+- **渲染预打包**：`ensure_bundle()` 按源码指纹预构建 Remotion bundle 并在进程内复用，避免每个分镜重复 webpack；源码变化自动失效。
+- **视觉回归**：`pnpm --filter @videomaker/render visual` 用 Remotion still + pixelmatch 对 11 个 golden scene 做 0.1% 像素阈值对比。
 - **组件坐标系**：组件在自身局部坐标系以 `(0,0)` 为左上角绘制；位移、缩放（以中心为原点）、透明度由 `SceneRenderer` 根据 `ElementState` 统一施加。
 - **校验失败反馈**：`parseScene` 返回 `[{ path, message }]`，可直接回传给 LLM 修复；Remotion 合成在 `calculateMetadata` 阶段校验，不合法即报具体字段错误。
 - **配置**：`apps/api/.env.example` 为模板，实际 `.env` 已 gitignore。
@@ -169,7 +173,7 @@ scripts/services.sh stop     # 停止服务
 7. **链式 move**：动画按 start 升序从当前状态插值，首尾相接的 move 可链式衔接；重叠动画以后开始者为准（近似）。
 8. **公式渲染**：第一阶段 `formula` 使用 Unicode 数学符号文本；KaTeX 渲染待后续接入（需处理 SVG/foreignObject 与 Remotion 字体加载）。
 9. **图片元素**：`image` 通过 SVG `<image>` 加载远程 URL，Remotion 不会自动等待图片加载完成，正式使用前需接入 `delayRender`。
-10. **Mock 导演**：`LLM_API_KEY` 为空时自动切换为确定性 Mock（按分镜序号轮换 hero_statement / curve_annotation / pipeline / token_attention 四个布局原型），用于开发与测试；界面与 API 响应中的 `llm_provider` 字段标明来源。
+10. **Mock 导演**：`LLM_API_KEY` 为空时自动切换为确定性 Mock（按分镜序号轮换 hero_statement / curve_annotation / bar_comparison / pipeline / token_attention 五个布局原型），用于开发与测试；界面与 API 响应中的 `llm_provider` 字段标明来源。
 11. **Next 生成文件**：已在 `apps/web/next.config.ts` 关闭 `agentRules`，避免在子目录生成与根目录冲突的 `AGENTS.md`。
 12. **数据模型简化**：第一阶段未建独立 Script 表（分镜直接挂在 Project 下），Asset / AudioTrack / Template 表待后续阶段。
 13. **LLM 延迟与重试**：真实 GLM（glm-5.3-flash）单次场景生成约 45s，分镜生成并发 3 路；HTTP 超时 240s，超时 / 5xx / 429 带退避重试 2 次（`LLM_TIMEOUT`、`LLM_MAX_RETRIES` 可调）。真实测试中偶发首版 `ticks` 非整数，由修复重试自动纠正。
