@@ -45,7 +45,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 时间字段单位统一为「秒」，fps 固定 30（`apps/render` 的 `FPS`），画布 1080×1920。
 - 校验入口 `parseScene()` / `validate_scene()`，失败返回 `[{ path, message }]`；该结构可直接回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
 - 颜色字段（`color` / `stroke` / `fill` / `bracketColor` / `canvas.background`）写设计令牌名或 `#RRGGBB`，`fontSize` 写字阶令牌名或像素值；其他写法（颜色单词、`rgb()`）校验不通过。
-- 公式（`formula` 元素与布局原型的 `formula` 槽位）写 LaTeX 源码，由 KaTeX 排版；格式按内容自动识别，历史 Unicode 公式保持纯文本路径。识别与语法检查在 TS（`packages/animation/src/formula.ts`）与 Python（`apps/api/app/core/formula.py`）两侧必须等价，改一侧要同步另一侧。`katex.min.css` 在 `apps/web` 与 `apps/render` 各自引入；成片渲染等 KaTeX 字体就绪后才挂载渲染器（`SceneComposition.tsx`），不要去掉这层等待。
+- 公式（`formula` 元素与布局原型的 `formula` 槽位）写 LaTeX 源码，由 KaTeX 排版；格式按内容自动识别，历史 Unicode 公式保持纯文本路径。识别与语法检查在 TS（`packages/animation/src/formula.ts`）与 Python（`apps/api/app/core/formula.py`）两侧必须等价，改一侧要同步另一侧。`katex.min.css` 在 `apps/web` 与 `apps/render` 各自引入；成片渲染等 KaTeX 字体与图片素材就绪后才挂载渲染器（`SceneComposition.tsx` 的 `useSceneAssetsReady`；Remotion 不会自动等 SVG `<image>`），不要去掉这层等待。
 
 ### 设计令牌（风格硬契约）
 

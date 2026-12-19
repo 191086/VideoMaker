@@ -508,4 +508,32 @@ export const scenes = [
       ],
     }),
   },
+  {
+    // 图片素材：image 元素是 SVG <image>，Remotion 不会自动等它加载，SceneComposition 等它就绪才放行截图。
+    // 少了这层等待，成片里就是一块空底色——像素对比能直接发现。
+    // fixtures__test.png 是 640×360 的确定性色带图（8 条竖色带 + 白边 + 右下棋盘格）。
+    name: "image_layer",
+    frame: 45,
+    scene: base("image_layer", {
+      elements: [
+        // 16:9 的图放进 4:3 的框（contain）：上下留出底色，顺带守护 fit 的换算。
+        {
+          id: "photo",
+          type: "image",
+          props: { x: 140, y: 520, width: 800, height: 600, src: "media://fixtures/test.png", fit: "contain", radius: 8, label: "图 1 · 卷积感受野" },
+        },
+        title("图片素材与标注"),
+        {
+          id: "caption",
+          type: "text",
+          props: { x: 80, y: 1220, width: 920, height: 80, text: "素材库里的图片作为 image 元素进入成片", fontSize: "body", align: "center", valign: "middle", color: "muted" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "fade_in", target: "photo", start: 0.3, end: 0.9, easing: "ease_out" },
+        { type: "fade_in", target: "caption", start: 1.2, end: 1.8, easing: "ease_out" },
+      ],
+    }),
+  },
 ];
