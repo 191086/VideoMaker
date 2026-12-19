@@ -1,0 +1,326 @@
+/** 视觉回归 golden scenes。每个场景在固定帧渲染为 PNG，与 baseline 做像素对比。 */
+
+const canvas = { width: 1080, height: 1920, background: "#0E1116" };
+
+const base = (name, extra) => ({
+  dsl_version: "1.1",
+  scene_id: `golden_${name}`,
+  title: `Golden ${name}`,
+  duration: 8,
+  canvas,
+  transition: { type: "none", duration: 0 },
+  narration_ref: `golden_${name}`,
+  ...extra,
+});
+
+const curvePoints = [
+  { x: -5, y: 15.4 },
+  { x: -4, y: 10 },
+  { x: -3, y: 5.8 },
+  { x: -2, y: 2.8 },
+  { x: -1, y: 1 },
+  { x: 0, y: 0.4 },
+  { x: 1, y: 1 },
+  { x: 2, y: 2.8 },
+  { x: 3, y: 5.8 },
+  { x: 4, y: 10 },
+  { x: 5, y: 15.4 },
+];
+
+const title = (text) => ({
+  id: "title",
+  type: "text",
+  props: { x: 80, y: 220, width: 920, height: 90, text, fontSize: 56, fontWeight: "bold", align: "center", valign: "middle" },
+});
+
+export const scenes = [
+  {
+    name: "hero_full",
+    frame: 150,
+    scene: base("hero_full", {
+      elements: [],
+      layout: {
+        archetype: "hero_statement",
+        slots: {
+          kicker: "核心结论",
+          headline: "梯度下降的本质，是沿损失曲面往低处走",
+          sub: "每一步都沿着负梯度方向更新参数，直到损失不再明显下降。",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    name: "hero_short",
+    frame: 150,
+    scene: base("hero_short", {
+      elements: [],
+      layout: {
+        archetype: "hero_statement",
+        slots: { headline: "为什么你的 loss 降不下去" },
+      },
+      animations: [],
+    }),
+  },
+  {
+    name: "curve_full",
+    frame: 150,
+    scene: base("curve_full", {
+      elements: [],
+      layout: {
+        archetype: "curve_annotation",
+        slots: {
+          title: "为什么你的 loss 降不下去",
+          chart: {
+            points: curvePoints,
+            xMin: -5,
+            xMax: 5,
+            yMin: 0,
+            yMax: 16,
+            xLabel: "θ",
+            yLabel: "J(θ)",
+          },
+          annotation: { at: { x: 0, y: 0.4 }, text: "卡住了？" },
+          formula: "θ ← θ − η · ∇J(θ)",
+          caption: "学习率太大，会在谷底来回震荡",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    name: "pipeline_full",
+    frame: 150,
+    scene: base("pipeline_full", {
+      elements: [],
+      layout: {
+        archetype: "pipeline",
+        slots: {
+          title: "迭代流程",
+          steps: [
+            { label: "计算梯度", detail: "∇J(θ)" },
+            { label: "更新参数", detail: "θ ← θ − η∇J(θ)" },
+            { label: "判断收敛", detail: "否则继续迭代" },
+          ],
+          note: "每一轮都重复同样的三步，直到损失不再明显下降。",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    name: "token_full",
+    frame: 150,
+    scene: base("token_full", {
+      elements: [],
+      layout: {
+        archetype: "token_attention",
+        slots: {
+          title: "注意力权重",
+          tokens: [
+            { text: "梯度", weight: 0.9 },
+            { text: "学习率", weight: 0.7 },
+            { text: "损失", weight: 0.5 },
+            { text: "参数", weight: 0.4 },
+            { text: "动量", weight: 0.6 },
+            { text: "正则", weight: 0.3 },
+          ],
+          focus: 2,
+          note: "注意力权重决定每个 token 对更新方向的贡献。",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    name: "escape_chart",
+    frame: 150,
+    scene: base("escape_chart", {
+      elements: [
+        title("绝对坐标：损失曲线"),
+        {
+          id: "axes",
+          type: "coordinate_system",
+          props: {
+            x: 100, y: 380, width: 880, height: 720,
+            xMin: -5, xMax: 5, yMin: 0, yMax: 16,
+            xLabel: "θ", yLabel: "J(θ)",
+          },
+        },
+        {
+          id: "curve",
+          type: "function_curve",
+          props: {
+            x: 100, y: 380, width: 880, height: 720,
+            xMin: -5, xMax: 5, yMin: 0, yMax: 16,
+            points: curvePoints, smooth: true, areaFill: true, stroke: "#34D399",
+          },
+        },
+        {
+          id: "marker",
+          type: "shape",
+          props: { x: 528, y: 1058, width: 24, height: 24, shape: "circle", fill: "#F59E0B", stroke: "#FBBF24", strokeWidth: 3 },
+        },
+        {
+          id: "callout",
+          type: "arrow",
+          props: { x: 540, y: 900, x1: 540, y1: 900, x2: 540, y2: 1050, stroke: "#F87171", strokeWidth: 3, head: "end" },
+        },
+        {
+          id: "callout_text",
+          type: "text",
+          props: { x: 360, y: 780, width: 360, height: 110, text: "卡住了？", fontSize: 34, align: "center", valign: "middle", color: "#FCA5A5", fill: "#111827", stroke: "#F87171", strokeWidth: 2, radius: 14 },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "axes", start: 0.3, end: 1, easing: "ease_out" },
+        { type: "draw", target: "curve", start: 0.8, end: 2.6, easing: "ease_in_out" },
+        { type: "fade_in", target: "callout", start: 2.8, end: 3.4, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
+    name: "escape_flow",
+    frame: 150,
+    scene: base("escape_flow", {
+      elements: [
+        title("绝对坐标：迭代闭环"),
+        {
+          id: "flow",
+          type: "flowchart",
+          props: {
+            x: 120, y: 400, width: 840, height: 760,
+            nodes: [
+              { id: "a", label: "计算梯度", x: 80, y: 20, width: 680, height: 120 },
+              { id: "b", label: "更新参数", x: 80, y: 300, width: 680, height: 120 },
+              { id: "c", label: "判断收敛", x: 80, y: 580, width: 680, height: 120 },
+            ],
+            edges: [
+              { from: "a", to: "b" },
+              { from: "b", to: "c" },
+              { from: "c", to: "a", label: "未收敛" },
+            ],
+            direction: "down",
+            stroke: "#60A5FA",
+            strokeWidth: 3,
+          },
+        },
+        {
+          id: "formula",
+          type: "formula",
+          props: { x: 80, y: 1250, width: 920, height: 90, text: "θₜ₊₁ = θₜ − η · ∇J(θₜ)", fontSize: 52, align: "center", valign: "middle" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "flow", start: 0.4, end: 3, easing: "linear" },
+        { type: "fade_in", target: "formula", start: 2.8, end: 3.6, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
+    name: "text_overflow",
+    frame: 150,
+    scene: base("text_overflow", {
+      elements: [
+        title("文本溢出与中英混排"),
+        {
+          id: "body",
+          type: "text",
+          props: {
+            x: 80, y: 360, width: 920, height: 520,
+            text: "Gradient descent 的核心 intuition 是：沿负梯度方向更新参数 θ，直到 loss 不再明显下降。Supercalifragilisticexpialidocious 这种超长英文单词也必须被压回容器内。",
+            fontSize: 40, color: "#F9FAFB",
+          },
+        },
+        {
+          id: "formula",
+          type: "formula",
+          props: {
+            x: 80, y: 940, width: 920, height: 90,
+            text: "θₜ₊₁ = θₜ − η · ∇J(θₜ) + λ·∇R(θₜ)",
+            fontSize: 56, align: "center", valign: "middle",
+          },
+        },
+        {
+          id: "caption",
+          type: "text",
+          props: {
+            x: 80, y: 1080, width: 920, height: 80,
+            text: "CJK 标点、拉丁、数字混排也不应该撑破容器。",
+            fontSize: 32, color: "#94A3B8", align: "center", valign: "middle",
+          },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "fade_in", target: "body", start: 0.3, end: 1, easing: "ease_out" },
+        { type: "fade_in", target: "formula", start: 1, end: 1.6, easing: "ease_out" },
+        { type: "fade_in", target: "caption", start: 1.4, end: 2, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
+    name: "bar_matrix",
+    frame: 150,
+    scene: base("bar_matrix", {
+      elements: [
+        title("柱状图与矩阵"),
+        {
+          id: "bars",
+          type: "bar_chart",
+          props: {
+            x: 100, y: 380, width: 880, height: 560,
+            data: [3.2, 2.1, 1.4, 0.9, 0.6, 0.4],
+            labels: ["0", "1", "2", "3", "4", "5"],
+            fill: "#60A5FA",
+          },
+        },
+        {
+          id: "matrix",
+          type: "matrix",
+          props: {
+            x: 320, y: 1020, width: 440, height: 260,
+            values: [[0.9, 0.1], [0.2, 0.8]],
+            label: "参数矩阵 W",
+          },
+        },
+        {
+          id: "formula",
+          type: "formula",
+          props: { x: 80, y: 1340, width: 920, height: 70, text: "η = 0.01（学习率）", fontSize: 44, align: "center", valign: "middle" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "bars", start: 0.4, end: 2.2, easing: "ease_out" },
+        { type: "fade_in", target: "matrix", start: 2, end: 2.8, easing: "ease_out" },
+        { type: "fade_in", target: "formula", start: 2.8, end: 3.4, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
+    name: "dense_pipeline",
+    frame: 150,
+    scene: base("dense_pipeline", {
+      elements: [],
+      layout: {
+        archetype: "pipeline",
+        slots: {
+          title: "六步训练流程",
+          steps: [
+            { label: "采样 batch", detail: "x, y ~ D" },
+            { label: "前向传播", detail: "ŷ = f(x; θ)" },
+            { label: "计算损失", detail: "L = ℓ(ŷ, y)" },
+            { label: "反向传播", detail: "∂L/∂θ" },
+            { label: "更新参数", detail: "θ ← θ − η∇L" },
+            { label: "验证与早停", detail: "val loss" },
+          ],
+          note: "六个步骤也必须保持可读，不重叠、不溢出。",
+        },
+      },
+      animations: [],
+    }),
+  },
+];

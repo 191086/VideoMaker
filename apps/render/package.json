@@ -6,6 +6,8 @@
     "studio": "remotion studio src/index.ts",
     "render": "remotion render src/index.ts Scene",
     "compositions": "remotion compositions src/index.ts",
+    "visual": "node scripts/visual-regression.mjs",
+    "visual:update": "node scripts/visual-regression.mjs --update",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -19,6 +21,8 @@
   "devDependencies": {
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "pixelmatch": "^7.1.0",
+    "pngjs": "^7.0.0",
     "typescript": "^5"
   }
 }
