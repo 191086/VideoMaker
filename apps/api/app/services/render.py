@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
@@ -12,9 +14,74 @@ from app.core.config import get_settings
 
 RENDER_PIPELINE_VERSION = "2"
 
+_BUNDLE_LOCK = threading.Lock()
+_BUNDLE_PATH: Path | None = None
+_BUNDLE_FINGERPRINT: str | None = None
+
 
 class RenderError(Exception):
     pass
+
+
+def _bundle_fingerprint() -> str:
+    """渲染入口依赖的源码指纹；源码变化时重新 bundle。"""
+    settings = get_settings()
+    render_src = Path(settings.render_app_dir) / "src"
+    repo_root = Path(settings.render_app_dir).parent.parent
+    roots = [
+        render_src,
+        repo_root / "packages" / "animation" / "src",
+        repo_root / "packages" / "scene-dsl" / "src",
+    ]
+    digest = hashlib.sha256()
+    for root in roots:
+        for file in sorted(root.rglob("*")):
+            if file.is_file() and file.suffix in {".ts", ".tsx", ".css", ".json"}:
+                digest.update(str(file.relative_to(root)).encode())
+                digest.update(file.read_bytes())
+    digest.update(RENDER_PIPELINE_VERSION.encode())
+    return digest.hexdigest()[:16]
+
+
+def ensure_bundle() -> Path:
+    """预构建 Remotion bundle 并在进程内复用，避免每个分镜重复 webpack。"""
+    global _BUNDLE_PATH, _BUNDLE_FINGERPRINT
+    fingerprint = _bundle_fingerprint()
+    with _BUNDLE_LOCK:
+        if _BUNDLE_PATH and _BUNDLE_FINGERPRINT == fingerprint and _BUNDLE_PATH.exists():
+            return _BUNDLE_PATH
+        settings = get_settings()
+        target = renders_root() / "bundle" / fingerprint
+        if not target.exists():
+            tmp = target.with_name(f"{target.name}.tmp-{uuid.uuid4().hex[:8]}")
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            result = subprocess.run(
+                [
+                    settings.pnpm_bin,
+                    "exec",
+                    "remotion",
+                    "bundle",
+                    "src/index.ts",
+                    f"--out-dir={tmp}",
+                    "--log=error",
+                ],
+                cwd=settings.render_app_dir,
+                capture_output=True,
+                text=True,
+                timeout=settings.render_timeout,
+            )
+            if result.returncode != 0 or not tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
+                tail = (result.stderr or result.stdout)[-1200:]
+                raise RenderError(f"Remotion bundle 失败：\n{tail}")
+            if target.exists():
+                # 另一个进程已经构建完成，丢弃当前临时产物。
+                shutil.rmtree(tmp, ignore_errors=True)
+            else:
+                tmp.rename(target)
+        _BUNDLE_PATH = target
+        _BUNDLE_FINGERPRINT = fingerprint
+        return target
 
 
 def renders_root() -> Path:
@@ -76,6 +143,7 @@ def render_scene(props: dict, out_path: Path) -> None:
     """渲染单个分镜为 MP4（含旁白音频与字幕）。props 会被写入临时 JSON 交给 Remotion CLI。"""
     settings = get_settings()
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    bundle = ensure_bundle()
     props_file = renders_root() / "tmp" / f"{uuid.uuid4()}.json"
     props_file.parent.mkdir(parents=True, exist_ok=True)
     props_file.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
@@ -85,7 +153,7 @@ def render_scene(props: dict, out_path: Path) -> None:
         "exec",
         "remotion",
         "render",
-        "src/index.ts",
+        str(bundle),
         "Scene",
         str(out_path.resolve()),
         f"--props={props_file.resolve()}",
