@@ -643,6 +643,12 @@ const COLOR_OPTIONS = COLOR_TOKEN_NAMES.map((name) => ({
   value: name,
   label: `${DESIGN_TOKENS.color[name].label} · ${name}`,
 }));
+/** 非令牌但 DSL 接受的关键字：布局原型会用 stroke / fill: "none" 表示不绘制。 */
+const COLOR_KEYWORD_OPTIONS = [
+  { value: "none", label: "不绘制 · none" },
+  { value: "transparent", label: "透明 · transparent" },
+];
+const COLOR_KEYWORDS = new Set(COLOR_KEYWORD_OPTIONS.map((option) => option.value));
 const TYPE_OPTIONS = TYPE_TOKEN_NAMES.map((name) => ({
   value: name,
   label: `${DESIGN_TOKENS.type[name].label} · ${name}（${DESIGN_TOKENS.type[name].value}px）`,
@@ -652,8 +658,9 @@ const TYPE_OPTIONS = TYPE_TOKEN_NAMES.map((name) => ({
 function ColorField({ label, value, onChange }: { label: string; value: unknown; onChange: (v: string | undefined) => void }) {
   const current = typeof value === "string" ? value : undefined;
   const token = current !== undefined && isColorToken(current) ? current : undefined;
+  const keyword = current !== undefined && COLOR_KEYWORDS.has(current) ? current : undefined;
   const custom = current !== undefined && HEX6.test(current) ? current : "#000000";
-  const selectValue = token ?? (current === undefined ? EMPTY : CUSTOM);
+  const selectValue = token ?? keyword ?? (current === undefined ? EMPTY : CUSTOM);
   return (
     <Field label={label}>
       <div className="flex gap-1">
@@ -671,9 +678,14 @@ function ColorField({ label, value, onChange }: { label: string; value: unknown;
               {option.label}
             </option>
           ))}
+          {COLOR_KEYWORD_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
           <option value={CUSTOM}>自定义…</option>
         </Select>
-        {current !== undefined && token === undefined ? (
+        {current !== undefined && token === undefined && keyword === undefined ? (
           <Input
             type="color"
             aria-label={`${label} 自定义色值`}

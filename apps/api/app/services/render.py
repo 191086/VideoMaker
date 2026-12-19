@@ -37,6 +37,9 @@ def _bundle_fingerprint() -> str:
         render_src,
         repo_root / "packages" / "animation" / "src",
         repo_root / "packages" / "scene-dsl" / "src",
+        # 设计令牌被 scene-dsl/src/tokens.ts 直接 import，bundle 会把它烙进去：
+        # 只改令牌 JSON 也必须让指纹失效，否则导出会继续用旧 bundle，与 web 预览不一致。
+        repo_root / "packages" / "scene-dsl" / "tokens",
     ]
     digest = hashlib.sha256()
     for root in roots:

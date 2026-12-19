@@ -3,7 +3,7 @@
 const canvas = { width: 1080, height: 1920, background: "#0E1116" };
 
 const base = (name, extra) => ({
-  dsl_version: "1.1",
+  dsl_version: "1.2",
   scene_id: `golden_${name}`,
   title: `Golden ${name}`,
   duration: 8,
