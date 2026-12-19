@@ -38,3 +38,4 @@ renders/
 
 # Next.js dev 会在 apps/web 下自动生成的 agent 规则文件（仓库根目录已有 AGENTS.md）
 apps/web/AGENTS.md
+.zcode/plans/

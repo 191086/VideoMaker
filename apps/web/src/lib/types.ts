@@ -3,6 +3,12 @@ import type { SubtitleCue } from "@videomaker/animation";
 
 /** 与 apps/api/app/schemas/api.py 的响应结构保持一致（snake_case）。 */
 
+export interface WordCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
 export type ProjectStatus = "draft" | "planned" | "scripted" | "storyboarded" | "exported";
 
 export interface Plan {
@@ -33,6 +39,7 @@ export interface Shot {
   audio_duration: number | null;
   voice: string | null;
   subtitles: SubtitleCue[] | null;
+  narration_cues: WordCue[] | null;
   updated_at: string;
 }
 

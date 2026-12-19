@@ -39,8 +39,8 @@ def test_valid_scene_is_normalized_with_defaults() -> None:
     result = validate_scene(_scene())
     assert result.success, result.issue_lines()
     scene = result.scene
-    assert scene["dsl_version"] == "1.0"
-    assert scene["canvas"]["background"] == "#101827"
+    assert scene["dsl_version"] == "1.1"
+    assert scene["canvas"]["background"] == "#0E1116"
     assert scene["animations"][0]["easing"] == "ease_in_out"
     # 默认值被补齐
     assert scene["elements"][1]["props"]["smooth"] is False

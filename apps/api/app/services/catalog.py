@@ -5,7 +5,7 @@ from __future__ import annotations
 ELEMENT_CATALOG: dict[str, dict] = {
     "text": {
         "desc": "文本 / 标题。",
-        "props": "text(必填)、fontSize(默认48)、fontWeight(normal|medium|bold)、color、align(left|center|right)",
+        "props": "text(必填)、fontSize(默认40)、fontWeight(normal|medium|bold)、color、align(left|center|right)、valign(top|middle|bottom)",
     },
     "formula": {
         "desc": "数学公式，使用 Unicode 数学符号纯文本（如 θ ← θ − η·∇J(θ)），不要使用 LaTeX。",
@@ -59,6 +59,32 @@ ANIMATION_CATALOG: dict[str, str] = {
     "text_change": "文本分段变化：{type:'text_change', target, start, end, steps:[{time,text}]}，只能作用于 text/formula。",
 }
 
+LAYOUT_CATALOG: dict[str, dict[str, str]] = {
+    "hero_statement": {
+        "use": "一句核心结论 / 反直觉事实，需要大字强调。",
+        "slots": "kicker?(可选小标题), headline(必填大字), sub?(可选补充说明)",
+        "ids": "title, kicker?, headline, rule?, sub?",
+    },
+    "curve_annotation": {
+        "use": "函数曲线 + 一个关键数据点的注释（损失曲线、学习率调度、激活函数等）。",
+        "slots": (
+            "title, chart:{points:[{x,y}], xMin,xMax,yMin,yMax, xLabel?,yLabel?}, "
+            "annotation:{at:{x,y}, text}, formula?, caption?"
+        ),
+        "ids": "title, axes, curve, marker, annotation, annotation_arrow, formula?, caption?",
+    },
+    "pipeline": {
+        "use": "多步骤流程 / 迭代闭环 / 训练流程。",
+        "slots": "title, steps:[{label, detail?}](2~6 个), note?",
+        "ids": "title, flow, note?",
+    },
+    "token_attention": {
+        "use": "token / 序列元素之间的注意力或关联（Transformer、图节点、特征交互）。",
+        "slots": "title, tokens:[{text, weight?}](2~8 个), focus?, note?",
+        "ids": "title, token_1..token_n, focus, attn_<非 focus token 序号>, note?",
+    },
+}
+
 BOX_PROPS = (
     "所有盒状元素（text/formula/bounding_box/shape/coordinate_system/function_curve/flowchart/"
     "bar_chart/matrix/image）都有 x, y, width, height（画布像素，左上角），"
@@ -67,7 +93,16 @@ BOX_PROPS = (
 
 
 def dsl_reference() -> str:
-    lines = ["## 可用元素类型（type）"]
+    lines = ["## 布局原型（优先使用）"]
+    lines.append(
+        "优先输出 layout:{archetype, slots}，只填内容、不填坐标；几何（位置、字号、间距、注释落点）由渲染器计算。"
+    )
+    for name, meta in LAYOUT_CATALOG.items():
+        lines.append(
+            f"- {name}：{meta['use']} slots：{meta['slots']}；可动画的元素 id：{meta['ids']}"
+        )
+    lines.append("")
+    lines.append("## 可用元素类型（type，仅 escape hatch 使用）")
     for name, meta in ELEMENT_CATALOG.items():
         lines.append(f"- {name}：{meta['desc']} props：{meta['props']}")
     lines.append("")

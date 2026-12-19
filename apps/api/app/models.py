@@ -65,6 +65,8 @@ class Shot(Base):
     audio_duration: Mapped[float | None] = mapped_column(Float, nullable=True)
     voice: Mapped[str | None] = mapped_column(String(64), nullable=True)
     subtitles: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    """edge-tts 的词级时间戳，供字幕与后续动画锚点使用。"""
+    narration_cues: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

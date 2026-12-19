@@ -10,9 +10,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-DSL_VERSION = "1.0"
+from app.schemas.issues import SceneIssue
+
+DSL_VERSION = "1.1"
 CANVAS_WIDTH = 1080
 CANVAS_HEIGHT = 1920
 
@@ -52,6 +62,7 @@ class BoxProps(_Base):
     font_weight: FontWeight | None = Field(default=None, alias="fontWeight")
     color: str | None = None
     align: Align | None = None
+    valign: Literal["top", "middle", "bottom"] | None = None
     radius: float | None = None
 
 
@@ -231,6 +242,103 @@ ANIMATION_TYPES = [
 
 
 # ---------------------------------------------------------------------------
+# 布局原型（与 packages/scene-dsl/src/schema.ts 的 layoutSchema 同步）
+# ---------------------------------------------------------------------------
+
+LayoutArchetype = Literal["hero_statement", "curve_annotation", "pipeline", "token_attention"]
+
+
+class HeroStatementSlots(_Base):
+    kicker: str | None = None
+    headline: str = Field(min_length=1)
+    sub: str | None = None
+
+
+class ChartSlot(_Base):
+    points: list[Point] = Field(min_length=2)
+    x_min: float = Field(alias="xMin")
+    x_max: float = Field(alias="xMax")
+    y_min: float = Field(alias="yMin")
+    y_max: float = Field(alias="yMax")
+    x_label: str | None = Field(default=None, alias="xLabel")
+    y_label: str | None = Field(default=None, alias="yLabel")
+    smooth: bool = True
+    area_fill: bool = Field(default=True, alias="areaFill")
+
+
+class AnnotationSlot(_Base):
+    at: Point
+    text: str = Field(min_length=1)
+
+
+class CurveAnnotationSlots(_Base):
+    title: str = Field(min_length=1)
+    chart: ChartSlot
+    annotation: AnnotationSlot
+    formula: str | None = None
+    caption: str | None = None
+
+
+class PipelineStep(_Base):
+    label: str = Field(min_length=1)
+    detail: str | None = None
+
+
+class PipelineSlots(_Base):
+    title: str = Field(min_length=1)
+    steps: list[PipelineStep] = Field(min_length=2, max_length=6)
+    note: str | None = None
+
+
+class TokenSlot(_Base):
+    text: str = Field(min_length=1)
+    weight: float | None = Field(default=None, ge=0, le=1)
+
+
+class TokenAttentionSlots(_Base):
+    title: str = Field(min_length=1)
+    tokens: list[TokenSlot] = Field(min_length=2, max_length=8)
+    focus: int | None = Field(default=None, ge=0)
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def _check_focus(self) -> TokenAttentionSlots:
+        if self.focus is not None and self.focus >= len(self.tokens):
+            raise ValueError("focus 必须小于 tokens 数量")
+        return self
+
+
+class _LayoutBase(_Base):
+    archetype: str
+
+
+class HeroStatementLayout(_LayoutBase):
+    archetype: Literal["hero_statement"]
+    slots: HeroStatementSlots
+
+
+class CurveAnnotationLayout(_LayoutBase):
+    archetype: Literal["curve_annotation"]
+    slots: CurveAnnotationSlots
+
+
+class PipelineLayout(_LayoutBase):
+    archetype: Literal["pipeline"]
+    slots: PipelineSlots
+
+
+class TokenAttentionLayout(_LayoutBase):
+    archetype: Literal["token_attention"]
+    slots: TokenAttentionSlots
+
+
+Layout = Annotated[
+    HeroStatementLayout | CurveAnnotationLayout | PipelineLayout | TokenAttentionLayout,
+    Field(discriminator="archetype"),
+]
+
+
+# ---------------------------------------------------------------------------
 # 场景
 # ---------------------------------------------------------------------------
 
@@ -238,7 +346,7 @@ ANIMATION_TYPES = [
 class Canvas(_Base):
     width: float = Field(gt=0)
     height: float = Field(gt=0)
-    background: str = "#101827"
+    background: str = "#0E1116"
 
 
 class Transition(_Base):
@@ -253,31 +361,27 @@ class Element(_Base):
 
 
 class SceneModel(_Base):
-    dsl_version: Literal["1.0"] = "1.0"
+    dsl_version: Literal["1.0", "1.1"] = "1.1"
     scene_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     duration: float = Field(gt=0)
     canvas: Canvas
-    elements: list[Element] = Field(min_length=1)
+    elements: list[Element] = Field(default_factory=list)
+    layout: Layout | None = None
     animations: list[Animation] = Field(default_factory=list)
     transition: Transition = Field(default_factory=Transition)
     narration_ref: str | None = None
+
+    @field_validator("dsl_version", mode="before")
+    @classmethod
+    def _normalize_version(cls, value: Any) -> Any:
+        """历史 1.0 场景在解析后统一归一化为当前版本。"""
+        return DSL_VERSION if value in (None, "1.0", "1.1") else value
 
 
 # ---------------------------------------------------------------------------
 # 校验入口
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class SceneIssue:
-    """字段路径（例如 elements[0].props.width）与错误信息。"""
-
-    path: str
-    message: str
-
-    def as_dict(self) -> dict[str, str]:
-        return {"path": self.path, "message": self.message}
 
 
 @dataclass
@@ -354,14 +458,51 @@ def _validate_cross(scene: SceneModel) -> list[SceneIssue]:
     return issues
 
 
-def validate_scene(data: Any) -> SceneValidation:
-    """校验 Scene DSL，失败时返回可直接反馈给 LLM 修复的具体字段错误。"""
+def validate_scene(data: Any, *, lint: bool = False) -> SceneValidation:
+    """校验 Scene DSL，失败时返回可直接反馈给 LLM 修复的具体字段错误。
+
+    ``lint=True`` 时追加布局检查（安全区 / 重叠 / 文本溢出 / 字号 / 对比度），
+    供 LLM 修复回路使用；普通用户保存默认只做结构校验，避免轻微重叠阻塞编辑。
+    """
     try:
         scene = SceneModel.model_validate(data)
     except ValidationError as error:
         return SceneValidation(success=False, issues=_issues_from_error(error))
 
     issues: list[SceneIssue] = []
+
+    # layout 是输入侧的便利协议：进入系统时立即物化为确定几何的元素。
+    if scene.layout is not None:
+        from app.services.layouts import materialize_layout
+
+        layout_dict = scene.layout.model_dump(by_alias=True, exclude_none=True)
+        try:
+            elements, default_animations = materialize_layout(layout_dict, scene_title=scene.title)
+        except (KeyError, TypeError, ValueError) as error:
+            return SceneValidation(
+                success=False,
+                issues=[SceneIssue("layout", f"布局原型无法展开：{error}")],
+            )
+        explicit = list(scene.elements)
+        scene.elements = [Element(**element) for element in elements] + explicit
+        if not scene.animations and default_animations:
+            max_end = max((float(a["end"]) for a in default_animations), default=0)
+            if max_end > scene.duration and max_end > 0:
+                factor = max(0.2, scene.duration / max_end)
+                default_animations = [
+                    {
+                        **a,
+                        "start": round(float(a["start"]) * factor, 2),
+                        "end": round(float(a["end"]) * factor, 2),
+                    }
+                    for a in default_animations
+                ]
+            scene.animations = TypeAdapter(list[Animation]).validate_python(default_animations)
+        scene.layout = None
+
+    if not scene.elements:
+        issues.append(SceneIssue("elements", "场景必须至少包含一个元素或一个 layout"))
+
     for i, el in enumerate(scene.elements):
         model = ELEMENT_PROP_MODELS.get(el.type)
         if model is None:
@@ -383,4 +524,13 @@ def validate_scene(data: Any) -> SceneValidation:
     issues.extend(_validate_cross(scene))
     if issues:
         return SceneValidation(success=False, issues=issues)
-    return SceneValidation(success=True, scene=scene.model_dump(by_alias=True, exclude_none=True))
+
+    from app.services.layouts import clamp_to_safe_area, lint_layout
+
+    scene_dict = scene.model_dump(by_alias=True, exclude_none=True)
+    if lint:
+        issues = lint_layout(scene_dict)
+        if issues:
+            return SceneValidation(success=False, issues=issues)
+    scene_dict = clamp_to_safe_area(scene_dict)
+    return SceneValidation(success=True, scene=scene_dict)

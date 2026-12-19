@@ -46,6 +46,7 @@ class ShotOut(_ORM):
     audio_duration: float | None
     voice: str | None
     subtitles: list | None
+    narration_cues: list | None
     updated_at: datetime
 
 

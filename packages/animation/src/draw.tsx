@@ -1,10 +1,47 @@
 import type { ReactElement } from "react";
 
-export const SANS_FONT = "Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif";
-export const MATH_FONT = "'STIX Two Math', 'Times New Roman', 'Songti SC', serif";
+import { FONT } from "./theme";
+
+export const SANS_FONT = FONT.sans;
+export const MATH_FONT = FONT.math;
 
 const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/;
 const WIDE_SYMBOL = /[\u2190-\u21ff\u2200-\u22ff\u27f0-\u27ff]/;
+
+/** Canvas 2D 上下文惰性创建：仅在浏览器 / Remotion 渲染环境可用，SSR 时回退到估算。 */
+let measureCanvas: HTMLCanvasElement | null = null;
+let measureContext: CanvasRenderingContext2D | null = null;
+const measureCache = new Map<string, number>();
+
+/**
+ * 真实字体度量。
+ *
+ * 浏览器 / Remotion 的 headless Chrome 中用 canvas measureText 按实际字体栈测量；
+ * SSR 与 Node 测试环境没有 document，回退到字符类型估算（measureEm）。
+ * 结果按 (字号, 字重, 字体, 文本) 缓存，避免逐帧重复测量。
+ */
+export function measureTextWidth(
+  text: string,
+  fontSize: number,
+  fontWeight: "normal" | "medium" | "bold" = "normal",
+  fontFamily: string = SANS_FONT,
+): number {
+  if (typeof document === "undefined") return measureEm(text) * fontSize;
+  if (!measureContext) {
+    measureCanvas = document.createElement("canvas");
+    measureContext = measureCanvas.getContext("2d");
+  }
+  if (!measureContext) return measureEm(text) * fontSize;
+
+  const key = `${fontSize}|${fontWeight}|${fontFamily}|${text}`;
+  const cached = measureCache.get(key);
+  if (cached !== undefined) return cached;
+
+  measureContext.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  const width = measureContext.measureText(text).width;
+  measureCache.set(key, width);
+  return width;
+}
 
 /** 粗略估算文本宽度（em 倍数）：CJK/全角约 1em，数学符号约 0.8em，其余约 0.55em。 */
 export function measureEm(text: string): number {
@@ -19,26 +56,32 @@ export function measureEm(text: string): number {
 }
 
 /**
- * 按换行符与最大宽度切分文本（宽度按字符类型估算）。
+ * 按换行符与最大宽度切分文本（优先使用真实字体度量，失败时回退到估算）。
  * 公式类文本请勿调用：应保持单行并由组件自动缩小字号。
  */
-export function splitLines(text: string, maxWidth: number, fontSize: number): string[] {
+export function splitLines(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  fontWeight: "normal" | "medium" | "bold" = "normal",
+  fontFamily: string = SANS_FONT,
+): string[] {
   const lines: string[] = [];
-  const maxEm = Math.max(1, maxWidth / fontSize);
+  const widthOf = (value: string) => measureTextWidth(value, fontSize, fontWeight, fontFamily);
   for (const raw of text.split("\n")) {
-    if (measureEm(raw) <= maxEm) {
+    if (widthOf(raw) <= maxWidth) {
       lines.push(raw);
       continue;
     }
     let rest = raw;
-    while (measureEm(rest) > maxEm) {
+    while (widthOf(rest) > maxWidth) {
       // 从最靠右的可断点（标点或空格）断行，找不到则按宽度硬切。
       let cut = -1;
-      let em = 0;
       const chars = [...rest];
+      let acc = "";
       for (let i = 0; i < chars.length; i++) {
-        em += measureEm(chars[i]);
-        if (em > maxEm) {
+        acc += chars[i];
+        if (widthOf(acc) > maxWidth) {
           cut = i;
           break;
         }
@@ -88,16 +131,36 @@ export function MultilineText({
   textAnchor = "start",
   lineHeight = 1.3,
 }: MultilineTextProps): ReactElement {
-  const lines = splitLines(text, maxWidth, fontSize);
+  const lines = splitLines(text, maxWidth, fontSize, fontWeight, fontFamily);
   return (
     <text x={x} y={y} fontSize={fontSize} fill={fill} fontFamily={fontFamily} fontWeight={fontWeight} textAnchor={textAnchor}>
-      {lines.map((line, i) => (
-        <tspan key={i} x={x} dy={i === 0 ? 0 : fontSize * lineHeight}>
-          {line}
-        </tspan>
-      ))}
+      {lines.map((line, i) => {
+        const width = measureTextWidth(line, fontSize, fontWeight, fontFamily);
+        // 实测仍超宽（例如超长英文单词）时，用 textLength 压缩字形，物理上保证不撑破容器。
+        const clamp = width > maxWidth ? { textLength: maxWidth, lengthAdjust: "spacingAndGlyphs" as const } : {};
+        return (
+          <tspan key={i} x={x} dy={i === 0 ? 0 : fontSize * lineHeight} {...clamp}>
+            {line}
+          </tspan>
+        );
+      })}
     </text>
   );
+}
+
+/** 按最大宽度自适应字号（公式等不换行文本使用）。 */
+export function fitFontSize(
+  text: string,
+  maxWidth: number,
+  baseSize: number,
+  minScale = 0.55,
+  fontWeight: "normal" | "medium" | "bold" = "normal",
+  fontFamily: string = SANS_FONT,
+): number {
+  const lines = text.split("\n");
+  const widest = Math.max(...lines.map((line) => measureTextWidth(line, baseSize, fontWeight, fontFamily)), 1);
+  if (widest <= maxWidth) return baseSize;
+  return Math.max(Math.round(baseSize * minScale), Math.floor((maxWidth / widest) * baseSize));
 }
 
 /** 数字格式化：整数不带小数，否则最多两位。 */

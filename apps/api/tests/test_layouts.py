@@ -1,0 +1,246 @@
+from app.schemas.scene import validate_scene
+from app.services.layouts import clamp_to_safe_area, lint_layout, materialize_layout
+
+
+def _scene(layout: dict, *, animations: list | None = None, elements: list | None = None) -> dict:
+    return {
+        "scene_id": "shot_layout",
+        "title": "测试标题",
+        "duration": 8,
+        "canvas": {"width": 1080, "height": 1920, "background": "#0E1116"},
+        "elements": elements or [],
+        "layout": layout,
+        "animations": animations or [],
+        "transition": {"type": "fade", "duration": 0.4},
+        "narration_ref": "shot_layout",
+    }
+
+
+def test_hero_statement_materializes_and_drops_layout() -> None:
+    scene = _scene(
+        {
+            "archetype": "hero_statement",
+            "slots": {
+                "kicker": "核心结论",
+                "headline": "梯度下降的本质是往低处走",
+                "sub": "沿负梯度更新参数",
+            },
+        }
+    )
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    materialized = result.scene
+    assert materialized is not None
+    assert "layout" not in materialized
+    ids = [element["id"] for element in materialized["elements"]]
+    assert ids == ["title", "kicker", "headline", "rule", "sub"]
+    assert materialized["animations"], "layout-only 场景应使用原型默认动画"
+
+
+def test_default_layout_animations_are_scaled_to_short_duration() -> None:
+    scene = _scene(
+        {
+            "archetype": "hero_statement",
+            "slots": {"headline": "短镜头"},
+        }
+    )
+    scene["duration"] = 1.2
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    assert all(animation["end"] <= 1.2 + 1e-6 for animation in result.scene["animations"])
+
+
+def test_curve_annotation_places_annotation_near_point() -> None:
+    scene = _scene(
+        {
+            "archetype": "curve_annotation",
+            "slots": {
+                "title": "为什么 loss 降不下去",
+                "chart": {
+                    "points": [{"x": -2, "y": 4}, {"x": 0, "y": 0.4}, {"x": 2, "y": 4}],
+                    "xMin": -2,
+                    "xMax": 2,
+                    "yMin": 0,
+                    "yMax": 5,
+                    "xLabel": "θ",
+                    "yLabel": "J(θ)",
+                },
+                "annotation": {"at": {"x": 0, "y": 0.4}, "text": "卡住了？"},
+                "formula": "θ ← θ − η · ∇J(θ)",
+                "caption": "学习率太大会震荡",
+            },
+        }
+    )
+    result = validate_scene(scene, lint=True)
+    assert result.success, result.issue_lines()
+    elements = {element["id"]: element for element in result.scene["elements"]}
+    assert {
+        "title",
+        "axes",
+        "curve",
+        "marker",
+        "annotation",
+        "annotation_arrow",
+        "formula",
+        "caption",
+    } <= set(elements)
+    annotation = elements["annotation"]["props"]
+    arrow = elements["annotation_arrow"]["props"]
+    marker = elements["marker"]["props"]
+    # 注释在数据点上方，箭头从注释底部指向 marker 中心。
+    assert annotation["y"] + annotation["height"] <= marker["y"]
+    assert arrow["y1"] == annotation["y"] + annotation["height"]
+    assert abs(arrow["x2"] - (marker["x"] + 12)) < 0.01
+
+
+def test_pipeline_builds_vertical_flow() -> None:
+    scene = _scene(
+        {
+            "archetype": "pipeline",
+            "slots": {
+                "title": "迭代流程",
+                "steps": [
+                    {"label": "计算梯度", "detail": "∇J(θ)"},
+                    {"label": "更新参数", "detail": "θ ← θ − η∇J(θ)"},
+                    {"label": "判断收敛"},
+                ],
+                "note": "循环直到收敛",
+            },
+        }
+    )
+    result = validate_scene(scene, lint=True)
+    assert result.success, result.issue_lines()
+    flow = next(e for e in result.scene["elements"] if e["id"] == "flow")
+    assert len(flow["props"]["nodes"]) == 3
+    assert [edge["from"] for edge in flow["props"]["edges"]] == ["step_1", "step_2"]
+
+
+def test_token_attention_builds_chips_and_arcs() -> None:
+    scene = _scene(
+        {
+            "archetype": "token_attention",
+            "slots": {
+                "title": "注意力",
+                "tokens": [
+                    {"text": "梯度", "weight": 0.9},
+                    {"text": "学习率", "weight": 0.6},
+                    {"text": "损失", "weight": 0.4},
+                ],
+                "focus": 0,
+                "note": "权重决定贡献",
+            },
+        }
+    )
+    result = validate_scene(scene, lint=True)
+    assert result.success, result.issue_lines()
+    ids = [element["id"] for element in result.scene["elements"]]
+    assert ids[:1] == ["title"]
+    assert "token_1" in ids and "token_2" in ids and "token_3" in ids
+    assert "focus" in ids
+    # focus=0 时只为其余两个 token 生成注意力弧线。
+    assert "attn_2" in ids and "attn_3" in ids and "attn_1" not in ids
+
+
+def test_token_attention_rejects_out_of_range_focus() -> None:
+    scene = _scene(
+        {
+            "archetype": "token_attention",
+            "slots": {
+                "title": "注意力",
+                "tokens": [{"text": "a"}, {"text": "b"}],
+                "focus": 2,
+            },
+        }
+    )
+    result = validate_scene(scene)
+    assert not result.success
+    assert any("focus" in issue.message for issue in result.issues)
+
+
+def test_layout_lint_reports_out_of_bounds_and_overlap() -> None:
+    scene = {
+        "scene_id": "shot_bad",
+        "title": "坏布局",
+        "duration": 5,
+        "canvas": {"width": 1080, "height": 1920, "background": "#0E1116"},
+        "elements": [
+            {
+                "id": "title",
+                "type": "text",
+                "props": {"x": 80, "y": 220, "width": 920, "height": 90, "text": "标题"},
+            },
+            {
+                "id": "bad",
+                "type": "text",
+                "props": {"x": 900, "y": 1500, "width": 400, "height": 200, "text": "越界"},
+            },
+            {
+                "id": "overlap",
+                "type": "text",
+                "props": {"x": 100, "y": 230, "width": 300, "height": 80, "text": "重叠"},
+            },
+        ],
+        "animations": [],
+        "transition": {"type": "none", "duration": 0},
+    }
+    issues = lint_layout(scene)
+    paths = {issue.path for issue in issues}
+    assert "elements[1].props" in paths
+    assert "elements[2].props" in paths
+
+
+def test_validate_scene_lint_is_opt_in_and_clamps_when_off() -> None:
+    scene = {
+        "scene_id": "shot_bounds",
+        "title": "越界",
+        "duration": 5,
+        "canvas": {"width": 1080, "height": 1920, "background": "#0E1116"},
+        "elements": [
+            {
+                "id": "title",
+                "type": "text",
+                "props": {"x": -200, "y": 1800, "width": 920, "height": 90, "text": "标题"},
+            }
+        ],
+        "animations": [],
+        "transition": {"type": "none", "duration": 0},
+    }
+    strict = validate_scene(scene, lint=True)
+    assert not strict.success
+    assert any("越出安全区" in issue.message for issue in strict.issues)
+
+    lenient = validate_scene(scene)
+    assert lenient.success, lenient.issue_lines()
+    props = lenient.scene["elements"][0]["props"]
+    assert props["x"] >= 60 and props["y"] >= 140
+
+
+def test_clamp_to_safe_area_pulls_elements_back() -> None:
+    scene = {
+        "elements": [
+            {
+                "id": "a",
+                "type": "text",
+                "props": {"x": -100, "y": 1800, "width": 500, "height": 200},
+            },
+            {
+                "id": "b",
+                "type": "arrow",
+                "props": {"x": -50, "y": -50, "x1": -50, "y1": -50, "x2": 1200, "y2": 2000},
+            },
+        ]
+    }
+    clamped = clamp_to_safe_area(scene)
+    a = clamped["elements"][0]["props"]
+    b = clamped["elements"][1]["props"]
+    assert a["x"] >= 60 and a["y"] >= 140
+    assert a["x"] + a["width"] <= 1020 and a["y"] + a["height"] <= 1480
+    assert 60 <= b["x1"] <= 1020 and 60 <= b["x2"] <= 1020
+    assert 140 <= b["y1"] <= 1480 and 140 <= b["y2"] <= 1480
+
+
+def test_materialize_layout_rejects_unknown_archetype() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        materialize_layout({"archetype": "hologram", "slots": {}}, scene_title="x")

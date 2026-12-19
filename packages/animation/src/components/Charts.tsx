@@ -1,5 +1,6 @@
 import type { ElementComponent } from "../registry";
 import { SANS_FONT, formatNumber, makeScaler, niceStep, smoothPath, tickValues } from "../draw";
+import { TYPE } from "../theme";
 
 /** 坐标系组件（DSL type: `coordinate_system`）：网格 + 轴 + 「整」刻度。 */
 export const CoordinateSystem: ElementComponent<"coordinate_system"> = ({ element, state }) => {
@@ -19,7 +20,7 @@ export const CoordinateSystem: ElementComponent<"coordinate_system"> = ({ elemen
 
   const xAxisY = props.yMin < 0 && props.yMax > 0 ? sy(0) : h;
   const yAxisX = props.xMin < 0 && props.xMax > 0 ? sx(0) : 0;
-  const tickFont = Math.max(18, Math.min(28, Math.round(h * 0.035)));
+  const tickFont = Math.max(TYPE.tick, Math.min(TYPE.caption, Math.round(h * 0.03)));
 
   // 标签过密时隔一个显示。
   const xLabelEvery = xTicks.length > 1 && w / (xTicks.length - 1) < tickFont * 3.2 ? 2 : 1;
@@ -115,7 +116,7 @@ export const FunctionCurve: ElementComponent<"function_curve"> = ({ element, sta
         fill="none"
       />
       {props.label ? (
-        <text x={pts[0][0]} y={pts[0][1] - 16} fontSize={28} fill={stroke} fontFamily={SANS_FONT}>
+        <text x={pts[0][0]} y={pts[0][1] - 16} fontSize={TYPE.body} fill={stroke} fontFamily={SANS_FONT}>
           {props.label}
         </text>
       ) : null}

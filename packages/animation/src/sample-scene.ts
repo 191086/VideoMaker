@@ -9,7 +9,7 @@ const rawScene: SceneInput = {
   canvas: {
     width: 1080,
     height: 1920,
-    background: "#101827",
+    background: "#0E1116",
   },
   elements: [
     {

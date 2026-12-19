@@ -31,14 +31,22 @@ SCRIPT_SYSTEM = (
 SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），用于渲染为竖屏动画。
 
 硬性规则：
-1. 画布固定 1080×1920（竖屏 9:16）。安全区：标题区 y 200~330；主体内容区 y 360~1480；字幕区 y 1520~1760 必须留空，不要放任何元素；左右留白 ≥ 60px。
-2. 必须有一个 id 为 "title" 的 text 元素作为镜头标题（y≈220，fontSize 52~60，fontWeight bold）。
-3. 元素 id 使用小写 snake_case，不可重复；每个动画的 target 必须是存在的元素 id。
-4. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration；canvas 填 {width:1080, height:1920, background:"#0E1116"}——全片所有镜头统一使用该深色背景，不要使用其他颜色或渐变。
-5. 所有动画 start < end ≤ duration。让画面逐步呈现：用 draw 画曲线/箭头/流程图/柱状图，用 fade_in 出现文本，用 move 让点沿曲线移动（首尾相接的多个 move 可链式衔接），用 text_change 展示参数值的更新。避免所有元素一开始就全部出现。
-6. 元素数量 3~8 个，信息密度适中，不要堆叠遮挡。公式使用 Unicode 数学符号纯文本，不要使用 LaTeX。
-7. 与分镜的 narration / visual 内容一致，技术内容必须准确（公式、数值、方向）；符号沿用 narration / visual 中已出现的记号，不要混用 J 与 L。
-8. coordinate_system 底部约 60px 是 x 轴刻度标签区，不要把其他元素放在该区域内或紧贴其下；公式、说明文字请与坐标系保持至少 80px 间距。
+1. 画布固定 1080×1920（竖屏 9:16），canvas 填 {width:1080, height:1920, background:"#0E1116"}——全片统一深色背景，不要使用其他颜色或渐变。
+2. 优先使用 layout 原型：输出 {archetype, slots}，只填内容，不要输出任何坐标、字号、位置或尺寸。几何由渲染器计算，模型不需要也不应该猜坐标。
+   可用原型：
+   - hero_statement：一句核心结论 / 反直觉事实。slots: kicker?(可选), headline(必填), sub?(可选)。
+   - curve_annotation：函数曲线 + 一个关键数据点的注释。slots: title, chart:{points:[{x,y}], xMin,xMax,yMin,yMax, xLabel?,yLabel?}, annotation:{at:{x,y}, text}, formula?, caption?。
+   - pipeline：多步骤流程 / 迭代闭环。slots: title, steps:[{label, detail?}](2~6 个), note?。
+   - token_attention：token / 序列之间的注意力或关联。slots: title, tokens:[{text, weight?}](2~8 个), focus?, note?。
+3. 动画 target 必须使用原型提供的元素 id（见下方目录）。不写 animations 时渲染器会使用默认动画；如需自定义，只写必要的动画，不要凭空创造 id。
+4. 只有当四个原型都无法表达画面时，才使用 elements 绝对坐标（escape hatch）。此时必须遵守：
+   - 安全区：标题区 y 200~330；主体内容区 y 360~1480；字幕区 y 1520~1760 必须留空；左右留白 ≥ 60px。
+   - 必须有 id 为 "title" 的 text 元素作为镜头标题（y≈220，fontSize 52~60，fontWeight bold）。
+   - 元素 id 使用小写 snake_case，不可重复；每个动画的 target 必须存在；元素数量 3~8 个，不要堆叠遮挡。
+   - coordinate_system 底部约 60px 是 x 轴刻度标签区，不要把其他元素放在该区域内或紧贴其下；公式、说明文字与坐标系保持至少 80px 间距。
+5. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration。
+6. 所有动画 start < end ≤ duration。让画面逐步呈现：用 draw 画曲线/箭头/流程图/柱状图，用 fade_in 出现文本，用 move 让点沿曲线移动，用 text_change 展示参数值更新。避免所有元素一开始就全部出现。
+7. 与分镜的 narration / visual 内容一致，技术内容必须准确（公式、数值、方向）；符号沿用 narration / visual 中已出现的记号，不要混用 J 与 L。公式使用 Unicode 数学符号纯文本，不要使用 LaTeX。
 
 """
 
@@ -49,7 +57,8 @@ SCENE_SYSTEM = (
     + dsl_reference()
     + (
         "\n\n输出：完整的 Scene JSON 对象，结构为 "
-        "{dsl_version, scene_id, title, duration, canvas:{width,height,background}, elements:[{id,type,props}], "
+        "{dsl_version, scene_id, title, duration, canvas:{width,height,background}, "
+        "layout:{archetype,slots}（优先）, elements:[{id,type,props}]（escape hatch，可为空）, "
         "animations:[...], transition:{type,duration}, narration_ref}。"
     )
 )
@@ -57,6 +66,8 @@ SCENE_SYSTEM = (
 EDIT_SYSTEM = (
     ROLE + "\n\n任务：根据用户的自然语言指令修改给定的 Scene DSL。\n"
     "只做指令要求的变化，其余元素、动画保持不变；保持所有硬性规则（安全区、id 唯一、动画引用有效、end ≤ duration）。\n"
+    "场景中的元素可能是由 layout 原型物化而来的：优先修改元素的文字、颜色、可见性等语义内容；"
+    "如果指令要求更换布局，输出新的 layout 并清空 elements，让渲染器重新计算几何。\n"
     "如果指令涉及新增元素，优先使用已有元素类型并遵循 props 规范。\n"
     "除非用户明确要求更改背景，canvas.background 保持原值（全片统一为 #0E1116）。\n"
     "输出：修改后的完整 Scene JSON 对象。\n\n" + dsl_reference()

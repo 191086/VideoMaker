@@ -9,7 +9,7 @@ import { z } from "zod";
  * - Python 侧（apps/api/app/schemas/scene.py）维护等价校验模型，修改本文件时必须同步。
  * - 修改 Schema 时必须同步提升 DSL_VERSION，并保持向后兼容或提供迁移。
  */
-export const DSL_VERSION = "1.0" as const;
+export const DSL_VERSION = "1.1" as const;
 
 const num = z.number();
 const positive = z.number().positive();
@@ -17,6 +17,7 @@ const color = z.string().min(1);
 const opacity = z.number().min(0).max(1);
 const fontWeight = z.enum(["normal", "medium", "bold"]);
 const align = z.enum(["left", "center", "right"]);
+const valign = z.enum(["top", "middle", "bottom"]);
 
 const xy = z.object({ x: num, y: num });
 
@@ -36,6 +37,8 @@ const baseProps = z.object({
   fontWeight: fontWeight.optional(),
   color: color.optional(),
   align: align.optional(),
+  /** 盒内文本垂直对齐；缺省 top（首行基线在 y + fontSize）。 */
+  valign: valign.optional(),
   radius: num.optional(),
 });
 
@@ -156,6 +159,108 @@ export type ElementOf<T extends ElementType> = Extract<SceneElement, { type: T }
 export type ElementProps<T extends ElementType = ElementType> = ElementOf<T>["props"];
 
 // ---------------------------------------------------------------------------
+// 布局原型（Layout Archetype）
+// ---------------------------------------------------------------------------
+
+/**
+ * 布局原型：LLM 只选择原型并填写内容槽位，几何由渲染器的原型实现计算。
+ * 这是把「猜坐标」从 LLM 手里收回代码的主要手段；elements 绝对坐标保留为 escape hatch。
+ */
+export const LAYOUT_ARCHETYPES = ["hero_statement", "curve_annotation", "pipeline", "token_attention"] as const;
+export type LayoutArchetype = (typeof LAYOUT_ARCHETYPES)[number];
+
+const heroStatementSlots = z.object({
+  kicker: z.string().optional(),
+  headline: z.string().min(1),
+  sub: z.string().optional(),
+});
+
+const curveAnnotationSlots = z.object({
+  title: z.string().min(1),
+  chart: z.object({
+    points: z.array(xy).min(2),
+    xMin: num,
+    xMax: num,
+    yMin: num,
+    yMax: num,
+    xLabel: z.string().optional(),
+    yLabel: z.string().optional(),
+    smooth: z.boolean().default(true),
+    areaFill: z.boolean().default(true),
+  }),
+  annotation: z.object({ at: xy, text: z.string().min(1) }),
+  formula: z.string().optional(),
+  caption: z.string().optional(),
+});
+
+const pipelineSlots = z.object({
+  title: z.string().min(1),
+  steps: z.array(z.object({ label: z.string().min(1), detail: z.string().optional() })).min(2).max(6),
+  note: z.string().optional(),
+});
+
+const tokenAttentionSlots = z.object({
+  title: z.string().min(1),
+  tokens: z
+    .array(z.object({ text: z.string().min(1), weight: z.number().min(0).max(1).optional() }))
+    .min(2)
+    .max(8),
+  focus: z.number().int().min(0).optional(),
+  note: z.string().optional(),
+});
+
+export const layoutSchema = z.discriminatedUnion("archetype", [
+  z.object({ archetype: z.literal("hero_statement"), slots: heroStatementSlots }),
+  z.object({ archetype: z.literal("curve_annotation"), slots: curveAnnotationSlots }),
+  z.object({ archetype: z.literal("pipeline"), slots: pipelineSlots }),
+  z.object({ archetype: z.literal("token_attention"), slots: tokenAttentionSlots }),
+]);
+
+export type SceneLayout = z.output<typeof layoutSchema>;
+export type SceneLayoutInput = z.input<typeof layoutSchema>;
+
+/**
+ * 原型会生成的元素 id（用于动画 target 的交叉校验）。
+ * 可选槽位存在时才生成对应元素；动画 target 允许引用这些 id。
+ */
+export function layoutElementIds(layout: SceneLayout | undefined): string[] {
+  if (!layout) return [];
+  switch (layout.archetype) {
+    case "hero_statement":
+      return [
+        "title",
+        ...(layout.slots.kicker ? ["kicker"] : []),
+        "headline",
+        ...(layout.slots.sub ? ["rule", "sub"] : []),
+      ];
+    case "curve_annotation":
+      return [
+        "title",
+        "axes",
+        "curve",
+        "marker",
+        "annotation",
+        "annotation_arrow",
+        ...(layout.slots.formula ? ["formula"] : []),
+        ...(layout.slots.caption ? ["caption"] : []),
+      ];
+    case "pipeline":
+      return ["title", "flow", ...(layout.slots.note ? ["note"] : [])];
+    case "token_attention": {
+      const n = layout.slots.tokens.length;
+      const focus = layout.slots.focus ?? 0;
+      return [
+        "title",
+        ...Array.from({ length: n }, (_, i) => `token_${i + 1}`),
+        "focus",
+        ...Array.from({ length: n }, (_, i) => (i === focus ? [] : [`attn_${i + 1}`])).flat(),
+        ...(layout.slots.note ? ["note"] : []),
+      ];
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 动画（Animation）
 // ---------------------------------------------------------------------------
 
@@ -215,7 +320,8 @@ export const transitionSchema = z.object({
 
 export const sceneSchema = z
   .object({
-    dsl_version: z.literal(DSL_VERSION).default(DSL_VERSION),
+    // 兼容历史场景的 1.0；解析后统一归一化为当前版本。
+    dsl_version: z.enum(["1.0", "1.1"]).default(DSL_VERSION).transform(() => DSL_VERSION),
     scene_id: z.string().min(1),
     title: z.string().min(1),
     /** 场景时长（秒）。 */
@@ -223,21 +329,46 @@ export const sceneSchema = z
     canvas: z.object({
       width: positive,
       height: positive,
-      background: color.default("#101827"),
+      background: color.default("#0E1116"),
     }),
-    elements: z.array(elementSchema).min(1),
+    /** 绝对坐标元素。layout 存在时可为空；两者至少要有一个。 */
+    elements: z.array(elementSchema).default([]),
+    /** 布局原型：LLM 只填内容，几何由渲染器计算。 */
+    layout: layoutSchema.optional(),
     animations: z.array(animationSchema).default([]),
     transition: transitionSchema.default({ type: "none", duration: 0 }),
     /** 关联的旁白/分镜 id。 */
     narration_ref: z.string().optional(),
   })
   .superRefine((scene, ctx) => {
+    if (scene.elements.length === 0 && !scene.layout) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["elements"], message: "场景必须至少包含一个元素或一个 layout" });
+    }
+    if (
+      scene.layout?.archetype === "token_attention" &&
+      scene.layout.slots.focus !== undefined &&
+      scene.layout.slots.focus >= scene.layout.slots.tokens.length
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["layout", "slots", "focus"],
+        message: `focus 必须小于 tokens 数量（${scene.layout.slots.tokens.length}）`,
+      });
+    }
     const ids = new Set<string>();
+    const layoutIds = new Set(layoutElementIds(scene.layout));
     for (const [i, el] of scene.elements.entries()) {
       if (ids.has(el.id)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["elements", i, "id"], message: `元素 id 重复："${el.id}"` });
       }
       ids.add(el.id);
+      if (layoutIds.has(el.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["elements", i, "id"],
+          message: `元素 id "${el.id}" 与 layout 生成的元素冲突`,
+        });
+      }
       if (el.type === "flowchart") {
         const nodeIds = new Set(el.props.nodes.map((n) => n.id));
         for (const [j, edge] of el.props.edges.entries()) {
@@ -254,7 +385,7 @@ export const sceneSchema = z
       }
     }
     for (const [i, anim] of scene.animations.entries()) {
-      if (!ids.has(anim.target)) {
+      if (!ids.has(anim.target) && !layoutIds.has(anim.target)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["animations", i, "target"], message: `动画目标 "${anim.target}" 不存在` });
       }
       if (anim.end > scene.duration) {

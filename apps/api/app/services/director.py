@@ -38,7 +38,7 @@ def _normalize_scene(raw: dict, *, shot_id: str, shot_title: str, duration: floa
     canvas = dict(scene.get("canvas") or {})
     canvas["width"] = CANVAS_WIDTH
     canvas["height"] = CANVAS_HEIGHT
-    canvas.setdefault("background", "#101827")
+    canvas.setdefault("background", "#0E1116")
     scene["canvas"] = canvas
 
     max_end = max(
@@ -162,7 +162,7 @@ class Director:
             candidate = _normalize_scene(
                 raw, shot_id=shot["id"], shot_title=shot["title"], duration=shot["duration"]
             )
-            validation = validate_scene(candidate)
+            validation = validate_scene(candidate, lint=True)
             if validation.success and validation.scene is not None:
                 return SceneGenResult(scene=validation.scene, attempts=attempt)
             last_issues = validation.issues

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { translateElement, type Point, type SubtitleCue } from "@videomaker/animation";
-import { parseScene, type Scene, type SceneInput, type SceneIssue } from "@videomaker/scene-dsl";
+import { translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
+import { parseScene, type Scene, type SceneIssue } from "@videomaker/scene-dsl";
 import { ApiError, api } from "@/lib/api";
 import { useHistory, useUndoShortcuts } from "@/lib/history";
 import type { ProjectDetail, RenderJob, Shot } from "@/lib/types";
@@ -170,15 +170,17 @@ export function Workbench({ projectId }: { projectId: string }) {
   );
 
   const mutateScene = useCallback(
-    (mutate: (scene: SceneInput) => unknown) => {
+    (mutate: (scene: Scene) => unknown) => {
       if (!selectedShot?.scene) return;
-      const candidate = mutate(selectedShot.scene as unknown as SceneInput);
+      const candidate = mutate(selectedShot.scene);
       const result = parseScene(candidate);
       if (!result.success) {
         setSceneIssues(result.issues);
         return;
       }
-      setSceneIssues([]);
+      // 结构校验通过后，再跑一遍布局 lint（安全区 / 重叠 / 文本溢出 / 对比度）。
+      // 这里只提示不阻塞：用户仍可保存，渲染前 SceneRenderer 还会做安全区钳制。
+      setSceneIssues(validateLayout(result.data));
       commitScene(result.data);
     },
     [commitScene, selectedShot],

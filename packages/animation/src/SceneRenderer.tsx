@@ -1,9 +1,10 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { Scene } from "@videomaker/scene-dsl";
 import type { Point } from "./edit";
 import { elementBounds, getElementComponent } from "./registry";
+import { resolveSceneForRender } from "./layouts";
 import { resolveElementState } from "./state";
-import { SubtitleLayer, type SubtitleCue } from "./subtitles";
+import { SubtitleLayer, type SubtitleCue, type WordCue } from "./subtitles";
 
 export interface SceneRendererProps {
   scene: Scene;
@@ -15,6 +16,8 @@ export interface SceneRendererProps {
   className?: string;
   /** 可选：字幕条目，渲染在底部安全区。 */
   subtitles?: SubtitleCue[];
+  /** 可选：edge-tts 词级时间戳，供后续动画锚点使用（当前仅透传）。 */
+  narrationCues?: WordCue[];
   /** 可选（仅编辑器使用）：当前选中元素 id，绘制选框。 */
   selectedElementId?: string;
   /** 可选（仅编辑器使用）：点击元素回调。 */
@@ -62,7 +65,10 @@ export function SceneRenderer({
   onElementDragStart,
   onElementDragEnd,
 }: SceneRendererProps) {
-  const { canvas } = scene;
+  // 渲染前归一化：layout 展开 + 安全区钳制。服务端通常已物化，这里主要处理
+  // 直接渲染 layout-only 场景的情况，并兜底修正历史绝对坐标场景。
+  const effectiveScene = useMemo(() => resolveSceneForRender(scene), [scene]);
+  const { canvas } = effectiveScene;
   const interactive = typeof onElementClick === "function";
   const draggable = interactive && typeof onElementDragEnd === "function";
 
@@ -150,9 +156,9 @@ export function SceneRenderer({
       }}
       onDragStart={draggable ? (event) => event.preventDefault() : undefined}
     >
-      {scene.elements.map((element) => {
+      {effectiveScene.elements.map((element) => {
         const Component = getElementComponent(element.type);
-        const animations = scene.animations.filter((anim) => anim.target === element.id);
+        const animations = effectiveScene.animations.filter((anim) => anim.target === element.id);
         const state = resolveElementState(element, animations, time);
         const bounds = elementBounds(element);
         const isDragging = dragging?.id === element.id;
@@ -168,6 +174,8 @@ export function SceneRenderer({
         const selected = selectedElementId === element.id;
         const isArrow = element.type === "arrow";
         const endpoints = isArrow ? element.props : null;
+        // layout 生成的元素不在原始 scene.elements 中，不能拖动落盘（语义编辑留给 slots）。
+        const editable = scene.elements.some((item) => item.id === element.id);
         // 盒状元素的局部原点就是左上角；arrow 在局部坐标系里仍按画布绝对坐标绘制，选框要按包围盒定位。
         const frameX = isArrow ? bounds.x - 6 : -6;
         const frameY = isArrow ? bounds.y - 6 : -6;
@@ -180,11 +188,11 @@ export function SceneRenderer({
             transform={transform}
             opacity={state.opacity}
             onClick={interactive ? () => handleClick(element.id) : undefined}
-            onPointerDown={draggable ? (event) => handlePointerDown(event, element.id) : undefined}
-            onPointerMove={draggable ? handlePointerMove : undefined}
-            onPointerUp={draggable ? handlePointerEnd : undefined}
-            onPointerCancel={draggable ? handlePointerEnd : undefined}
-            style={interactive ? { cursor: isDragging ? "grabbing" : draggable ? "grab" : "pointer" } : undefined}
+            onPointerDown={draggable && editable ? (event) => handlePointerDown(event, element.id) : undefined}
+            onPointerMove={draggable && editable ? handlePointerMove : undefined}
+            onPointerUp={draggable && editable ? handlePointerEnd : undefined}
+            onPointerCancel={draggable && editable ? handlePointerEnd : undefined}
+            style={interactive ? { cursor: isDragging ? "grabbing" : draggable && editable ? "grab" : "pointer" } : undefined}
           >
             {Component ? (
               <Component element={element} state={state} time={time} />
@@ -195,7 +203,7 @@ export function SceneRenderer({
               </text>
             )}
             {/* 选中后整个包围盒可命中，细线 / 空心元素也能从任意位置起拖。 */}
-            {draggable && selected && !isArrow ? (
+            {draggable && editable && selected && !isArrow ? (
               <rect x={frameX} y={frameY} width={frameWidth} height={frameHeight} fill="transparent" pointerEvents="all" />
             ) : null}
             {/* 箭头：沿走向放一条透明宽命中带，点线附近即可选中 / 起拖。 */}

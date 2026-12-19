@@ -98,6 +98,8 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 
 最小示例与字段说明见 `packages/scene-dsl/src/schema.ts`（TS，前端与渲染引擎的事实来源）与 `apps/api/app/schemas/scene.py`（Python 校验镜像）。校验入口：`parseScene()` / `validate_scene()`，失败时返回 `[{ path, message }]`。
 
+**布局原型优先**：`Scene DSL 1.1` 起支持 `layout` 字段。LLM 只选择原型（`hero_statement` / `curve_annotation` / `pipeline` / `token_attention`）并填写内容槽位，坐标、字号、间距、注释落点由 `packages/animation` 的原型实现计算；服务端在 LLM 输出进入系统时物化为元素并跑布局 lint（安全区 / 重叠 / 文本溢出 / 字号 / 对比度），失败时复用 `[{ path, message }]` 回传修复。旧的绝对坐标 `elements` 保留为 escape hatch。
+
 可用元素：`text` `formula` `bounding_box` `shape` `arrow` `coordinate_system` `function_curve` `flowchart` `bar_chart` `matrix` `image`；动画：`move` `scale` `fade_in` `fade_out` `highlight` `draw` `text_change`。
 
 ```json
@@ -105,10 +107,11 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
   "scene_id": "shot_001",
   "title": "IoU 基本原理",
   "duration": 8,
-  "canvas": { "width": 1080, "height": 1920 },
-  "elements": [
-    { "id": "box_a", "type": "bounding_box", "props": { "x": 200, "y": 400, "width": 300, "height": 300 } }
-  ],
-  "animations": [{ "type": "fade_in", "target": "box_a", "start": 0, "end": 0.8 }]
+  "canvas": { "width": 1080, "height": 1920, "background": "#0E1116" },
+  "layout": {
+    "archetype": "hero_statement",
+    "slots": { "headline": "IoU 越大，检测框越准", "sub": "交并比 = 交集面积 / 并集面积" }
+  },
+  "elements": []
 }
 ```

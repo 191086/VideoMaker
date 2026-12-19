@@ -1,5 +1,6 @@
 import type { ElementComponent } from "../registry";
 import { SANS_FONT } from "../draw";
+import { TYPE } from "../theme";
 
 /** 图片组件（DSL type: `image`），src 为绝对 URL。 */
 export const ImageElement: ElementComponent<"image"> = ({ element }) => {
@@ -16,7 +17,7 @@ export const ImageElement: ElementComponent<"image"> = ({ element }) => {
         preserveAspectRatio={props.fit === "cover" ? "xMidYMid slice" : "xMidYMid meet"}
       />
       {props.label ? (
-        <text x={0} y={-12} fontSize={26} fill={props.color ?? "#E5E7EB"} fontFamily={SANS_FONT}>
+        <text x={0} y={-12} fontSize={TYPE.caption} fill={props.color ?? "#E5E7EB"} fontFamily={SANS_FONT}>
           {props.label}
         </text>
       ) : null}

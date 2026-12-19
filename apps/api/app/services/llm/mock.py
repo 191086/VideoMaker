@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import re
 
-CANVAS = {"width": 1080, "height": 1920, "background": "#101827"}
+CANVAS = {"width": 1080, "height": 1920, "background": "#0E1116"}
 
 _CURVE_POINTS = [
     {"x": -5, "y": 15.4},
@@ -22,13 +22,6 @@ _CURVE_POINTS = [
     {"x": 3, "y": 5.8},
     {"x": 4, "y": 10.0},
     {"x": 5, "y": 15.4},
-]
-# 曲线盒：x∈[-5,5] → [120, 960]，y∈[0,16] → [1220, 400]
-_POINT_STOPS = [
-    (4.0, 858, 689),
-    (2.0, 690, 1058),
-    (0.5, 564, 1174),
-    (0.0, 522, 1181),
 ]
 
 
@@ -44,81 +37,64 @@ def _scale(animations: list[dict], factor: float) -> list[dict]:
     return out
 
 
-def _curve_scene(shot: dict, factor: float) -> dict:
-    animations = [
-        {"type": "fade_in", "target": "title", "start": 0, "end": 0.5, "easing": "ease_out"},
-        {"type": "draw", "target": "axes", "start": 0.3, "end": 1.0, "easing": "ease_out"},
-        {"type": "draw", "target": "curve", "start": 0.8, "end": 2.2, "easing": "ease_in_out"},
-        {"type": "fade_in", "target": "point", "start": 2.0, "end": 2.5, "easing": "ease_out"},
-        {
-            "type": "move",
-            "target": "point",
-            "start": 2.5,
-            "end": 3.8,
-            "to": {"x": 690, "y": 1058},
-            "easing": "ease_in_out",
-        },
-        {
-            "type": "move",
-            "target": "point",
-            "start": 3.8,
-            "end": 5.1,
-            "to": {"x": 564, "y": 1174},
-            "easing": "ease_in_out",
-        },
-        {
-            "type": "move",
-            "target": "point",
-            "start": 5.1,
-            "end": 6.4,
-            "to": {"x": 522, "y": 1181},
-            "easing": "ease_in_out",
-        },
-        {"type": "fade_in", "target": "formula", "start": 1.2, "end": 2.0, "easing": "ease_out"},
-        {"type": "fade_in", "target": "theta", "start": 2.0, "end": 2.6, "easing": "ease_out"},
-        {
-            "type": "text_change",
-            "target": "theta",
-            "start": 2.5,
-            "end": 6.4,
-            "easing": "linear",
-            "steps": [
-                {"time": 2.5, "text": "θ₀ = 4.0"},
-                {"time": 3.8, "text": "θ₁ = 2.0"},
-                {"time": 5.1, "text": "θ₂ = 0.5"},
-                {"time": 6.4, "text": "θ₃ ≈ 0.0  → 收敛"},
-            ],
-        },
-        {"type": "highlight", "target": "point", "start": 6.4, "end": 7.4, "easing": "ease_in_out"},
-    ]
-    x0, y0 = _POINT_STOPS[0][1], _POINT_STOPS[0][2]
+def _layout_hero(shot: dict, factor: float) -> dict:
     return {
         "scene_id": shot["id"],
         "title": shot["title"],
         "duration": shot["duration"],
         "canvas": dict(CANVAS),
-        "elements": [
-            {
-                "id": "title",
-                "type": "text",
-                "props": {
-                    "x": 80,
-                    "y": 220,
-                    "width": 920,
-                    "height": 90,
-                    "text": shot["title"],
-                    "fontSize": 56,
-                    "fontWeight": "bold",
-                },
+        "layout": {
+            "archetype": "hero_statement",
+            "slots": {
+                "kicker": "核心结论",
+                "headline": "梯度下降的本质，是沿损失曲面往低处走",
+                "sub": "每一步都沿着负梯度方向更新参数，直到损失不再明显下降。",
             },
-            {
-                "id": "axes",
-                "type": "coordinate_system",
-                "props": {
-                    "x": 120,
-                    "y": 400,
-                    "width": 840,
-                    "height": 820,
+        },
+        "elements": [],
+        "animations": _scale(
+            [
+                {
+                    "type": "fade_in",
+                    "target": "title",
+                    "start": 0,
+                    "end": 0.5,
+                    "easing": "ease_out",
+                },
+                {
+                    "type": "fade_in",
+                    "target": "headline",
+                    "start": 0.2,
+                    "end": 1.0,
+                    "easing": "ease_out",
+                },
+                {
+                    "type": "fade_in",
+                    "target": "sub",
+                    "start": 0.8,
+                    "end": 1.6,
+                    "easing": "ease_out",
+                },
+            ],
+            factor,
+        ),
+        "transition": {"type": "fade", "duration": 0.4},
+        "narration_ref": shot["id"],
+    }
+
+
+def _layout_curve(shot: dict, factor: float) -> dict:
+    return {
+        "scene_id": shot["id"],
+        "title": shot["title"],
+        "duration": shot["duration"],
+        "canvas": dict(CANVAS),
+        "layout": {
+            "archetype": "curve_annotation",
+            "slots": {
+                "title": shot["title"],
+                "chart": {
+                    "points": copy.deepcopy(_CURVE_POINTS),
                     "xMin": -5,
                     "xMax": 5,
                     "yMin": 0,
@@ -126,272 +102,165 @@ def _curve_scene(shot: dict, factor: float) -> dict:
                     "xLabel": "θ",
                     "yLabel": "J(θ)",
                 },
+                "annotation": {"at": {"x": 0, "y": 0.4}, "text": "卡住了？"},
+                "formula": "θ ← θ − η · ∇J(θ)",
+                "caption": "学习率太大，会在谷底来回震荡",
             },
-            {
-                "id": "curve",
-                "type": "function_curve",
-                "props": {
-                    "x": 120,
-                    "y": 400,
-                    "width": 840,
-                    "height": 820,
-                    "xMin": -5,
-                    "xMax": 5,
-                    "yMin": 0,
-                    "yMax": 16,
-                    "points": copy.deepcopy(_CURVE_POINTS),
-                    "smooth": True,
-                    "areaFill": True,
-                    "stroke": "#34D399",
-                },
-            },
-            {
-                "id": "point",
-                "type": "shape",
-                "props": {
-                    "x": x0,
-                    "y": y0,
-                    "width": 36,
-                    "height": 36,
-                    "shape": "circle",
-                    "fill": "#F59E0B",
-                    "stroke": "#FBBF24",
-                    "strokeWidth": 3,
-                },
-            },
-            {
-                "id": "formula",
-                "type": "formula",
-                "props": {
-                    "x": 80,
-                    "y": 1300,
-                    "width": 920,
-                    "height": 90,
-                    "text": "θ ← θ − η · ∇J(θ)",
-                    "fontSize": 56,
-                },
-            },
-            {
-                "id": "theta",
-                "type": "formula",
-                "props": {
-                    "x": 80,
-                    "y": 1400,
-                    "width": 920,
-                    "height": 70,
-                    "text": "θ₀ = 4.0",
-                    "fontSize": 48,
-                    "color": "#34D399",
-                },
-            },
-        ],
-        "animations": _scale(animations, factor),
-        "transition": {"type": "fade", "duration": 0.4},
-        "narration_ref": shot["id"],
-    }
-
-
-def _flowchart_scene(shot: dict, factor: float) -> dict:
-    animations = [
-        {"type": "fade_in", "target": "title", "start": 0, "end": 0.5, "easing": "ease_out"},
-        {"type": "draw", "target": "flow", "start": 0.5, "end": 3.0, "easing": "linear"},
-        {"type": "fade_in", "target": "step_text", "start": 1.0, "end": 1.6, "easing": "ease_out"},
-        {
-            "type": "text_change",
-            "target": "step_text",
-            "start": 1.0,
-            "end": 5.5,
-            "easing": "linear",
-            "steps": [
-                {"time": 1.0, "text": "① 计算当前点的梯度 ∇J(θ)"},
-                {"time": 2.2, "text": "② 沿梯度反方向更新参数"},
-                {"time": 3.4, "text": "③ 判断是否收敛，否则继续迭代"},
-                {"time": 4.6, "text": "循环执行，直到损失不再明显下降"},
-            ],
         },
-        {"type": "fade_in", "target": "formula", "start": 3.0, "end": 3.8, "easing": "ease_out"},
-    ]
-    return {
-        "scene_id": shot["id"],
-        "title": shot["title"],
-        "duration": shot["duration"],
-        "canvas": dict(CANVAS),
-        "elements": [
-            {
-                "id": "title",
-                "type": "text",
-                "props": {
-                    "x": 80,
-                    "y": 220,
-                    "width": 920,
-                    "height": 90,
-                    "text": shot["title"],
-                    "fontSize": 56,
-                    "fontWeight": "bold",
+        "elements": [],
+        "animations": _scale(
+            [
+                {
+                    "type": "fade_in",
+                    "target": "title",
+                    "start": 0,
+                    "end": 0.5,
+                    "easing": "ease_out",
                 },
-            },
-            {
-                "id": "flow",
-                "type": "flowchart",
-                "props": {
-                    "x": 80,
-                    "y": 400,
-                    "width": 920,
-                    "height": 620,
-                    "stroke": "#60A5FA",
-                    "nodes": [
-                        {
-                            "id": "grad",
-                            "label": "计算梯度 ∇J(θ)",
-                            "x": 260,
-                            "y": 20,
-                            "width": 400,
-                            "height": 110,
-                        },
-                        {
-                            "id": "update",
-                            "label": "更新参数 θ ← θ − η∇J(θ)",
-                            "x": 260,
-                            "y": 230,
-                            "width": 400,
-                            "height": 110,
-                        },
-                        {
-                            "id": "check",
-                            "label": "判断是否收敛",
-                            "x": 260,
-                            "y": 440,
-                            "width": 400,
-                            "height": 110,
-                        },
-                    ],
-                    "edges": [
-                        {"from": "grad", "to": "update"},
-                        {"from": "update", "to": "check"},
-                        {"from": "check", "to": "grad", "label": "未收敛"},
-                    ],
+                {"type": "draw", "target": "axes", "start": 0.3, "end": 1.0, "easing": "ease_out"},
+                {
+                    "type": "draw",
+                    "target": "curve",
+                    "start": 0.8,
+                    "end": 2.4,
+                    "easing": "ease_in_out",
                 },
-            },
-            {
-                "id": "step_text",
-                "type": "text",
-                "props": {
-                    "x": 80,
-                    "y": 1120,
-                    "width": 920,
-                    "height": 80,
-                    "text": "① 计算当前点的梯度 ∇J(θ)",
-                    "fontSize": 44,
-                    "color": "#E5E7EB",
+                {
+                    "type": "fade_in",
+                    "target": "annotation",
+                    "start": 2.6,
+                    "end": 3.2,
+                    "easing": "ease_out",
                 },
-            },
-            {
-                "id": "formula",
-                "type": "formula",
-                "props": {
-                    "x": 80,
-                    "y": 1300,
-                    "width": 920,
-                    "height": 90,
-                    "text": "θₜ₊₁ = θₜ − η · ∇J(θₜ)",
-                    "fontSize": 56,
+                {
+                    "type": "draw",
+                    "target": "annotation_arrow",
+                    "start": 3.0,
+                    "end": 3.5,
+                    "easing": "ease_out",
                 },
-            },
-        ],
-        "animations": _scale(animations, factor),
+            ],
+            factor,
+        ),
         "transition": {"type": "fade", "duration": 0.4},
         "narration_ref": shot["id"],
     }
 
 
-def _chart_scene(shot: dict, factor: float) -> dict:
-    animations = [
-        {"type": "fade_in", "target": "title", "start": 0, "end": 0.5, "easing": "ease_out"},
-        {"type": "draw", "target": "loss_chart", "start": 0.5, "end": 2.5, "easing": "ease_out"},
-        {"type": "fade_in", "target": "caption", "start": 2.2, "end": 3.0, "easing": "ease_out"},
-        {"type": "fade_in", "target": "matrix", "start": 3.0, "end": 3.8, "easing": "ease_out"},
-        {"type": "fade_in", "target": "lr_text", "start": 3.8, "end": 4.6, "easing": "ease_out"},
-    ]
+def _layout_pipeline(shot: dict, factor: float) -> dict:
     return {
         "scene_id": shot["id"],
         "title": shot["title"],
         "duration": shot["duration"],
         "canvas": dict(CANVAS),
-        "elements": [
-            {
-                "id": "title",
-                "type": "text",
-                "props": {
-                    "x": 80,
-                    "y": 220,
-                    "width": 920,
-                    "height": 90,
-                    "text": shot["title"],
-                    "fontSize": 56,
-                    "fontWeight": "bold",
-                },
+        "layout": {
+            "archetype": "pipeline",
+            "slots": {
+                "title": shot["title"],
+                "steps": [
+                    {"label": "计算梯度", "detail": "∇J(θ)"},
+                    {"label": "更新参数", "detail": "θ ← θ − η∇J(θ)"},
+                    {"label": "判断收敛", "detail": "否则继续迭代"},
+                ],
+                "note": "每一轮都重复同样的三步，直到损失不再明显下降。",
             },
-            {
-                "id": "loss_chart",
-                "type": "bar_chart",
-                "props": {
-                    "x": 100,
-                    "y": 380,
-                    "width": 880,
-                    "height": 560,
-                    "data": [3.2, 2.1, 1.4, 0.9, 0.6, 0.4],
-                    "labels": ["0", "1", "2", "3", "4", "5"],
-                    "fill": "#60A5FA",
+        },
+        "elements": [],
+        "animations": _scale(
+            [
+                {
+                    "type": "fade_in",
+                    "target": "title",
+                    "start": 0,
+                    "end": 0.5,
+                    "easing": "ease_out",
                 },
-            },
-            {
-                "id": "caption",
-                "type": "text",
-                "props": {
-                    "x": 100,
-                    "y": 980,
-                    "width": 880,
-                    "height": 60,
-                    "text": "损失随迭代次数下降",
-                    "fontSize": 40,
-                    "color": "#94A3B8",
+                {"type": "draw", "target": "flow", "start": 0.4, "end": 3.0, "easing": "linear"},
+                {
+                    "type": "fade_in",
+                    "target": "note",
+                    "start": 2.8,
+                    "end": 3.6,
+                    "easing": "ease_out",
                 },
+            ],
+            factor,
+        ),
+        "transition": {"type": "fade", "duration": 0.4},
+        "narration_ref": shot["id"],
+    }
+
+
+def _layout_token(shot: dict, factor: float) -> dict:
+    return {
+        "scene_id": shot["id"],
+        "title": shot["title"],
+        "duration": shot["duration"],
+        "canvas": dict(CANVAS),
+        "layout": {
+            "archetype": "token_attention",
+            "slots": {
+                "title": shot["title"],
+                "tokens": [
+                    {"text": "梯度", "weight": 0.9},
+                    {"text": "学习率", "weight": 0.7},
+                    {"text": "损失", "weight": 0.5},
+                    {"text": "参数", "weight": 0.4},
+                ],
+                "focus": 0,
+                "note": "注意力权重决定每个 token 对更新方向的贡献。",
             },
-            {
-                "id": "matrix",
-                "type": "matrix",
-                "props": {
-                    "x": 320,
-                    "y": 1080,
-                    "width": 440,
-                    "height": 260,
-                    "values": [[0.9, 0.1], [0.2, 0.8]],
-                    "label": "参数矩阵 W",
+        },
+        "elements": [],
+        "animations": _scale(
+            [
+                {
+                    "type": "fade_in",
+                    "target": "title",
+                    "start": 0,
+                    "end": 0.5,
+                    "easing": "ease_out",
                 },
-            },
-            {
-                "id": "lr_text",
-                "type": "formula",
-                "props": {
-                    "x": 80,
-                    "y": 1400,
-                    "width": 920,
-                    "height": 70,
-                    "text": "η = 0.01（学习率）",
-                    "fontSize": 44,
+                {
+                    "type": "draw",
+                    "target": "token_1",
+                    "start": 0.4,
+                    "end": 0.8,
+                    "easing": "ease_out",
                 },
-            },
-        ],
-        "animations": _scale(animations, factor),
+                {
+                    "type": "draw",
+                    "target": "token_2",
+                    "start": 0.5,
+                    "end": 0.9,
+                    "easing": "ease_out",
+                },
+                {
+                    "type": "draw",
+                    "target": "attn_2",
+                    "start": 1.5,
+                    "end": 2.1,
+                    "easing": "ease_in_out",
+                },
+                {
+                    "type": "fade_in",
+                    "target": "focus",
+                    "start": 1.4,
+                    "end": 1.9,
+                    "easing": "ease_out",
+                },
+            ],
+            factor,
+        ),
         "transition": {"type": "fade", "duration": 0.4},
         "narration_ref": shot["id"],
     }
 
 
 def build_mock_scene(shot: dict, index: int) -> dict:
-    """按分镜序号在三类场景之间轮换。"""
+    """按分镜序号在四个布局原型之间轮换。"""
     factor = max(0.3, float(shot["duration"]) / 10.0)
-    builder = (_curve_scene, _flowchart_scene, _chart_scene)[index % 3]
+    builder = (_layout_hero, _layout_curve, _layout_pipeline, _layout_token)[index % 4]
     return builder(shot, factor)
 
 

@@ -664,6 +664,15 @@ LLM 不应该直接生成不可控的视频代码。
 
 Scene DSL 是 AI 内容导演与动画渲染引擎之间的标准协议。
 
+**布局原型（Layout Archetype）**：LLM 不直接猜测元素坐标。它只选择一个布局原型并填写内容槽位，几何（安全区、字号、间距、注释落点）由渲染器的原型实现计算：
+
+- `hero_statement`：核心结论 / 反直觉事实，大字强调。
+- `curve_annotation`：函数曲线 + 关键数据点注释。
+- `pipeline`：多步骤流程 / 迭代闭环。
+- `token_attention`：token / 序列之间的注意力或关联。
+
+服务端在 LLM 输出进入系统时把 layout 物化为确定几何的元素，并执行布局 lint（安全区、重叠、文本溢出、字号、对比度）；失败时把 `[{ path, message }]` 回传给 LLM 修复。绝对坐标 `elements` 保留为 escape hatch。
+
 ### 5.5.2 场景结构
 
 每一个 Scene 至少包含：
@@ -688,7 +697,7 @@ Scene DSL 是 AI 内容导演与动画渲染引擎之间的标准协议。
   "canvas": {
     "width": 1080,
     "height": 1920,
-    "background": "#101827"
+    "background": "#0E1116"
   },
   "elements": [
     {
@@ -912,6 +921,8 @@ AI 应当优先进行局部修改，并展示修改前后的差异。
 - 支持字幕动画。
 
 字幕时间应尽可能与实际配音音频对齐，而不是简单按文本长度平均分配。
+
+当前实现：edge-tts 以 `WordBoundary` 模式合成，词级时间戳写入 `Shot.narration_cues`，字幕按真实语音边界聚合；没有时间戳时回退到按字符数比例估算。
 
 ### 5.7.3 音频编辑
 

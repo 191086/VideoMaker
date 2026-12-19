@@ -1,5 +1,6 @@
 import type { ElementComponent } from "../registry";
 import { SANS_FONT, arrowHead } from "../draw";
+import { TYPE } from "../theme";
 
 /** 箭头 / 连线组件（DSL type: `arrow`），端点为画布绝对坐标。 */
 export const Arrow: ElementComponent<"arrow"> = ({ element, state }) => {
@@ -38,7 +39,7 @@ export const Arrow: ElementComponent<"arrow"> = ({ element, state }) => {
         <text
           x={(props.x1 + props.x2) / 2}
           y={(props.y1 + props.y2) / 2 - 12}
-          fontSize={28}
+          fontSize={TYPE.body}
           fill={stroke}
           fontFamily={SANS_FONT}
           textAnchor="middle"

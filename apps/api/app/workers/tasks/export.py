@@ -60,7 +60,12 @@ async def _export(db, job) -> str:
 
         audio_src = render_service.install_audio_for_render(shot.id, audio_bytes)
         subtitles = shot.subtitles or []
-        props = {"scene": shot.scene, "audioSrc": audio_src, "subtitles": subtitles}
+        props = {
+            "scene": shot.scene,
+            "audioSrc": audio_src,
+            "subtitles": subtitles,
+            "narrationCues": shot.narration_cues or [],
+        }
         digest = _content_hash(
             {
                 "scene": shot.scene,

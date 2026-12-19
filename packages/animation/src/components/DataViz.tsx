@@ -1,5 +1,6 @@
 import type { ElementComponent } from "../registry";
 import { SANS_FONT, formatNumber } from "../draw";
+import { TYPE } from "../theme";
 
 /** 柱状图组件（DSL type: `bar_chart`）。 */
 export const BarChart: ElementComponent<"bar_chart"> = ({ element, state }) => {
@@ -11,8 +12,8 @@ export const BarChart: ElementComponent<"bar_chart"> = ({ element, state }) => {
   const labels = props.labels ?? [];
   const maxAbs = Math.max(...data.map(Math.abs), 1);
   const yMax = props.yMax ?? maxAbs * 1.15;
-  const labelFont = Math.max(18, Math.min(28, Math.round((w / n) * 0.22)));
-  const valueFont = Math.max(18, Math.min(28, Math.round((w / n) * 0.2)));
+  const labelFont = Math.max(TYPE.tick, Math.min(TYPE.caption, Math.round((w / n) * 0.22)));
+  const valueFont = Math.max(TYPE.tick, Math.min(TYPE.caption, Math.round((w / n) * 0.2)));
   const bottomPad = labels.length > 0 ? labelFont * 1.9 : valueFont * 0.6;
   const plotH = h - bottomPad;
   const slot = w / n;
@@ -86,7 +87,7 @@ export const Matrix: ElementComponent<"matrix"> = ({ element, state }) => {
       <path d={`M ${offsetX - 10} 0 L ${offsetX - 22} 0 L ${offsetX - 22} ${gridH} L ${offsetX - 10} ${gridH}`} stroke={bracket} strokeWidth={4} fill="none" transform={`translate(0 ${offsetY})`} />
       <path d={`M ${offsetX + gridW + 10} 0 L ${offsetX + gridW + 22} 0 L ${offsetX + gridW + 22} ${gridH} L ${offsetX + gridW + 10} ${gridH}`} stroke={bracket} strokeWidth={4} fill="none" transform={`translate(0 ${offsetY})`} />
       {props.label ? (
-        <text x={0} y={-14} fontSize={28} fill={props.color ?? "#CBD5E1"} fontFamily={SANS_FONT}>
+        <text x={0} y={-14} fontSize={TYPE.body} fill={props.color ?? "#CBD5E1"} fontFamily={SANS_FONT}>
           {props.label}
         </text>
       ) : null}

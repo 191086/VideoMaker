@@ -1,5 +1,6 @@
 import type { ElementComponent } from "../registry";
 import { SANS_FONT, MultilineText, arrowHead, rectBorderPoint } from "../draw";
+import { TYPE } from "../theme";
 import type { ElementOf } from "@videomaker/scene-dsl";
 
 type FlowNode = ElementOf<"flowchart">["props"]["nodes"][number];
@@ -8,7 +9,7 @@ type FlowEdge = ElementOf<"flowchart">["props"]["edges"][number];
 const NODE_FONT_MAX = 34;
 const NODE_FONT_MIN = 14;
 
-function NodeRect({ node, stroke }: { node: FlowNode; stroke: string }) {
+function NodeRect({ node, stroke, fill }: { node: FlowNode; stroke: string; fill: string }) {
   const fontSize = Math.max(
     NODE_FONT_MIN,
     Math.min(NODE_FONT_MAX, Math.min(node.width / (Math.max(node.label.length, 1) * 1.05), node.height * 0.45)),
@@ -21,7 +22,7 @@ function NodeRect({ node, stroke }: { node: FlowNode; stroke: string }) {
         width={node.width}
         height={node.height}
         rx={Math.min(12, node.height * 0.2)}
-        fill="#1F2937"
+        fill={fill}
         stroke={stroke}
         strokeWidth={3}
       />
@@ -52,13 +53,13 @@ export const Flowchart: ElementComponent<"flowchart"> = ({ element, state }) => 
   return (
     <g>
       {p >= 1 ? (
-        props.nodes.map((node) => <NodeRect key={node.id} node={node} stroke={stroke} />)
+        props.nodes.map((node) => <NodeRect key={node.id} node={node} stroke={stroke} fill={props.fill ?? "#1F2937"} />)
       ) : (
         props.nodes.map((node, i) => {
           const shown = Math.min(1, Math.max(0, p * props.nodes.length - i));
           return shown > 0 ? (
             <g key={node.id} opacity={shown}>
-              <NodeRect node={node} stroke={stroke} />
+              <NodeRect node={node} stroke={stroke} fill={props.fill ?? "#1F2937"} />
             </g>
           ) : null;
         })
@@ -95,7 +96,7 @@ export const Flowchart: ElementComponent<"flowchart"> = ({ element, state }) => 
                   fill={props.fill ?? "#111827"}
                   fillOpacity={0.9}
                 />
-                <text x={midX} y={midY - 4} fontSize={24} fill={edgeColor} fontFamily={SANS_FONT} textAnchor="middle">
+                <text x={midX} y={midY - 4} fontSize={TYPE.caption} fill={edgeColor} fontFamily={SANS_FONT} textAnchor="middle">
                   {edge.label}
                 </text>
               </>

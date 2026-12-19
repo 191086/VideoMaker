@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import edge_tts
@@ -19,10 +20,29 @@ VOICES: dict[str, str] = {
 }
 
 _CUE_BREAK = re.compile(r"[，。！？；、,.!?;:\n]+")
+_SENTENCE_END = re.compile(r"[，。！？；、,.!?;:]")
 
 
 class TTSError(Exception):
     pass
+
+
+@dataclass
+class WordCue:
+    """edge-tts 的词级时间戳（秒）。"""
+
+    start: float
+    end: float
+    text: str
+
+    def as_dict(self) -> dict:
+        return {"start": round(self.start, 3), "end": round(self.end, 3), "text": self.text}
+
+
+@dataclass
+class SpeechResult:
+    duration: float
+    words: list[WordCue]
 
 
 def resolve_voice(name: str | None) -> str:
@@ -37,18 +57,29 @@ def resolve_voice(name: str | None) -> str:
     raise TTSError(f"不支持的音色：{voice}，可用：{', '.join(VOICES)}")
 
 
-async def synthesize_speech(text: str, voice: str, out_path: Path) -> float:
-    """合成语音到 out_path（mp3），返回音频时长（秒）。"""
+async def synthesize_speech(text: str, voice: str, out_path: Path) -> SpeechResult:
+    """合成语音到 out_path（mp3），返回音频时长与词级时间戳。"""
     text = text.strip()
     if not text:
         raise TTSError("旁白为空，无法配音")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    communicate = edge_tts.Communicate(text, voice)
+    communicate = edge_tts.Communicate(text, voice, boundary="WordBoundary")
+    audio = bytearray()
+    words: list[WordCue] = []
     try:
-        await communicate.save(str(out_path))
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio.extend(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                start = chunk["offset"] / 10_000_000
+                end = start + chunk["duration"] / 10_000_000
+                words.append(WordCue(start=start, end=end, text=chunk["text"]))
     except Exception as error:  # noqa: BLE001 - edge-tts 的异常类型不稳定
         raise TTSError(f"edge-tts 合成失败：{error.__class__.__name__}: {error}") from error
-    return probe_duration(out_path)
+    if not audio:
+        raise TTSError("edge-tts 未返回音频数据")
+    out_path.write_bytes(bytes(audio))
+    return SpeechResult(duration=probe_duration(out_path), words=words)
 
 
 def probe_duration(path: Path) -> float:
@@ -104,10 +135,57 @@ def split_cues(text: str, max_chars: int = 22) -> list[str]:
     return merged
 
 
-def build_cues(
-    text: str, audio_duration: float, *, lead: float = 0.2, min_cue: float = 1.0
+def _cues_from_words(
+    words: list[WordCue], *, max_chars: int = 22, min_cue: float = 0.8
 ) -> list[dict]:
-    """按字符数比例把旁白切分成带时间的字幕条目。"""
+    """用 edge-tts 的词级时间戳切字幕：按标点 / 长度聚合，时间取真实语音边界。"""
+    cues: list[dict] = []
+    buffer: list[WordCue] = []
+
+    def flush() -> None:
+        if not buffer:
+            return
+        start = buffer[0].start
+        end = buffer[-1].end
+        text = "".join(word.text for word in buffer).strip()
+        if text:
+            cues.append(
+                {
+                    "start": round(start, 3),
+                    "end": round(max(end, start + min_cue), 3),
+                    "text": text,
+                }
+            )
+        buffer.clear()
+
+    for word in words:
+        buffer.append(word)
+        text = "".join(item.text for item in buffer)
+        if len(text) >= max_chars or _SENTENCE_END.search(word.text):
+            flush()
+    flush()
+    # min_cue 可能让短句压到下一句；钳到下一句开始前，避免字幕层跳句。
+    for i in range(len(cues) - 1):
+        if cues[i]["end"] > cues[i + 1]["start"]:
+            cues[i]["end"] = max(cues[i]["start"] + 0.1, cues[i + 1]["start"] - 0.01)
+            cues[i]["end"] = round(cues[i]["end"], 3)
+    return cues
+
+
+def build_cues(
+    text: str,
+    audio_duration: float,
+    *,
+    lead: float = 0.2,
+    min_cue: float = 1.0,
+    words: list[WordCue] | None = None,
+) -> list[dict]:
+    """把旁白切分成带时间的字幕条目。
+
+    优先使用 edge-tts 的词级时间戳；没有时间戳时回退到按字符数比例估算。
+    """
+    if words:
+        return _cues_from_words(words, min_cue=min_cue)
     cues = split_cues(text)
     if not cues:
         return []
@@ -124,13 +202,15 @@ def build_cues(
 
 async def synthesize(text: str, voice: str, out_path: Path) -> tuple[float, list[dict]]:
     """合成语音并生成字幕，返回 (音频时长, 字幕条目)。"""
-    duration = await synthesize_speech(text, voice, out_path)
-    return duration, build_cues(text, duration)
+    result = await synthesize_speech(text, voice, out_path)
+    return result.duration, build_cues(text, result.duration, words=result.words)
 
 
 __all__ = [
     "TTSError",
     "VOICES",
+    "SpeechResult",
+    "WordCue",
     "build_cues",
     "probe_duration",
     "resolve_voice",

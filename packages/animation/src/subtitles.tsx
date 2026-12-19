@@ -1,7 +1,15 @@
-import { SANS_FONT, splitLines } from "./draw";
+import { MultilineText, SANS_FONT, splitLines } from "./draw";
+import { LINE_HEIGHT, TYPE } from "./theme";
 
 /** 字幕条目。时间单位：秒。 */
 export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** edge-tts 的词级时间戳，供动画锚点与字幕对齐使用。 */
+export interface WordCue {
   start: number;
   end: number;
   text: string;
@@ -27,10 +35,10 @@ export function SubtitleLayer({ cues, time, width, height }: SubtitleLayerProps)
   const cue = activeCue(cues, time);
   if (!cue) return null;
 
-  const fontSize = Math.round(height * 0.026);
-  const lineHeight = fontSize * 1.35;
+  const fontSize = TYPE.subtitle;
+  const lineHeight = fontSize * LINE_HEIGHT.loose;
   const maxWidth = width * 0.84;
-  const lines = splitLines(cue.text, maxWidth, fontSize);
+  const lines = splitLines(cue.text, maxWidth, fontSize, "medium", SANS_FONT);
   const blockH = lines.length * lineHeight + fontSize * 0.5;
   // 字幕块底部位于画面高度 85.5% 处，避开竖屏底部 UI 遮挡区。
   const y0 = height * 0.855 - blockH;
@@ -38,13 +46,18 @@ export function SubtitleLayer({ cues, time, width, height }: SubtitleLayerProps)
   return (
     <g>
       <rect x={width * 0.08} y={y0} width={maxWidth} height={blockH} rx={fontSize * 0.3} fill="#000000" fillOpacity={0.55} />
-      <text x={width / 2} y={y0 + fontSize * 0.95} textAnchor="middle" fontSize={fontSize} fill="#FFFFFF" fontFamily={SANS_FONT} fontWeight="medium">
-        {lines.map((line, i) => (
-          <tspan key={i} x={width / 2} dy={i === 0 ? 0 : lineHeight}>
-            {line}
-          </tspan>
-        ))}
-      </text>
+      <MultilineText
+        x={width / 2}
+        y={y0 + fontSize * 0.95}
+        text={cue.text}
+        fontSize={fontSize}
+        maxWidth={maxWidth}
+        fill="#FFFFFF"
+        fontFamily="Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif"
+        fontWeight="medium"
+        textAnchor="middle"
+        lineHeight={LINE_HEIGHT.loose}
+      />
     </g>
   );
 }

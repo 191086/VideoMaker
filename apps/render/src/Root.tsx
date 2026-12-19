@@ -26,6 +26,20 @@ export const RemotionRoot: FC = () => {
         if (props.audioSrc !== undefined && typeof props.audioSrc !== "string") {
           throw new Error("props.audioSrc 必须是字符串（相对 public 目录的路径）");
         }
+        if (
+          props.narrationCues !== undefined &&
+          (!Array.isArray(props.narrationCues) ||
+            props.narrationCues.some(
+              (cue) =>
+                typeof cue !== "object" ||
+                cue === null ||
+                typeof cue.start !== "number" ||
+                typeof cue.end !== "number" ||
+                typeof cue.text !== "string",
+            ))
+        ) {
+          throw new Error("props.narrationCues 必须是 {start,end,text} 数组");
+        }
         const scene: Scene = result.data;
         return {
           durationInFrames: Math.ceil(scene.duration * FPS),

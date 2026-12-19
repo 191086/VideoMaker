@@ -312,6 +312,7 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
         shot.audio_key = None
         shot.audio_duration = None
         shot.subtitles = None
+        shot.narration_cues = None
 
     _sync_scene_duration(shot)
     if scene_changed:
@@ -383,7 +384,8 @@ async def synthesize_shot(shot: Shot, *, voice: str | None) -> Shot:
     tmp_dir = render_service.renders_root() / "tmp" / "tts"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     local = tmp_dir / f"{shot.id}.mp3"
-    audio_duration = await tts_service.synthesize_speech(shot.narration, voice_id, local)
+    speech = await tts_service.synthesize_speech(shot.narration, voice_id, local)
+    audio_duration = speech.duration
 
     digest = hashlib.sha1(f"{shot.narration}|{voice_id}".encode()).hexdigest()[:12]
     key = f"tts/{shot.id}/{digest}.mp3"
@@ -392,7 +394,8 @@ async def synthesize_shot(shot: Shot, *, voice: str | None) -> Shot:
     shot.audio_key = key
     shot.audio_duration = round(audio_duration, 3)
     shot.voice = voice_id
-    shot.subtitles = tts_service.build_cues(shot.narration, audio_duration)
+    shot.subtitles = tts_service.build_cues(shot.narration, audio_duration, words=speech.words)
+    shot.narration_cues = [word.as_dict() for word in speech.words]
 
     needed = math.ceil(audio_duration + 0.6)
     if needed > shot.duration:

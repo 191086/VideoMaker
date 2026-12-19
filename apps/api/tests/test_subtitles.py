@@ -1,4 +1,4 @@
-from app.services.tts import build_cues, resolve_voice, split_cues
+from app.services.tts import WordCue, build_cues, resolve_voice, split_cues
 
 
 def test_split_cues_breaks_at_punctuation_and_merges_short_pieces() -> None:
@@ -31,3 +31,39 @@ def test_resolve_voice_accepts_key_and_id() -> None:
     assert resolve_voice("yunxi") == "zh-CN-YunxiNeural"
     assert resolve_voice("zh-CN-XiaoxiaoNeural") == "zh-CN-XiaoxiaoNeural"
     assert resolve_voice(None) == "zh-CN-XiaoxiaoNeural"
+
+
+def test_build_cues_uses_word_boundaries_when_available() -> None:
+    words = [
+        WordCue(0.1, 0.4, "梯度"),
+        WordCue(0.5, 0.8, "下降"),
+        WordCue(1.0, 1.3, "是"),
+        WordCue(1.4, 1.7, "什么"),
+    ]
+    cues = build_cues("梯度下降是什么", 2.0, words=words)
+    assert len(cues) == 1
+    assert cues[0]["start"] == 0.1
+    assert cues[0]["end"] == 1.7
+    assert cues[0]["text"] == "梯度下降是什么"
+
+
+def test_build_cues_splits_at_sentence_boundary_from_words() -> None:
+    words = [
+        WordCue(0.1, 0.5, "梯度"),
+        WordCue(0.6, 1.0, "下降。"),
+        WordCue(1.4, 1.8, "继续"),
+    ]
+    cues = build_cues("梯度下降。继续", 2.0, words=words)
+    assert [cue["text"] for cue in cues] == ["梯度下降。", "继续"]
+    assert cues[0]["end"] >= 1.0
+    assert cues[1]["start"] == 1.4
+
+
+def test_word_cues_never_overlap_even_with_min_cue() -> None:
+    words = [
+        WordCue(0.0, 0.2, "短。"),
+        WordCue(0.3, 0.6, "下一句。"),
+    ]
+    cues = build_cues("短。下一句。", 1.0, words=words, min_cue=1.0)
+    assert len(cues) == 2
+    assert cues[0]["end"] <= cues[1]["start"]

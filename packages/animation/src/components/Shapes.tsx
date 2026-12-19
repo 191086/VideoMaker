@@ -1,5 +1,6 @@
 import type { ElementComponent } from "../registry";
 import { SANS_FONT } from "../draw";
+import { TYPE } from "../theme";
 
 /** 检测框 / 矩形区域组件（DSL type: `bounding_box`）。 */
 export const BoundingBox: ElementComponent<"bounding_box"> = ({ element, state }) => {
@@ -21,7 +22,7 @@ export const BoundingBox: ElementComponent<"bounding_box"> = ({ element, state }
         strokeOpacity={0.6 + state.highlight * 0.4}
       />
       {props.label ? (
-        <text x={0} y={-12} fontSize={Math.max(20, strokeWidth * 6)} fill={stroke} fontFamily={SANS_FONT}>
+        <text x={0} y={-12} fontSize={Math.max(TYPE.tick, strokeWidth * 6)} fill={stroke} fontFamily={SANS_FONT}>
           {props.label}
         </text>
       ) : null}
