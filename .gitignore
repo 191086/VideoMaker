@@ -30,8 +30,10 @@ renders/
 # misc
 .codegraph/
 .playwright-mcp/
+.zed/
 .DS_Store
 *.log
+
 # Remotion 渲染期间临时写入的音频
 /apps/render/public/audio/*
 !/apps/render/public/audio/.gitkeep
