@@ -35,6 +35,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: 前端纯逻辑测试（node test）
+        run: pnpm test
+
       - name: 构建
         run: pnpm build
 

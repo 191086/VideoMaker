@@ -55,6 +55,19 @@ class ShotOut(_ORM):
     updated_at: datetime
 
 
+class SceneVersionOut(BaseModel):
+    """版本快照：列表接口不带 scene，单个版本接口带完整场景。"""
+
+    version: int
+    source: str
+    source_label: str
+    note: str | None
+    created_at: datetime
+    element_count: int
+    layout: dict | None
+    scene: dict | None
+
+
 class ProjectOut(_ORM):
     id: str
     name: str

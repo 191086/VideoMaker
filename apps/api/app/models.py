@@ -117,9 +117,14 @@ class SceneVersion(Base):
     )
     version: Mapped[int] = mapped_column(Integer)
     scene: Mapped[dict] = mapped_column(JSON)
-    source: Mapped[str] = mapped_column(String(32))  # ai | ai_edit | ai_refine | style | user
+    # ai | ai_edit | ai_refine | style | user | media | restore
+    source: Mapped[str] = mapped_column(String(32))
     # 目前只有 ai_refine 写入：评审回路轨迹（每轮的评分 / 问题 / 是否应用，末尾一项为最终结果）。
     issues: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    """这个版本对应的原始 layout（语义编辑的槽位）；恢复版本时一并还原。"""
+    layout: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """这次修改的说明：AI 修改的指令、视觉自检的评分变化等。"""
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     shot: Mapped[Shot] = relationship(back_populates="versions")

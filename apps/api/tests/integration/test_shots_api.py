@@ -225,3 +225,121 @@ async def test_shot_audio_without_audio_returns_400(client: AsyncClient, project
 
     assert response.status_code == 400
     assert "还没有配音" in response.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 版本快照：列表、详情与恢复
+# ---------------------------------------------------------------------------
+
+
+async def _versions(client: AsyncClient, shot_id: str) -> list[dict]:
+    response = await client.get(f"/api/shots/{shot_id}/versions")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_versions_are_listed_newest_first_with_source_and_note(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """每次修改都留一条版本：来源、说明与时间可读；列表不带完整场景，详情才带。"""
+    shot = storyboarded_project["shots"][0]
+    shot_id = shot["id"]
+
+    initial = await _versions(client, shot_id)
+    assert [item["version"] for item in initial] == [1]
+    assert initial[0]["source"] == "ai"
+    assert initial[0]["source_label"] == "AI 生成"
+    assert initial[0]["note"] is None
+    assert initial[0]["scene"] is None
+    # 版本保存了当时的原始 layout：恢复后语义编辑仍然可用。
+    assert initial[0]["layout"] == shot["layout"]
+    assert initial[0]["element_count"] == len(shot["scene"]["elements"])
+
+    # AI 修改：版本说明里记下这次的指令。
+    edited = await client.post(
+        f"/api/shots/{shot_id}/ai-edit", json={"instruction": "把标题改成红色"}
+    )
+    assert edited.status_code == 200, edited.text
+    # 手动编辑：保存场景。
+    scene = edited.json()["scene"]
+    scene["elements"][0]["props"]["text"] = "手动改过的标题"
+    assert (await client.patch(f"/api/shots/{shot_id}", json={"scene": scene})).status_code == 200
+
+    versions = await _versions(client, shot_id)
+    assert [item["version"] for item in versions] == [3, 2, 1]
+    assert [(item["source"], item["source_label"]) for item in versions] == [
+        ("user", "手动编辑"),
+        ("ai_edit", "AI 修改"),
+        ("ai", "AI 生成"),
+    ]
+    assert versions[1]["note"] == "把标题改成红色"
+    assert versions[0]["note"] is None
+    # 时间顺序与版本号一致（时间戳允许相同）。
+    assert versions[0]["created_at"] >= versions[2]["created_at"]
+
+    detail = await client.get(f"/api/shots/{shot_id}/versions/1")
+    assert detail.status_code == 200
+    assert detail.json()["scene"] == shot["scene"]
+    missing = await client.get(f"/api/shots/{shot_id}/versions/99")
+    assert missing.status_code == 404
+
+
+async def test_ai_edit_that_changes_nothing_records_no_version(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """AI 原样返回时不多出一条空历史。"""
+    shot = storyboarded_project["shots"][1]
+    before = len(await _versions(client, shot["id"]))
+
+    response = await client.post(
+        f"/api/shots/{shot['id']}/ai-edit", json={"instruction": "保持原样"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scene_version"] == shot["scene_version"]
+    assert len(await _versions(client, shot["id"])) == before
+
+
+async def test_restore_version_brings_back_the_scene_and_layout(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """恢复到旧版本：场景与原始 layout 一起回来；恢复本身也是一条版本，可以再恢复回去。"""
+    shot = storyboarded_project["shots"][2]
+    shot_id = shot["id"]
+    original_scene, original_layout = shot["scene"], shot["layout"]
+
+    # 连续两次手动修改标题，让当前场景明显不同于 v1。
+    async def retitle(marker: str) -> None:
+        scene = copy.deepcopy(original_scene)
+        scene["elements"][0]["props"]["text"] = marker
+        response = await client.patch(f"/api/shots/{shot_id}", json={"scene": scene})
+        assert response.status_code == 200, response.text
+
+    await retitle("第二次保存")
+    await retitle("第三次保存")
+    assert (await _versions(client, shot_id))[0]["version"] == 3
+
+    restored = await client.post(f"/api/shots/{shot_id}/versions/1/restore")
+    assert restored.status_code == 200, restored.text
+    body = restored.json()
+    assert body["scene"] == original_scene
+    assert body["layout"] == original_layout
+    assert body["dsl_status"] == "ok" and body["dsl_errors"] is None
+    assert body["scene_version"] == 4
+
+    versions = await _versions(client, shot_id)
+    assert [item["version"] for item in versions] == [4, 3, 2, 1]
+    assert versions[0]["source"] == "restore"
+    assert versions[0]["source_label"] == "恢复版本"
+    assert versions[0]["note"] == "恢复到 v1"
+
+    # 恢复之后可以继续编辑，也能再恢复到恢复之前的版本（撤销这次恢复）。
+    await retitle("恢复后又改了一次")
+    # retitle 从原始场景出发，所以这次保存相对 v4 改了标题，会再记一条版本（v5）。
+    undone = await client.post(f"/api/shots/{shot_id}/versions/3/restore")
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["scene"]["elements"][0]["props"]["text"] == "第三次保存"
+
+    missing = await client.post(f"/api/shots/{shot_id}/versions/99/restore")
+    assert missing.status_code == 404
+    assert "该版本不存在" in missing.json()["detail"]

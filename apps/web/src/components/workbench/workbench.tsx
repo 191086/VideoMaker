@@ -39,6 +39,26 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 操作历史里的说明：按这次改动涉及的字段给出可读的名字。 */
+const LAYOUT_LABELS: Record<string, string> = {
+  hero_statement: "核心结论",
+  curve_annotation: "曲线注释",
+  bar_comparison: "柱状对比",
+  pipeline: "流程",
+  token_attention: "注意力",
+};
+
+function labelForPatch(patch: ShotPatch): string {
+  const labels: string[] = [];
+  if (patch.title !== undefined) labels.push("标题");
+  if (patch.narration !== undefined) labels.push("旁白");
+  if (patch.visual !== undefined) labels.push("画面描述");
+  if (patch.duration !== undefined) labels.push("时长");
+  if (patch.subtitles !== undefined) labels.push("字幕");
+  if (patch.layout !== undefined && patch.scene === undefined) labels.push("布局");
+  return labels.length > 0 ? `修改${labels.join("、")}` : "编辑分镜";
+}
+
 function shotPatch(shot: Shot): ShotPatch {
   return {
     title: shot.title,
@@ -69,6 +89,12 @@ export function Workbench({ projectId }: { projectId: string }) {
   const shots = history.present;
   const synced = useRef(new Map<string, string>());
   const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; patch: ShotPatch }>());
+
+  /** 把后端返回的分镜视为已同步：之后的自动保存不会把它再原样提交一遍。 */
+  const syncShot = useCallback((shot: Shot) => {
+    synced.current.set(shot.id, JSON.stringify(shot));
+    setSceneIssues([]);
+  }, []);
 
   const markSynced = useCallback((list: Shot[]) => {
     synced.current = new Map(list.map((shot) => [shot.id, JSON.stringify(shot)]));
@@ -172,15 +198,18 @@ export function Workbench({ projectId }: { projectId: string }) {
   const patchShot = useCallback(
     (patch: ShotPatch) => {
       if (!selectedShot) return;
-      history.set((list) => list.map((s) => (s.id === selectedShot.id ? { ...s, ...patch } : s)));
+      history.set((list) => list.map((s) => (s.id === selectedShot.id ? { ...s, ...patch } : s)), labelForPatch(patch));
     },
     [history, selectedShot],
   );
 
   const commitScene = useCallback(
-    (scene: Scene) => {
+    (scene: Scene, label = "编辑场景") => {
       if (!selectedShot) return;
-      history.set((list) => list.map((s) => (s.id === selectedShot.id ? { ...s, scene, dsl_status: "ok" as const, dsl_errors: null } : s)));
+      history.set(
+        (list) => list.map((s) => (s.id === selectedShot.id ? { ...s, scene, dsl_status: "ok" as const, dsl_errors: null } : s)),
+        label,
+      );
     },
     [history, selectedShot],
   );
@@ -241,12 +270,14 @@ export function Workbench({ projectId }: { projectId: string }) {
         return;
       }
       setSceneIssues(validateLayout(result.data));
-      history.set((list) =>
-        list.map((s) =>
-          s.id === selectedShot.id
-            ? { ...s, scene: result.data, layout, dsl_status: "ok" as const, dsl_errors: null }
-            : s,
-        ),
+      history.set(
+        (list) =>
+          list.map((s) =>
+            s.id === selectedShot.id
+              ? { ...s, scene: result.data, layout, dsl_status: "ok" as const, dsl_errors: null }
+              : s,
+          ),
+        `切换布局：${LAYOUT_LABELS[layout.archetype] ?? layout.archetype}`,
       );
     },
     [history, selectedShot],
@@ -307,7 +338,10 @@ export function Workbench({ projectId }: { projectId: string }) {
       if (!selectedShot) return;
       try {
         const saved = await api.aiEditShot(selectedShot.id, instruction);
-        history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)));
+        history.set(
+          (list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)),
+          `AI 修改：${instruction.length > 24 ? `${instruction.slice(0, 24)}…` : instruction}`,
+        );
         synced.current.set(saved.id, JSON.stringify(saved));
         setSceneIssues([]);
       } catch (err) {
@@ -325,7 +359,10 @@ export function Workbench({ projectId }: { projectId: string }) {
     const result = await api.aiRefineShot(selectedShot.id);
     // 评分没有提高时后端保留原场景：不写历史，避免多出一条空撤销记录。
     if (result.changed) {
-      history.set((list) => list.map((s) => (s.id === result.shot.id ? { ...s, ...result.shot } : s)));
+      history.set(
+        (list) => list.map((s) => (s.id === result.shot.id ? { ...s, ...result.shot } : s)),
+        `AI 优化：${result.initial_score} → ${result.final_score} 分`,
+      );
       synced.current.set(result.shot.id, JSON.stringify(result.shot));
       setSceneIssues([]);
     }
@@ -336,7 +373,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     async (voice?: string) => {
       if (!selectedShot) return;
       const saved = await api.ttsShot(selectedShot.id, voice);
-      history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)));
+      history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), "重新配音");
       synced.current.set(saved.id, JSON.stringify(saved));
     },
     [history, selectedShot],
@@ -346,10 +383,20 @@ export function Workbench({ projectId }: { projectId: string }) {
   const renderMedia = useCallback(async () => {
     if (!selectedShot) return;
     const saved = await api.renderShotMedia(selectedShot.id);
-    history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)));
-    synced.current.set(saved.id, JSON.stringify(saved));
-    setSceneIssues([]);
-  }, [history, selectedShot]);
+    history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), "渲染片段");
+    syncShot(saved);
+  }, [history, selectedShot, syncShot]);
+
+  // 恢复到某个版本快照：后端已记一条「恢复版本」，这里作为一步可撤销的操作进入会话历史。
+  const restoreVersion = useCallback(
+    async (version: number) => {
+      if (!selectedShot) throw new Error("请先选择一个分镜");
+      const saved = await api.restoreShotVersion(selectedShot.id, version);
+      history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), `恢复到 v${version}`);
+      syncShot(saved);
+    },
+    [history, selectedShot, syncShot],
+  );
 
   const refresh = useCallback(async () => {
     const detail = await api.getProject(projectId);
@@ -376,7 +423,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     if (index < 0 || target < 0 || target >= shots.length) return;
     const next = [...shots];
     [next[index], next[target]] = [next[target], next[index]];
-    history.set(next);
+    history.set(next, "调整分镜顺序");
     api.reorderShots(projectId, next.map((s) => s.id)).catch((err: unknown) => setError(describeError(err)));
   };
 
@@ -655,6 +702,20 @@ export function Workbench({ projectId }: { projectId: string }) {
             onTTS={async (voice) => run("配音", () => ttsShot(voice))}
             onRenderMedia={async () => {
               run("渲染片段", () => renderMedia());
+            }}
+            historyEntries={history.entries}
+            onJumpHistory={history.jumpTo}
+            onRestoreVersion={async (version) => {
+              // run 负责全局 busy 与错误提示；失败时由调用方展示具体原因。
+              let failure: unknown = null;
+              await run("恢复版本", async () => {
+                try {
+                  await restoreVersion(version);
+                } catch (err: unknown) {
+                  failure = err;
+                }
+              });
+              if (failure) throw failure;
             }}
             busy={!!busy}
           />

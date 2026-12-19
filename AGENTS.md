@@ -30,7 +30,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 | `pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
 | `pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
 | `pnpm render:studio` | Remotion Studio 预览合成 |
-| `pnpm --filter @videomaker/animation test` | 前端纯逻辑测试（node test）：动画锚点、设计令牌解析、渲染代码无硬编码视觉值 |
+| `pnpm test` | 前端纯逻辑测试（node test）：动画锚点、公式与视频换算、设计令牌解析、渲染代码无硬编码视觉值、撤销历史状态机 |
 | `pnpm --filter @videomaker/render visual` | 视觉回归：golden scene 渲染后与 baseline 做像素对比（`visual:update` 更新 baseline） |
 | `scripts/services.sh start / stop / status` | 本地 PG / Redis / MinIO |
 
@@ -72,6 +72,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - 按目录分三层，标记由 `tests/conftest.py` 按目录自动打上：`unit/` 纯逻辑无 I/O；`integration/` 单个路由 → 服务层 → 测试库；`e2e/` 创作主流程（建项目 → 策划 → 脚本 → 分镜 → AI 优化）。新测试按此归位，不要在 `tests/` 根目录直接加文件。
 - `conftest.py` 强制 `LLM_PROVIDER=mock`，任何测试都不得调用真实 LLM / edge-tts / Remotion；这些外部环节由 `scripts/acceptance.py` 人工验收。
+- 前端纯逻辑放在不依赖 React 的模块里（如 `apps/web/src/lib/history-state.ts`、`packages/animation/src/*.ts`）并用 `node:test` 覆盖；测试文件以 `.test.ts` 结尾、用 `.ts` 扩展名导入，新文件要加进所在包的 `test` 脚本。
 - integration / e2e 使用独立测试库 `videomaker_test`（每次会话重建，测试间按事务回滚隔离），PG 不可达时自动跳过；需要写库的 fixture 用 `db`，走 HTTP 用 `client`。
 - API 侧数据库依赖只有 `app/api/deps.py` 的 `get_db` 一处，测试通过 `dependency_overrides` 整体替换；不要再新增第二个 `get_db`。
 
@@ -79,6 +80,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - Schema 变更一律走 Alembic 迁移；不要手改已应用的迁移文件，需要变更就新增迁移。
 - SQLAlchemy 不跟踪 JSON 列的原地修改：更新 `shot.scene` 必须整体重新赋值（见 `_sync_scene_duration` 及回归测试 `tests/unit/test_shot_sync.py`）。
+- 每条改变场景的落库路径都通过 `record_scene_version` 留版本（含当时的 `layout` 与修改说明 `note`）；新增来源要同步 `VERSION_SOURCE_LABELS`。用原生 SQL 更新 ORM 对象对应的行后，要显式 `db.refresh` 该对象（见 `refresh_project_duration`），否则同一会话里会读到旧值。
 
 ### 工具链与环境
 

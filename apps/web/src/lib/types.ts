@@ -68,6 +68,18 @@ export interface ProjectDetail extends Project {
   shots: Shot[];
 }
 
+/** 分镜的版本快照（列表不带场景，详情才带），与 apps/api/app/schemas/api.py 的 SceneVersionOut 一致。 */
+export interface SceneVersionSummary {
+  version: number;
+  source: string;
+  source_label: string;
+  note: string | null;
+  created_at: string;
+  element_count: number;
+  layout: SceneLayout | null;
+  scene: Scene | null;
+}
+
 export type RenderJobStatus = "pending" | "running" | "succeeded" | "failed";
 
 export interface RenderJob {

@@ -1,4 +1,13 @@
-import type { Plan, Project, ProjectDetail, RefineResult, RenderJob, SceneIssue, Shot } from "./types";
+import type {
+  Plan,
+  Project,
+  ProjectDetail,
+  RefineResult,
+  RenderJob,
+  SceneIssue,
+  SceneVersionSummary,
+  Shot,
+} from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -75,6 +84,9 @@ export const api = {
   aiRefineShot: (id: string) => request<RefineResult>(`/api/shots/${id}/ai-refine`, json({})),
   ttsShot: (id: string, voice?: string) => request<Shot>(`/api/shots/${id}/tts`, json(voice ? { voice } : {})),
   // 渲染（或从缓存取）场景里带 manim 的视频片段；参数没变的片段不会重复渲染。
+  listShotVersions: (id: string) => request<SceneVersionSummary[]>(`/api/shots/${id}/versions`),
+  restoreShotVersion: (id: string, version: number) =>
+    request<Shot>(`/api/shots/${id}/versions/${version}/restore`, { method: "POST" }),
   renderShotMedia: (id: string) => request<Shot>(`/api/shots/${id}/render-media`, { method: "POST" }),
 
   getRenderJob: (id: string) => request<RenderJob>(`/api/render-jobs/${id}`),

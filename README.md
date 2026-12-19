@@ -80,6 +80,7 @@ pnpm worker     # Celery worker：导出任务（Remotion 渲染 + FFmpeg 拼接
 | `pnpm worker` | 启动 Celery worker |
 | `pnpm build` / `pnpm typecheck` / `pnpm lint` | 构建、类型检查、lint |
 | `cd apps/api && uv run pytest` / `uv run ruff check app tests` | 后端测试（unit / integration / e2e，后两层需要本地 PG）/ lint；`uv run pytest -m unit` 只跑单元测试 |
+| `pnpm test` | 前端纯逻辑测试（node test）：动画锚点、公式 / 视频换算、设计令牌、撤销历史状态机 |
 | `cd apps/api && uv run python -m scripts.acceptance` | 第一阶段验收全流程（真实 LLM） |
 | `cd apps/api && uv run alembic revision --autogenerate -m "..."` | 新增数据库迁移 |
 | `pnpm render:studio` | 打开 Remotion Studio 预览合成 |
@@ -95,6 +96,7 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 
 - LLM 只产出受 Schema 约束的 Scene JSON；校验失败时把字段错误回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
 - 画布预览与成片使用同一个 `SceneRenderer`（`packages/animation`），字幕层同样共用，保证预览一致。
+- **撤销、操作历史与版本快照**：`Ctrl/Cmd+Z` 撤销、`Shift+Ctrl/Cmd+Z` 重做；检查器的「历史」页签列出本次会话的每一步操作（修改旁白、AI 修改、切换布局……），点任意一步可回到那一步做完之后的状态。服务端为每次修改保留场景版本（`GET /api/shots/{id}/versions`，含来源、修改说明与当时的布局），刷新或换会话后仍可恢复到任意版本（`POST .../versions/{v}/restore`）；恢复本身也记一条版本，所以恢复可以再撤销。
 - 分镜旁白修改后，旧配音与字幕自动失效，需要重新配音。
 - **视觉自检回路**：工作台「AI 修改」页签的「AI 优化这一镜」把当前分镜渲染成 3 帧静帧（复用预构建 bundle），交给多模态模型按可读性 / 层级 / 构图 / 内容一致性 / 节奏打分并列出问题，再按问题修改、复评。达标即停，只保留评分更高的版本（`REFINE_MAX_ROUNDS`、`REFINE_SCORE_THRESHOLD` 可调）。
 

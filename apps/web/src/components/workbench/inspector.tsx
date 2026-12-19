@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   COLOR_TOKEN_NAMES,
   DESIGN_TOKENS,
@@ -15,10 +15,12 @@ import {
 import type { SubtitleCue } from "@videomaker/animation";
 import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
 import { Icon } from "@/components/icon";
-import { cn } from "@/lib/utils";
-import type { RefineIssue, RefineResult, Shot } from "@/lib/types";
+import { api } from "@/lib/api";
+import type { HistoryEntry } from "@/lib/history";
+import { cn, relativeTime } from "@/lib/utils";
+import type { RefineIssue, RefineResult, SceneVersionSummary, Shot } from "@/lib/types";
 
-type Tab = "shot" | "element" | "layout" | "ai" | "subtitles";
+type Tab = "shot" | "element" | "layout" | "ai" | "subtitles" | "history";
 
 export const TTS_VOICES = [
   { value: "xiaoxiao", label: "晓晓（女声，温和）" },
@@ -48,6 +50,10 @@ interface InspectorProps {
   onTTS: (voice?: string) => Promise<void>;
   /** 渲染场景里带 manim 的视频片段并回填 src（参数没变的片段直接命中缓存）。 */
   onRenderMedia?: () => Promise<void>;
+  /** 本次会话的操作历史与「跳到某一步之后」；服务端版本快照的恢复。 */
+  historyEntries: HistoryEntry[];
+  onJumpHistory: (index: number) => void;
+  onRestoreVersion: (version: number) => Promise<void>;
   busy: boolean;
 }
 
@@ -78,6 +84,7 @@ export function Inspector(props: InspectorProps) {
             ["layout", "布局"],
             ["ai", "AI 修改"],
             ["subtitles", "字幕"],
+            ["history", "历史"],
           ] as [Tab, string][]
         ).map(([key, label]) => (
           <button
@@ -167,6 +174,16 @@ export function Inspector(props: InspectorProps) {
           <AiTab key={shot.id} shot={shot} onAiEdit={props.onAiEdit} onAiRefine={props.onAiRefine} busy={props.busy} />
         ) : null}
         {tab === "subtitles" ? <SubtitlesTab shot={shot} onChangeSubtitles={props.onChangeSubtitles} /> : null}
+        {tab === "history" ? (
+          <HistoryTab
+            key={shot.id}
+            shot={shot}
+            entries={props.historyEntries}
+            onJump={props.onJumpHistory}
+            onRestore={props.onRestoreVersion}
+            busy={props.busy}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -1087,6 +1104,138 @@ function RefineSummary({ result }: { result: RefineResult }) {
 // ---------------------------------------------------------------------------
 // 字幕
 // ---------------------------------------------------------------------------
+
+/**
+ * 操作历史与版本快照（PRD §5.6.5）。
+ * - 操作历史：本次会话里的每一步编辑，可以跳到任意一步之后的状态（相当于连续撤销 / 重做）；
+ * - 版本快照：服务端为每次修改保留的场景版本（AI 生成、AI 修改、手动编辑、应用样式……），可以恢复到任意版本。
+ *   恢复本身也会记一条版本，所以恢复可以再被撤销。
+ */
+function HistoryTab({
+  shot,
+  entries,
+  onJump,
+  onRestore,
+  busy,
+}: {
+  shot: Shot;
+  entries: HistoryEntry[];
+  onJump: (index: number) => void;
+  onRestore: (version: number) => Promise<void>;
+  busy: boolean;
+}) {
+  const [versions, setVersions] = useState<SceneVersionSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<number | null>(null);
+
+  // 版本号变了（任何来源的修改）就重新拉取版本列表。
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listShotVersions(shot.id)
+      .then((list) => {
+        if (cancelled) return;
+        setVersions(list);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shot.id, shot.scene_version]);
+
+  const position = entries.filter((entry) => entry.done).length;
+  const ordered = [...entries].reverse();
+
+  return (
+    <>
+      <div className="rounded-lg border border-line bg-background p-3">
+        <div className="mb-1 flex items-center justify-between text-xs font-medium text-ink">
+          <span>操作历史（本次会话）</span>
+          <span className="font-normal text-muted">{position} / {entries.length} 步</span>
+        </div>
+        <p className="mb-2 text-xs leading-relaxed text-muted">点击任意一步，回到那一步做完之后的状态；之后被撤销的步骤会变成可重做。</p>
+        {ordered.length === 0 ? <p className="text-xs text-muted/70">还没有编辑操作。</p> : null}
+        <ol className="space-y-1">
+          <li>
+            <button
+              type="button"
+              disabled={position === 0}
+              onClick={() => onJump(0)}
+              className={cn("w-full rounded px-2 py-1 text-left text-xs", position === 0 ? "bg-selected text-ink" : "text-muted hover:bg-hover")}
+            >
+              最初
+            </button>
+          </li>
+          {ordered.map((entry) => (
+            <li key={entry.index}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onJump(entry.index)}
+                className={cn("w-full rounded px-2 py-1 text-left text-xs", entry.index === position ? "bg-selected text-ink" : entry.done ? "text-ink/80 hover:bg-hover" : "text-muted/60 hover:bg-hover")}
+              >
+                <span className="mr-2 font-mono text-muted/70">#{entry.index}</span>
+                {entry.label}
+                {entry.done ? null : <span className="ml-2 text-muted/60">已撤销</span>}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      <div className="rounded-lg border border-line bg-background p-3">
+        <div className="mb-1 text-xs font-medium text-ink">版本快照</div>
+        <p className="mb-2 text-xs leading-relaxed text-muted">
+          每次修改都会保留一个场景版本，刷新或换个会话也还在。恢复的是场景与它的布局，不改动旁白、配音与字幕。
+        </p>
+        {error ? <Alert tone="error">{error}</Alert> : null}
+        {versions === null && !error ? <p className="text-xs text-muted/70">加载中…</p> : null}
+        <ol className="space-y-1.5">
+          {(versions ?? []).map((item) => {
+            const current = item.version === shot.scene_version;
+            return (
+              <li key={item.version} className={cn("flex items-start gap-2 rounded-lg border border-line bg-panel p-2 text-xs", current && "border-accent/40")}>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <span className="font-mono font-medium text-ink">v{item.version}</span>
+                    <span className="text-muted">{item.source_label}</span>
+                    <span className="ml-auto text-muted/70">{relativeTime(item.created_at)}</span>
+                  </div>
+                  <div className="mt-0.5 truncate text-muted">
+                    {item.note ? <span className="text-ink/80">{item.note}</span> : null}
+                    <span className="font-mono">{item.element_count} 个元素</span>
+                    {item.note ? <span className="ml-2 font-mono" /> : null}
+                  </div>
+                </div>
+                {current ? (
+                  <span className="shrink-0 text-accent-ink">当前</span>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={restoring === item.version}
+                    disabled={busy}
+                    onClick={() => {
+                      setRestoring(item.version);
+                      onRestore(item.version)
+                        .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+                        .finally(() => setRestoring(null));
+                    }}
+                  >
+                    恢复
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </>
+  );
+}
 
 function SubtitlesTab({ shot, onChangeSubtitles }: { shot: Shot; onChangeSubtitles: (cues: SubtitleCue[]) => void }) {
   const cues = shot.subtitles ?? [];

@@ -15,7 +15,13 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 from app.models import Project, RenderJob, SceneVersion, Shot
-from app.schemas.api import ProjectCreate, ProjectUpdate, ShotCreate, ShotUpdate
+from app.schemas.api import (
+    ProjectCreate,
+    ProjectUpdate,
+    SceneVersionOut,
+    ShotCreate,
+    ShotUpdate,
+)
 from app.schemas.scene import (
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
@@ -93,9 +99,35 @@ def _sync_scene_duration(shot: Shot) -> None:
         shot.scene = {**shot.scene, "duration": duration}
 
 
-def record_scene_version(db, shot: Shot, *, source: str, issues: list[dict] | None = None) -> None:
-    """显式 insert 而不是 shot.versions.append()，避免在 async 会话中触发隐式懒加载。"""
+# 版本来源的中文名称，与工作台「历史」面板共用。
+VERSION_SOURCE_LABELS = {
+    "ai": "AI 生成",
+    "ai_edit": "AI 修改",
+    "ai_refine": "AI 优化",
+    "style": "应用样式",
+    "user": "手动编辑",
+    "media": "渲染片段",
+    "restore": "恢复版本",
+}
+
+_UNSET = object()
+
+
+def record_scene_version(
+    db,
+    shot: Shot,
+    *,
+    source: str,
+    issues: list[dict] | None = None,
+    note: str | None = None,
+    layout: dict | None | object = _UNSET,
+) -> None:
+    """显式 insert 而不是 shot.versions.append()，避免在 async 会话中触发隐式懒加载。
+
+    layout 缺省取分镜当前的 layout：版本要能完整还原一个分镜，包括语义编辑用的原始槽位。
+    """
     shot.scene_version += 1
+    source_layout = shot.layout if layout is _UNSET else layout
     db.add(
         SceneVersion(
             shot_id=shot.id,
@@ -103,6 +135,8 @@ def record_scene_version(db, shot: Shot, *, source: str, issues: list[dict] | No
             scene=shot.scene,
             source=source,
             issues=issues,
+            note=note,
+            layout=copy.deepcopy(source_layout) if source_layout else None,
         )
     )
 
@@ -587,6 +621,7 @@ async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[
         await db.commit()
         await db.refresh(shot)
         return shot, result.issues
+    scene_before, layout_before = shot.scene, shot.layout
     merged = _apply_locked_elements(shot.scene, result.scene, locked)
     # 锁定元素回填后仍必须是合法 Scene；不合法则退回未加锁的 AI 结果。
     revalidation = validate_scene(merged)
@@ -596,7 +631,9 @@ async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[
     shot.layout = result.layout or shot.layout
     shot.dsl_status = "ok"
     shot.dsl_errors = media_warnings or None
-    record_scene_version(db, shot, source="ai_edit")
+    # AI 原样返回时不多出一条空历史；场景变了才记版本，并带上这次的指令作为说明。
+    if shot.scene != scene_before or shot.layout != layout_before:
+        record_scene_version(db, shot, source="ai_edit", note=instruction.strip()[:200])
     await db.commit()
     await db.refresh(shot)
     return shot, []
@@ -773,6 +810,77 @@ async def render_shot_media(db, shot_id: str) -> Shot:
     await db.commit()
     await db.refresh(shot)
     return shot
+
+
+async def list_scene_versions(db, shot_id: str) -> list[SceneVersionOut]:
+    """分镜的版本快照，最新在前。不带完整场景，历史面板只需要来源、时间与说明。"""
+    await get_shot(db, shot_id)
+    rows = (
+        (
+            await db.execute(
+                select(SceneVersion)
+                .where(SceneVersion.shot_id == shot_id)
+                .order_by(SceneVersion.version.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [_version_out(row, with_scene=False) for row in rows]
+
+
+async def get_scene_version(db, shot_id: str, version: int) -> SceneVersionOut:
+    await get_shot(db, shot_id)
+    return _version_out(await _load_version(db, shot_id, version), with_scene=True)
+
+
+async def restore_scene_version(db, shot_id: str, version: int) -> Shot:
+    """把分镜场景恢复到指定版本。
+
+    恢复本身也记一条版本（source=restore，说明里写明来自哪个版本），所以恢复可以再被「恢复」回去。
+    恢复的是场景与它的原始 layout；旁白、配音与字幕不属于场景版本，保持现状。
+    """
+    shot = await get_shot(db, shot_id)
+    row = await _load_version(db, shot_id, version)
+    validation = validate_scene(row.scene)
+    if not validation.success:
+        raise SceneValidationError(validation.issues)
+    shot.scene = validation.scene
+    shot.layout = copy.deepcopy(row.layout)
+    shot.dsl_status = "ok"
+    shot.dsl_errors = None
+    record_scene_version(db, shot, source="restore", note=f"恢复到 v{version}")
+    await db.commit()
+    await db.refresh(shot)
+    return shot
+
+
+async def _load_version(db, shot_id: str, version: int) -> SceneVersion:
+    row = (
+        await db.execute(
+            select(SceneVersion).where(
+                SceneVersion.shot_id == shot_id, SceneVersion.version == version
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError("该版本不存在")
+    return row
+
+
+def _version_out(row: SceneVersion, *, with_scene: bool) -> SceneVersionOut:
+    scene = row.scene or {}
+    elements = scene.get("elements") or []
+    return SceneVersionOut(
+        version=row.version,
+        source=row.source,
+        source_label=VERSION_SOURCE_LABELS.get(row.source, row.source),
+        note=row.note,
+        created_at=row.created_at,
+        element_count=len(elements) if isinstance(elements, list) else 0,
+        layout=row.layout,
+        scene=row.scene if with_scene else None,
+    )
 
 
 async def tts_shot(db, shot_id: str, voice: str | None) -> Shot:

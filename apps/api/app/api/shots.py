@@ -8,6 +8,7 @@ from app.schemas.api import (
     RefineOut,
     RefineRequest,
     RefineRoundOut,
+    SceneVersionOut,
     ShotOut,
     ShotUpdate,
     TTSRequest,
@@ -67,6 +68,23 @@ async def ai_refine_shot(
         ],
         remaining_issues=result.remaining_issues,
     )
+
+
+@router.get("/{shot_id}/versions", response_model=list[SceneVersionOut])
+async def list_scene_versions(shot_id: str, db: AsyncSession = Depends(get_db)):
+    """分镜的版本快照，最新在前。"""
+    return await svc.list_scene_versions(db, shot_id)
+
+
+@router.get("/{shot_id}/versions/{version}", response_model=SceneVersionOut)
+async def get_scene_version(shot_id: str, version: int, db: AsyncSession = Depends(get_db)):
+    return await svc.get_scene_version(db, shot_id, version)
+
+
+@router.post("/{shot_id}/versions/{version}/restore", response_model=ShotOut)
+async def restore_scene_version(shot_id: str, version: int, db: AsyncSession = Depends(get_db)):
+    """把分镜场景恢复到指定版本；恢复本身也记一条版本，所以恢复可以再被撤销。"""
+    return await svc.restore_scene_version(db, shot_id, version)
 
 
 @router.post("/{shot_id}/render-media", response_model=ShotOut)
