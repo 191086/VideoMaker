@@ -643,6 +643,10 @@ def parse_loudnorm_measurements(output: str) -> dict | None:
     """解析单通 loudnorm 的 print_format=json 测量结果（混在 ffmpeg 日志输出里）。
 
     解析失败（找不到 JSON 或字段缺失）返回 None，由调用方退回动态单通模式。
+    第二遍的选项名是 ffmpeg 滤镜参数名（`ffmpeg -h filter=loudnorm`）：
+    measured_thresh / offset——JSON 里的字段叫 input_thresh / target_offset，
+    两者不是同一个名字（审查二轮：写成 measured_threshold/target_offset 时
+    loudnorm 直接参数报错，第二遍失败）。
     """
     start, end = output.find("{"), output.rfind("}")
     if start < 0 or end <= start:
@@ -655,8 +659,8 @@ def parse_loudnorm_measurements(output: str) -> dict | None:
         ("input_i", "measured_I"),
         ("input_tp", "measured_TP"),
         ("input_lra", "measured_LRA"),
-        ("input_thresh", "measured_threshold"),
-        ("target_offset", "target_offset"),
+        ("input_thresh", "measured_thresh"),
+        ("target_offset", "offset"),
     )
     if not all(source in data for source, _ in fields):
         return None
@@ -839,4 +843,9 @@ def _prune_tree(directory: Path, cutoff: float) -> None:
             empty = False
             continue
     if empty:
-        shutil.rmtree(directory, ignore_errors=True)
+        # os.rmdir 是原子的「空才删」：check 与删除之间并发写进来文件时直接失败跳过，
+        # 不会像 rmtree 那样把并发写入的新内容一起端掉。
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
