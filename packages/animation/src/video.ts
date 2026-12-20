@@ -46,21 +46,25 @@ export interface VideoOverlayBox {
  * 视频层盒子：位置与尺寸是相对画布的百分比；位移是相对元素自身尺寸的百分比，
  * 缩放以中心为原点——与 SceneRenderer 给 SVG 元素施加的
  * `translate(cx cy) scale(s) translate(-w/2 -h/2)` 完全对应。
+ * camera 视窗（PRD §5.3.8）生效时，元素坐标先映射进视窗再换算百分比，
+ * 与 SVG viewBox 的推拉摇移保持同一变换；缺省（全景）与原换算一致。
  */
 export function videoOverlayBox(
   element: ElementOf<"video">,
   state: ElementState,
   canvas: { width: number; height: number },
+  view?: { x: number; y: number; width: number; height: number },
 ): VideoOverlayBox {
   const { x, y, width, height } = element.props;
+  const bounds = view ?? { x: 0, y: 0, width: canvas.width, height: canvas.height };
   const pct = (value: number, base: number) => `${(value / base) * 100}%`;
   const dx = ((state.x - x) / width) * 100;
   const dy = ((state.y - y) / height) * 100;
   return {
-    left: pct(x, canvas.width),
-    top: pct(y, canvas.height),
-    width: pct(width, canvas.width),
-    height: pct(height, canvas.height),
+    left: pct(x - bounds.x, bounds.width),
+    top: pct(y - bounds.y, bounds.height),
+    width: pct(width, bounds.width),
+    height: pct(height, bounds.height),
     transform: `translate(${dx}% ${dy}%) scale(${state.scale})`,
     opacity: state.opacity,
   };

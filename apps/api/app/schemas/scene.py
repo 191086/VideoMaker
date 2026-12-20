@@ -31,7 +31,7 @@ from app.core.tokens import (
 )
 from app.schemas.issues import SceneIssue
 
-DSL_VERSION = "1.5"
+DSL_VERSION = "1.6"
 
 Easing = Literal["linear", "ease_in", "ease_out", "ease_in_out"]
 FontWeight = Literal["normal", "medium", "bold"]
@@ -350,6 +350,62 @@ class TextChangeAnimation(_AnimationBase):
     steps: list[TextStep] = Field(min_length=1)
 
 
+# ---------------------------------------------------------------------------
+# 运动基元（PRD §5.3.8）：camera / track / morph，渲染求值在 packages/animation/src/motion.ts
+# ---------------------------------------------------------------------------
+
+
+class CameraView(_Base):
+    x: float
+    y: float
+    width: float = Field(gt=0)
+    height: float = Field(gt=0)
+
+
+class CameraAnimation(_AnimationBase):
+    """场景级推拉摇移：target 固定 "camera"（不指向元素），view 是动画结束时的视窗。"""
+
+    type: Literal["camera"]
+    target: Literal["camera"] = "camera"
+    view: CameraView
+
+
+class TrackDriven(_Base):
+    """track 的一项驱动：数值属性用 from/to 线性插值，文本属性用 format 模板（{t}）。"""
+
+    element: str = Field(min_length=1)
+    prop: str = Field(min_length=1)
+    from_: float | None = Field(default=None, alias="from")
+    to: float | None = None
+    format: str | None = None
+    decimals: int | None = Field(default=None, ge=0, le=4)
+
+    @model_validator(mode="after")
+    def _check_kind(self) -> TrackDriven:
+        if self.prop == "text":
+            if self.format is None:
+                raise ValueError("driven 的 prop 为 text 时必须用 format 模板")
+        elif self.format is None and (self.from_ is None or self.to is None):
+            raise ValueError("driven 项必须提供 format（文本）或 from 与 to（数值插值）")
+        return self
+
+
+class TrackAnimation(_AnimationBase):
+    """连续参数 t（from → to）同时驱动多个元素的属性（迭代步数驱动公式、曲线上的点）。"""
+
+    type: Literal["track"]
+    from_: float = Field(alias="from")
+    to: float
+    driven: list[TrackDriven] = Field(min_length=1)
+
+
+class MorphAnimation(_AnimationBase):
+    """target 元素连续变换成 toElement 的几何与内容；toElement 被 target 替代、不再渲染。"""
+
+    type: Literal["morph"]
+    to_element: str = Field(min_length=1, alias="toElement")
+
+
 Animation = Annotated[
     MoveAnimation
     | ScaleAnimation
@@ -357,7 +413,10 @@ Animation = Annotated[
     | FadeOutAnimation
     | HighlightAnimation
     | DrawAnimation
-    | TextChangeAnimation,
+    | TextChangeAnimation
+    | CameraAnimation
+    | TrackAnimation
+    | MorphAnimation,
     Field(discriminator="type"),
 ]
 
@@ -369,6 +428,9 @@ ANIMATION_TYPES = [
     "highlight",
     "draw",
     "text_change",
+    "camera",
+    "track",
+    "morph",
 ]
 
 
@@ -531,7 +593,7 @@ class Element(_Base):
 
 class SceneModel(_Base):
     # 兼容历史场景的 1.0 ~ 1.4；解析后统一归一化为当前版本。
-    dsl_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"] = "1.5"
+    dsl_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"] = "1.6"
     scene_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     duration: float = Field(gt=0)
@@ -626,7 +688,13 @@ def _validate_cross(scene: SceneModel) -> list[SceneIssue]:
                         )
 
     for i, anim in enumerate(scene.animations):
-        if anim.target not in ids:
+        # camera 是场景级基元，target 固定 "camera"，不指向元素。
+        if anim.type == "camera":
+            if anim.target != "camera":
+                issues.append(
+                    SceneIssue(f"animations[{i}].target", 'camera 动画的 target 必须是 "camera"')
+                )
+        elif anim.target not in ids:
             issues.append(SceneIssue(f"animations[{i}].target", f'动画目标 "{anim.target}" 不存在'))
         if anim.end <= anim.start:
             issues.append(SceneIssue(f"animations[{i}].end", "动画 end 必须大于 start"))
@@ -643,6 +711,56 @@ def _validate_cross(scene: SceneModel) -> list[SceneIssue]:
                 issues.append(
                     SceneIssue(
                         f"animations[{i}].target", "text_change 只能作用于 text / formula 元素"
+                    )
+                )
+        if anim.type == "track":
+            for j, driven in enumerate(anim.driven):
+                driven_el = next((el for el in scene.elements if el.id == driven.element), None)
+                if driven_el is None:
+                    issues.append(
+                        SceneIssue(
+                            f"animations[{i}].driven[{j}].element",
+                            f'track 驱动的元素 "{driven.element}" 不存在',
+                        )
+                    )
+                elif driven.format is not None and driven_el.type not in ("text", "formula"):
+                    issues.append(
+                        SceneIssue(
+                            f"animations[{i}].driven[{j}].format",
+                            "track 的 format 文本只能驱动 text / formula 元素",
+                        )
+                    )
+                elif driven_el.type == "arrow" and driven.from_ is not None:
+                    issues.append(
+                        SceneIssue(
+                            f"animations[{i}].driven[{j}].element",
+                            "track 不能驱动 arrow（它没有 x / y / width / height 属性）",
+                        )
+                    )
+        if anim.type == "morph":
+            from_el = next((el for el in scene.elements if el.id == anim.target), None)
+            to_el = next((el for el in scene.elements if el.id == anim.to_element), None)
+            if to_el is None:
+                issues.append(
+                    SceneIssue(
+                        f"animations[{i}].toElement",
+                        f'morph 的目标元素 "{anim.to_element}" 不存在',
+                    )
+                )
+            if (from_el is not None and from_el.type == "arrow") or (
+                to_el is not None and to_el.type == "arrow"
+            ):
+                issues.append(
+                    SceneIssue(
+                        f"animations[{i}].toElement",
+                        "morph 不能作用于 arrow（它没有包围盒几何）",
+                    )
+                )
+            if anim.to_element == anim.target:
+                issues.append(
+                    SceneIssue(
+                        f"animations[{i}].toElement",
+                        "morph 的 toElement 不能与 target 相同",
                     )
                 )
     return issues

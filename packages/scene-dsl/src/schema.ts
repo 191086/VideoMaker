@@ -20,7 +20,7 @@ import {
  * - 修改 Schema 时必须同步提升 DSL_VERSION，并保持向后兼容或提供迁移。
  * - 视觉值来自设计令牌（tokens.ts）：颜色字段写令牌名或 #RRGGBB，字号写令牌名或像素值。
  */
-export const DSL_VERSION = "1.5" as const;
+export const DSL_VERSION = "1.6" as const;
 
 const num = z.number();
 const positive = z.number().positive();
@@ -428,6 +428,33 @@ const textStep = z.object({
   text: z.string(),
 });
 
+/** track 的一项驱动：把参数 t 写到某个元素的一个属性上（数值插值或文本模板）。 */
+const trackDriven = z
+  .object({
+    /** 被驱动的元素 id。 */
+    element: z.string().min(1),
+    /** 被驱动的属性名（数值属性如 x / y / width，或文本元素的 text）。 */
+    prop: z.string().min(1),
+    /** 数值属性的起点（配合 to 线性插值）。 */
+    from: num.optional(),
+    /** 数值属性的终点。 */
+    to: num.optional(),
+    /** 文本模板，{t} 会被替换成当前参数值（此时元素必须是 text / formula）。 */
+    format: z.string().optional(),
+    /** 文本里参数值的小数位数（0~4，默认 2）。 */
+    decimals: z.number().int().min(0).max(4).optional(),
+  })
+  .refine(
+    (d) => {
+      if (d.prop === "text") return d.format !== undefined;
+      return d.format !== undefined || (d.from !== undefined && d.to !== undefined);
+    },
+    {
+      message: "driven 项必须提供 format（文本）或 from 与 to（数值插值）；prop 为 text 时必须用 format",
+      path: ["prop"],
+    },
+  );
+
 export const animationSchema = z
   .discriminatedUnion("type", [
     z.object({ ...animationBase, type: z.literal("move"), to: xy }),
@@ -439,6 +466,40 @@ export const animationSchema = z
     z.object({ ...animationBase, type: z.literal("draw") }),
     /** 文本分段变化，例如迭代过程中参数值的更新。 */
     z.object({ ...animationBase, type: z.literal("text_change"), steps: z.array(textStep).min(1) }),
+    /**
+     * 运动基元（PRD §5.3.8）——camera：场景级推拉摇移。target 固定填 "camera"；
+     * view 是动画结束时看到的画布区域（视窗），从上一个 camera 的终点（或全景）平滑过渡。
+     * 字幕层不跟随 camera（始终贴视窗相对位置）；预览与成片由同一求值保持一致。
+     */
+    z.object({
+      ...animationBase,
+      target: z.literal("camera"),
+      type: z.literal("camera"),
+      view: z.object({ x: num, y: num, width: positive, height: positive }),
+    }),
+    /**
+     * 运动基元——track：一个连续参数 t（from → to）同时驱动多个元素的属性。
+     * 迭代步数同时更新公式里的参数值、曲线上的点与损失高度，就用它表达。
+     */
+    z.object({
+      ...animationBase,
+      type: z.literal("track"),
+      /** 参数起点。 */
+      from: num,
+      /** 参数终点。 */
+      to: num,
+      driven: z.array(trackDriven).min(1),
+    }),
+    /**
+     * 运动基元——morph：target 元素连续变换成 toElement 的几何与内容（x / y / width / height
+     * 线性插值，text 在进度中点切换）；toElement 被 target 替代，不再单独渲染。
+     */
+    z.object({
+      ...animationBase,
+      type: z.literal("morph"),
+      /** 变换的目标元素 id（必须与 target 不同，两者都不能是 arrow）。 */
+      toElement: z.string().min(1),
+    }),
   ])
   .refine((a) => a.end > a.start, { message: "动画 end 必须大于 start", path: ["end"] })
   .refine((a) => a.at === undefined || /^word:.+/.test(a.at), {
@@ -446,7 +507,18 @@ export const animationSchema = z
     path: ["at"],
   });
 
-export const ANIMATION_TYPES = ["move", "scale", "fade_in", "fade_out", "highlight", "draw", "text_change"] as const;
+export const ANIMATION_TYPES = [
+  "move",
+  "scale",
+  "fade_in",
+  "fade_out",
+  "highlight",
+  "draw",
+  "text_change",
+  "camera",
+  "track",
+  "morph",
+] as const;
 export type AnimationType = (typeof ANIMATION_TYPES)[number];
 export type SceneAnimation = z.output<typeof animationSchema>;
 
@@ -487,7 +559,7 @@ export const transitionSchema = z.object({
 export const sceneSchema = z
   .object({
     // 兼容历史场景的 1.0 / 1.1；解析后统一归一化为当前版本。
-    dsl_version: z.enum(["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"]).default(DSL_VERSION).transform(() => DSL_VERSION),
+    dsl_version: z.enum(["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"]).default(DSL_VERSION).transform(() => DSL_VERSION),
     scene_id: z.string().min(1),
     title: z.string().min(1),
     /** 场景时长（秒）。 */
@@ -561,7 +633,16 @@ export const sceneSchema = z
       }
     }
     for (const [i, anim] of scene.animations.entries()) {
-      if (!ids.has(anim.target) && !layoutIds.has(anim.target)) {
+      // camera 是场景级基元，target 固定 "camera"，不指向元素。
+      if (anim.type === "camera") {
+        if (anim.target !== "camera") {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["animations", i, "target"],
+            message: 'camera 动画的 target 必须是 "camera"',
+          });
+        }
+      } else if (!ids.has(anim.target) && !layoutIds.has(anim.target)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["animations", i, "target"], message: `动画目标 "${anim.target}" 不存在` });
       }
       if (anim.end > scene.duration) {
@@ -571,6 +652,56 @@ export const sceneSchema = z
         const target = scene.elements.find((el) => el.id === anim.target);
         if (target && target.type !== "text" && target.type !== "formula") {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["animations", i, "target"], message: "text_change 只能作用于 text / formula 元素" });
+        }
+      }
+      if (anim.type === "track") {
+        for (const [j, driven] of anim.driven.entries()) {
+          const drivenEl = scene.elements.find((el) => el.id === driven.element);
+          const known = drivenEl || layoutIds.has(driven.element);
+          if (!known) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["animations", i, "driven", j, "element"],
+              message: `track 驱动的元素 "${driven.element}" 不存在`,
+            });
+          } else if (driven.format !== undefined && drivenEl && drivenEl.type !== "text" && drivenEl.type !== "formula") {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["animations", i, "driven", j, "format"],
+              message: "track 的 format 文本只能驱动 text / formula 元素",
+            });
+          } else if (drivenEl?.type === "arrow" && (driven.from !== undefined || driven.to !== undefined)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["animations", i, "driven", j, "element"],
+              message: "track 不能驱动 arrow（它没有 x / y / width / height 属性）",
+            });
+          }
+        }
+      }
+      if (anim.type === "morph") {
+        const from = scene.elements.find((el) => el.id === anim.target);
+        const to = scene.elements.find((el) => el.id === anim.toElement);
+        if (!to && !layoutIds.has(anim.toElement)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["animations", i, "toElement"],
+            message: `morph 的目标元素 "${anim.toElement}" 不存在`,
+          });
+        }
+        if (from?.type === "arrow" || to?.type === "arrow") {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["animations", i, "toElement"],
+            message: "morph 不能作用于 arrow（它没有包围盒几何）",
+          });
+        }
+        if (anim.toElement === anim.target) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["animations", i, "toElement"],
+            message: "morph 的 toElement 不能与 target 相同",
+          });
         }
       }
     }

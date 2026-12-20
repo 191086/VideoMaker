@@ -76,6 +76,9 @@ ANIMATION_CATALOG: dict[str, str] = {
     "highlight": "高亮：{type:'highlight', target, start, end}，在窗口内脉冲式加粗变亮。",
     "draw": "线条绘制：{type:'draw', target, start, end}，适用于曲线、箭头、坐标轴、流程图、柱状图、折线图（多条 series 依次画出）。",
     "text_change": "文本分段变化：{type:'text_change', target, start, end, steps:[{time,text}]}，只能作用于 text/formula。",
+    "camera": "运动基元·镜头（PRD §5.3.8）：{type:'camera', target:'camera', start, end, view:{x,y,width,height}}。场景级推拉摇移：view 是动画结束时看到的画布区域，从上一个 camera 的终点（或全景）平滑过渡。放大关键区域再拉回全景、跟随移动的元素都用它；字幕不跟随镜头。多段 camera 首尾相接。",
+    "track": "运动基元·参数追踪：{type:'track', target, start, end, from, to, driven:[{element, prop, from, to} 或 {element, prop, format, decimals}]}。一个连续参数 t 从 from 变到 to，同时驱动多个元素：数值属性（x/y/width/height/opacity 等）用 from/to 线性插值；文本用 format 模板（{t} 替换成当前值，decimals 控制小数位，元素须为 text/formula）。迭代步数同时更新公式里的参数值、曲线上的点与损失高度就用它，target 填主元素 id。",
+    "morph": "运动基元·变形：{type:'morph', target, start, end, toElement}。target 元素连续变换成 toElement 的几何（x/y/width/height 线性插值），文本在进度中点切换；toElement 被 target 替代、不再单独出现。公式逐项变形、形状之间过渡用它；两者都不能是 arrow。",
 }
 
 LAYOUT_CATALOG: dict[str, dict[str, str]] = {

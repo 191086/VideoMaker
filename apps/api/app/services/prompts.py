@@ -168,6 +168,7 @@ SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），
    - coordinate_system 底部约 60px 是 x 轴刻度标签区，不要把其他元素放在该区域内或紧贴其下；公式、说明文字与坐标系保持至少 80px 间距。
 5. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration。
 6. 所有动画 start < end ≤ duration。让画面逐步呈现：用 draw 画曲线/箭头/流程图/柱状图，用 fade_in 出现文本，用 move 让点沿曲线移动，用 text_change 展示参数值更新。避免所有元素一开始就全部出现。需要与旁白对齐时，用 at:"word:梯度"（可加 +0.3 偏移）把动画锚定到真实语音时间；start/end 仍要填写，作为动画时长与找不到锚点时的回退，不要为了对齐而猜绝对秒数。
+   需要用「同一物体连续变化」承载解释时优先用运动基元（写法见目录）：一个连续参数同时驱动公式里的数值、曲线上的点与另一处高度用 track（例如迭代步数 t 从 0 到 10，driven 里同时更新 formula 文本与圆点位置）；元素 A 连续变换成元素 B 用 morph；放大关键区域、跟随移动的元素、推拉摇移用 camera（target 固定填 "camera"）。不要用一连串离散的 text_change / move 拼出本应连续的运动。
 7. 与分镜的 narration / visual 内容一致，技术内容必须准确（公式、数值、方向）；符号沿用 narration / visual 中已出现的记号，不要混用 J 与 L。
    公式（formula 元素与 layout 的 formula 槽位）一律写 LaTeX 源码、不要加 $ 定界符，例如 \\theta \\leftarrow \\theta - \\eta\\,\\nabla J(\\theta)：分式用 \\frac{a}{b}，上下标用 x^{2} / a_{i}，求和用 \\sum_{i=1}^{N}，矩阵用 \\begin{bmatrix}...\\end{bmatrix}；括号、\\left 与 \\right、\\begin 与 \\end 必须成对，公式里不要夹杂中文解释。
 

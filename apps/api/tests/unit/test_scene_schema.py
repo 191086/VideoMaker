@@ -359,4 +359,124 @@ def test_tensor_stack_and_shape_without_touching_plain_matrices() -> None:
     # DSL 1.4 及更早的场景解析后归一化为当前版本。
     upgraded = validate_scene(_scene(dsl_version="1.4"))
     assert upgraded.success, upgraded.issue_lines()
-    assert upgraded.scene["dsl_version"] == DSL_VERSION == "1.5"
+    assert upgraded.scene["dsl_version"] == DSL_VERSION == "1.6"
+
+
+# ---------------------------------------------------------------------------
+# 运动基元（PRD §5.3.8）：camera / track / morph 的校验与 DSL 1.6
+# ---------------------------------------------------------------------------
+
+
+def test_motion_primitives_validate_and_normalize() -> None:
+    scene = _scene()
+    scene["elements"].append(
+        {
+            "id": "dot",
+            "type": "shape",
+            "props": {
+                "x": 200,
+                "y": 600,
+                "width": 120,
+                "height": 120,
+                "shape": "circle",
+                "fill": "accent",
+            },
+        }
+    )
+    scene["animations"] = [
+        {
+            "type": "camera",
+            "target": "camera",
+            "start": 0,
+            "end": 2,
+            "view": {"x": 100, "y": 200, "width": 540, "height": 960},
+        },
+        {
+            "type": "track",
+            "target": "title",
+            "start": 2,
+            "end": 4,
+            "from": 0,
+            "to": 10,
+            "driven": [
+                {"element": "title", "prop": "text", "format": "第 {t} 步", "decimals": 0},
+                {"element": "dot", "prop": "x", "from": 200, "to": 800},
+            ],
+        },
+        {"type": "morph", "target": "dot", "start": 4, "end": 5, "toElement": "title"},
+    ]
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    assert result.scene["dsl_version"] == DSL_VERSION == "1.6"
+    # 归一化补上 easing 缺省。
+    assert result.scene["animations"][0]["easing"] == "ease_in_out"
+
+
+def test_camera_target_must_be_camera_literal() -> None:
+    scene = _scene()
+    scene["animations"] = [
+        {
+            "type": "camera",
+            "target": "title",
+            "start": 0,
+            "end": 2,
+            "view": {"x": 0, "y": 0, "width": 540, "height": 960},
+        },
+    ]
+    result = validate_scene(scene)
+    assert not result.success
+    assert any(i.path == "animations[0].camera.target" for i in result.issues)
+
+
+def test_track_driven_requires_format_or_range_and_known_element() -> None:
+    scene = _scene()
+    # prop 为 text 却用数值插值：文本会被数字写坏，必须用 format。
+    scene["animations"] = [
+        {
+            "type": "track",
+            "target": "title",
+            "start": 0,
+            "end": 1,
+            "from": 0,
+            "to": 1,
+            "driven": [{"element": "title", "prop": "text", "from": 0, "to": 1}],
+        },
+    ]
+    failed = validate_scene(scene)
+    assert not failed.success
+    # 缺 from/to 又缺 format、元素不存在。
+    scene["animations"] = [
+        {
+            "type": "track",
+            "target": "title",
+            "start": 0,
+            "end": 1,
+            "from": 0,
+            "to": 1,
+            "driven": [{"element": "ghost", "prop": "x"}, {"element": "title", "prop": "x"}],
+        },
+    ]
+    failed = validate_scene(scene)
+    assert not failed.success
+
+
+def test_morph_rejects_missing_self_or_arrow_targets() -> None:
+    scene = _scene()
+    scene["elements"].append(
+        {
+            "id": "arrow",
+            "type": "arrow",
+            "props": {"x1": 100, "y1": 100, "x2": 400, "y2": 400, "stroke": "accent"},
+        }
+    )
+    scene["animations"] = [
+        {"type": "morph", "target": "title", "start": 0, "end": 1, "toElement": "ghost"},
+        {"type": "morph", "target": "title", "start": 0, "end": 1, "toElement": "title"},
+        {"type": "morph", "target": "title", "start": 0, "end": 1, "toElement": "arrow"},
+    ]
+    result = validate_scene(scene)
+    assert not result.success
+    paths = [i.path for i in result.issues]
+    assert "animations[0].toElement" in paths
+    assert "animations[1].toElement" in paths
+    assert "animations[2].toElement" in paths

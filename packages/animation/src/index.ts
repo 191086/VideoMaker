@@ -16,6 +16,8 @@ export { parseWordAnchor, findWordCue, resolveAnimationAnchors } from "./anchors
 export type { WordAnchor } from "./anchors";
 export { resolveElementState } from "./state";
 export type { ElementState } from "./state";
+export { resolveCameraView, viewBoxOf, cameraSubtitleTransform, applyMotionOverrides } from "./motion";
+export type { CameraView } from "./motion";
 export {
   detectFormulaFormat,
   resolveFormulaFormat,

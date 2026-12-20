@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import type { Scene, SceneElement } from "@videomaker/scene-dsl";
+import type { Scene, SceneAnimation, SceneElement } from "@videomaker/scene-dsl";
 import { RESIZE_CURSORS, resizeFromCorner, type Corner, type ElementBox, type Point } from "./edit";
 import { elementBounds, getElementComponent } from "./registry";
 import { resolveAnimationAnchors } from "./anchors";
 import { resolveSceneForRender } from "./layouts";
+import { applyMotionOverrides, cameraSubtitleTransform, resolveCameraView, viewBoxOf } from "./motion";
 import { resolveElementState } from "./state";
 import { SubtitleLayer, type SubtitleCue, type WordCue } from "./subtitles";
 import type { SubtitleStyle } from "./subtitle-style";
@@ -58,6 +59,16 @@ export interface SceneRendererProps {
 
 /** 屏幕像素位移超过该值才视为拖动，避免点击时的抖动误改位置。 */
 const DRAG_THRESHOLD_PX = 4;
+
+/**
+ * 作用于单个元素的动画：按 target 过滤，并排除运动基元——track / morph 的结果
+ * 已经在渲染前合并进元素 props（motion.ts），camera 不指向任何元素。
+ */
+function elementAnimations(animations: SceneAnimation[], elementId: string): SceneAnimation[] {
+  return animations.filter(
+    (anim) => anim.target === elementId && anim.type !== "track" && anim.type !== "morph",
+  );
+}
 
 /** 箭头命中带宽度（画布坐标）：描边本身只有几个单位，预览缩放后不足 1px，几乎点不中。 */
 const ARROW_HIT_WIDTH = 32;
@@ -149,14 +160,26 @@ export function SceneRenderer({
     [effectiveScene, narrationCues],
   );
   const { canvas } = effectiveScene;
+  // 运动基元（PRD §5.3.8）：track / morph 在渲染前合并进元素 props（组件实现无感知），
+  // camera 算出当前视窗（viewBox）；没有这些基元时两个值与原渲染完全一致。
+  const motionElements = useMemo(
+    () => applyMotionOverrides(effectiveScene.elements, resolvedAnimations, time),
+    [effectiveScene, resolvedAnimations, time],
+  );
+  const cameraView = useMemo(
+    () => resolveCameraView(resolvedAnimations, canvas, time),
+    [resolvedAnimations, canvas, time],
+  );
+  const viewBox = viewBoxOf(cameraView, canvas);
+  const subtitleTransform = cameraSubtitleTransform(cameraView, canvas);
   const interactive = typeof onElementClick === "function";
   const draggable = interactive && typeof onElementDragEnd === "function";
   const resizable = interactive && typeof onElementResizeEnd === "function";
   // 场景里的 video 元素：画面画在 SVG 下方的视频层，位置随各自的动画状态变化。
-  const videoLayers = effectiveScene.elements.flatMap((element) => {
+  const videoLayers = motionElements.flatMap((element) => {
     // 没有 src 的 video（待渲染的 manim 片段）由 SVG 里的占位面板表示，不进视频层。
     if (element.type !== "video" || !element.props.src) return [];
-    const animations = resolvedAnimations.filter((anim) => anim.target === element.id);
+    const animations = elementAnimations(resolvedAnimations, element.id);
     return [{ key: element.id, element, state: resolveElementState(element, animations, time) }];
   });
   const hasVideo = videoLayers.length > 0;
@@ -277,7 +300,7 @@ export function SceneRenderer({
   const svg = (
     <svg
       ref={svgRef}
-      viewBox={`0 0 ${canvas.width} ${canvas.height}`}
+      viewBox={viewBox ?? `0 0 ${canvas.width} ${canvas.height}`}
       width={hasVideo ? "100%" : width}
       height={hasVideo ? "100%" : height}
       className={hasVideo ? undefined : className}
@@ -294,9 +317,9 @@ export function SceneRenderer({
       }}
       onDragStart={draggable ? (event) => event.preventDefault() : undefined}
     >
-      {effectiveScene.elements.map((element) => {
+      {motionElements.map((element) => {
         const Component = getElementComponent(element.type);
-        const animations = resolvedAnimations.filter((anim) => anim.target === element.id);
+        const animations = elementAnimations(resolvedAnimations, element.id);
         const state = resolveElementState(element, animations, time);
         // 正在缩放的元素按实时的盒子渲染与定位，角柄也跟着新盒子走。
         const liveBox = element.type !== "arrow" && resizing?.id === element.id ? resizing : null;
@@ -408,14 +431,16 @@ export function SceneRenderer({
         );
       })}
       {subtitles ? (
-        <SubtitleLayer
-          cues={subtitles}
-          time={time}
-          width={canvas.width}
-          height={canvas.height}
-          tokens={tokens}
-          style={subtitleStyle}
-        />
+        <g transform={subtitleTransform}>
+          <SubtitleLayer
+            cues={subtitles}
+            time={time}
+            width={canvas.width}
+            height={canvas.height}
+            tokens={tokens}
+            style={subtitleStyle}
+          />
+        </g>
       ) : null}
     </svg>
   );
@@ -443,7 +468,7 @@ export function SceneRenderer({
         onDragStart={draggable ? (event) => event.preventDefault() : undefined}
       >
         {videoLayers.map(({ key, element, state }) => {
-          const box = videoOverlayBox(element, state, canvas);
+          const box = videoOverlayBox(element, state, canvas, cameraView);
           const { props } = element;
           return (
             <div

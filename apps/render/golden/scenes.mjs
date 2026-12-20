@@ -819,3 +819,91 @@ export const scenes = [
     }),
   },
 ];
+
+// ---------------------------------------------------------------------------
+// 运动基元（PRD §5.3.8）：track / morph / camera 各一个 golden，钉住逐帧求值几何。
+// ---------------------------------------------------------------------------
+
+const trackLabel = {
+  id: "step_label",
+  type: "text",
+  props: { x: 340, y: 1500, width: 400, height: 80, text: "第 0 步", fontSize: 48, align: "center", valign: "middle", color: "accent" },
+};
+
+const trackDot = {
+  id: "dot",
+  type: "shape",
+  props: { x: 140, y: 800, width: 120, height: 120, shape: "circle", fill: "accent" },
+};
+
+{
+  const name = "motion_track";
+  scenes.push({
+    name,
+    // t=3.0 是 track 的线性中点：标签文本「第 5 步」、圆点 x 走到一半。
+    frame: 90,
+    scene: base(name, {
+      elements: [title("参数追踪：一步更新多个元素"), trackLabel, trackDot],
+      animations: [
+        {
+          type: "track",
+          target: "step_label",
+          start: 0,
+          end: 6,
+          from: 0,
+          to: 10,
+          easing: "linear",
+          driven: [
+            { element: "step_label", prop: "text", format: "第 {t} 步", decimals: 0 },
+            { element: "dot", prop: "x", from: 140, to: 820 },
+          ],
+        },
+      ],
+    }),
+  });
+}
+
+{
+  const name = "motion_morph";
+  const from = {
+    id: "claim_a",
+    type: "text",
+    props: { x: 140, y: 700, width: 500, height: 160, text: "旧的问题", fontSize: "subtitle", align: "center", valign: "middle", fill: "accent", color: "accent" },
+  };
+  const to = {
+    id: "claim_b",
+    type: "text",
+    props: { x: 440, y: 980, width: 620, height: 200, text: "新的结论", fontSize: "headline", align: "center", valign: "middle", fill: "blue", color: "blue" },
+  };
+  scenes.push({
+    name,
+    // t=2.0 是 morph 的线性中点：几何走到一半、文本已切到目标、claim_b 被替代不再渲染。
+    frame: 60,
+    scene: base(name, {
+      elements: [title("变形：问题变成结论"), from, to],
+      animations: [
+        { type: "morph", target: "claim_a", start: 1, end: 3, toElement: "claim_b", easing: "linear" },
+      ],
+    }),
+  });
+}
+
+{
+  const name = "motion_camera";
+  scenes.push({
+    name,
+    // t=2.5：camera（1s→4s，线性）推到一半，视窗在全景与目标之间；字幕不受影响不在此场景。
+    frame: 75,
+    scene: base(name, {
+      elements: [
+        title("镜头：放大关键区域"),
+        { id: "block_a", type: "shape", props: { x: 200, y: 500, width: 300, height: 300, shape: "rect", fill: "blue", radius: 16 } },
+        { id: "block_b", type: "shape", props: { x: 620, y: 900, width: 260, height: 260, shape: "rect", fill: "accent", radius: 16 } },
+        { id: "focus_label", type: "text", props: { x: 560, y: 820, width: 380, height: 60, text: "关键区域", fontSize: 44, align: "center", color: "text" } },
+      ],
+      animations: [
+        { type: "camera", target: "camera", start: 1, end: 4, easing: "linear", view: { x: 380, y: 700, width: 540, height: 960 } },
+      ],
+    }),
+  });
+}
