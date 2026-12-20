@@ -569,6 +569,7 @@ async def duplicate_project(db, project_id: str) -> Project:
         subtitle_style=copy.deepcopy(source.subtitle_style),
         music=copy.deepcopy(source.music),
         template_key=source.template_key,
+        narrative_pattern=source.narrative_pattern,
         publish_copy=copy.deepcopy(source.publish_copy),
         settings=copy.deepcopy(source.settings),
         cover_key=source.cover_key,
@@ -881,18 +882,22 @@ async def render_shot_clip(db, shot_id: str) -> dict:
     audio_path = await read_shot_audio(shot, render_service.renders_root() / "tmp" / "audio")
     audio_bytes = audio_path.read_bytes()
     render_service.install_media_for_render(shot.scene)
+    project = await get_project(db, shot.project_id)
     subtitles = shot.subtitles or []
+    subtitle_style = project.subtitle_style or None
     props = {
         "scene": shot.scene,
         "audioSrc": render_service.install_audio_for_render(shot.id, audio_bytes),
         "subtitles": subtitles,
         "narrationCues": shot.narration_cues or [],
+        "subtitleStyle": subtitle_style,
     }
     digest = hashlib.sha256(
         json.dumps(
             {
                 "scene": shot.scene,
                 "subtitles": subtitles,
+                "subtitleStyle": subtitle_style,
                 "audio": hashlib.sha1(audio_bytes).hexdigest(),
                 "pipeline": render_service.RENDER_PIPELINE_VERSION,
             },
@@ -1947,9 +1952,21 @@ def _version_out(row: SceneVersion, *, with_scene: bool) -> SceneVersionOut:
 async def tts_shot(
     db, shot_id: str, voice: str | None, style: str | None = None, rate: int | None = None
 ) -> Shot:
-    """只给这一个分镜配音（分镜独立配音，PRD §5.7.1）。"""
+    """只给这一个分镜配音（分镜独立配音，PRD §5.7.1）。
+
+    与整片配音同一套叙事留白节拍（PRD §5.7.4）：按内容模板声明的 lead_in / outro
+    与该镜的顺序决定首镜留白与末镜收束——单独配音不能悄悄丢掉节拍，否则同一镜
+    「整片配音」与「单镜重配」的音频与字幕时间戳会不一致。
+    """
     shot = await get_shot(db, shot_id)
-    await synthesize_shot(shot, voice=voice, style=style, rate=rate)
+    project = await get_project(db, shot.project_id, with_shots=True)
+    beats = _project_beats(project)
+    ordered = sorted(project.shots, key=lambda item: item.order_index)
+    index = next((i for i, item in enumerate(ordered) if item.id == shot.id), 0)
+    lead, tail = silence_for_shot(beats, index, len(ordered))
+    await synthesize_shot(
+        shot, voice=voice, style=style, rate=rate, beats=(lead, tail), word_offset=lead
+    )
     await refresh_project_duration(db, shot.project_id)
     await db.commit()
     await db.refresh(shot)

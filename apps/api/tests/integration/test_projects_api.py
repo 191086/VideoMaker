@@ -1011,6 +1011,11 @@ async def test_duplicate_project_clones_shots_scenes_and_history(
     """复制是独立的副本：分镜、场景、配音引用与版本历史都在，原项目不受影响。"""
     source = storyboarded_project
     await client.patch(f"/api/projects/{source['id']}", json={"description": "原项目的描述"})
+    # 叙事节拍是项目级设置：副本必须带上（回归：duplicate_project 漏拷 narrative_pattern）。
+    patched = await client.patch(
+        f"/api/projects/{source['id']}", json={"narrative_pattern": "puzzle"}
+    )
+    assert patched.status_code == 200, patched.text
 
     response = await client.post(f"/api/projects/{source['id']}/duplicate")
     assert response.status_code == 201, response.text
@@ -1020,6 +1025,7 @@ async def test_duplicate_project_clones_shots_scenes_and_history(
     assert clone["name"] == f"{source['name']} 副本"
     assert clone["status"] == source["status"]
     assert clone["description"] == "原项目的描述"
+    assert clone["narrative_pattern"] == "puzzle"
     assert clone["plan"] == source["plan"]
     assert clone["duration"] == pytest.approx(source["duration"])
     assert len(clone["shots"]) == len(source["shots"])
@@ -1293,3 +1299,77 @@ async def test_publish_assist_validates_export_state_and_copies(
     stored = edited.json()["publish_copy"]
     assert stored["hashtags"] == ["机器学习"]
     assert "最好" in stored["warnings"]
+
+
+async def test_render_shot_clip_passes_subtitle_style_and_varies_cache_digest(
+    client: AsyncClient, project: dict, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """单镜渲染带上项目字幕样式（回归：render_shot_clip 缺 subtitleStyle），样式改动换缓存键。
+
+    与整片导出的片段缓存同一口径：字幕样式进内容哈希，改样式 = 重渲染。
+    """
+    from sqlalchemy import select as sa_select
+
+    from app.models import Shot
+    from app.services import projects as projects_service
+    from app.services import render as render_service
+
+    # read_shot_audio 会核对对象大小：内存存储里放上配音对象。
+    projects_service.get_storage().put_bytes("tts/fake.mp3", b"ID3fake-audio")
+
+    scene = {
+        "scene_id": "placeholder",
+        "title": "示例",
+        "duration": 5,
+        "canvas": {"width": 1080, "height": 1920},
+        "elements": [
+            {
+                "id": "title",
+                "type": "text",
+                "props": {"x": 80, "y": 220, "width": 920, "height": 90, "text": "你好"},
+            }
+        ],
+        "animations": [],
+    }
+    response = await client.post(
+        f"/api/projects/{project['id']}/shots", json={"narration": "一段旁白。"}
+    )
+    shot_id = response.json()["id"]
+    shot_row = (await db.execute(sa_select(Shot).where(Shot.id == shot_id))).scalar_one()
+    shot_row.scene = scene
+    shot_row.dsl_status = "ok"
+    shot_row.audio_key = "tts/fake.mp3"
+    await db.commit()
+
+    captured: list[dict] = []
+
+    def fake_render(props, out_path):
+        captured.append(dict(props))
+        out_path.write_bytes(b"\x00\x00\x00\x18ftypfake")
+
+    monkeypatch.setattr(render_service, "render_scene", fake_render)
+
+    # 没设字幕样式：props 里 subtitleStyle 是 None。
+    first = await client.post(f"/api/shots/{shot_id}/render")
+    assert first.status_code == 200, first.text
+    assert first.json()["cached"] is False
+    assert captured[-1]["subtitleStyle"] is None
+    plain_digest = first.json()["url"].split("digest=")[1]
+
+    # 同一请求再发一次：命中缓存（digest 相同）。
+    again = await client.post(f"/api/shots/{shot_id}/render")
+    assert again.json()["cached"] is True
+    assert again.json()["url"] == first.json()["url"]
+
+    # 设置字幕样式：新 digest、渲染 props 带样式。
+    patched = await client.patch(
+        f"/api/projects/{project['id']}",
+        json={"subtitle_style": {"position": "top", "color": "accent"}},
+    )
+    assert patched.status_code == 200, patched.text
+    styled = await client.post(f"/api/shots/{shot_id}/render")
+    assert styled.status_code == 200, styled.text
+    assert styled.json()["cached"] is False
+    styled_digest = styled.json()["url"].split("digest=")[1]
+    assert styled_digest != plain_digest
+    assert captured[-1]["subtitleStyle"] == {"position": "top", "color": "accent"}

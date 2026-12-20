@@ -806,3 +806,40 @@ async def test_project_tts_passes_the_options_to_every_shot(
     assert all(call["rate"] == "+10%" and call["volume"] == "+8%" for call in fake_speech)
     for shot in response.json()["shots"]:
         assert shot["voice_style"] == "energetic" and shot["voice_rate"] == "+10%"
+
+
+async def test_single_shot_tts_applies_the_same_narration_beats(
+    client: AsyncClient, project: dict, db: AsyncSession, fake_speech
+) -> None:
+    """单镜配音与整片配音同一套节拍（回归：tts_shot 丢 beats / word_offset）。
+
+    同一镜「整片配音」与「单镜重配」的音频时长与字幕时间戳必须一致。
+    """
+    from sqlalchemy import select
+
+    from app.models import Shot
+
+    await client.patch(f"/api/projects/{project['id']}", json={"template_key": "concept"})
+    first = await _add_shot(client, project["id"], narration="开场的第一句旁白。")
+    second = await _add_shot(client, project["id"], narration="末镜的旁白。")
+
+    # 先整片配音定基线（第一镜 lead 0.8，末镜 tail 0.8）。
+    await client.post(f"/api/projects/{project['id']}/tts", json={})
+    rows = (await db.execute(select(Shot).order_by(Shot.order_index))).scalars().all()
+    by_id = {row.id: row for row in rows}
+    first_duration = by_id[first["id"]].audio_duration
+    first_cue_start = by_id[first["id"]].narration_cues[0]["start"]
+    last_duration = by_id[second["id"]].audio_duration
+    last_cue_start = by_id[second["id"]].narration_cues[0]["start"]
+
+    # 单镜重配第一镜：lead 保留，字幕平移一致。
+    response = await client.post(f"/api/shots/{first['id']}/tts", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["audio_duration"] == first_duration
+    assert response.json()["narration_cues"][0]["start"] == first_cue_start
+
+    # 单镜重配末镜：tail 收束保留，字幕不平移。
+    response = await client.post(f"/api/shots/{second['id']}/tts", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["audio_duration"] == last_duration
+    assert response.json()["narration_cues"][0]["start"] == last_cue_start

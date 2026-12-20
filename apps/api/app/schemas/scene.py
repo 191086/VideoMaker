@@ -661,8 +661,8 @@ class SceneModel(_Base):
     @field_validator("dsl_version", mode="before")
     @classmethod
     def _normalize_version(cls, value: Any) -> Any:
-        """历史 1.0 ~ 1.4 场景在解析后统一归一化为当前版本。"""
-        return DSL_VERSION if value in (None, "1.0", "1.1", "1.2", "1.3", "1.4") else value
+        """历史 1.0 ~ 1.5 场景在解析后统一归一化为当前版本。"""
+        return DSL_VERSION if value in (None, "1.0", "1.1", "1.2", "1.3", "1.4", "1.5") else value
 
 
 # ---------------------------------------------------------------------------

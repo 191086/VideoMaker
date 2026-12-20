@@ -356,10 +356,11 @@ def test_tensor_stack_and_shape_without_touching_plain_matrices() -> None:
         scene["elements"][2] = broken
         failed = validate_scene(scene)
         assert any(i.path == path for i in failed.issues), (path, failed.issue_lines())
-    # DSL 1.4 及更早的场景解析后归一化为当前版本。
-    upgraded = validate_scene(_scene(dsl_version="1.4"))
-    assert upgraded.success, upgraded.issue_lines()
-    assert upgraded.scene["dsl_version"] == DSL_VERSION == "1.6"
+    # DSL 1.5 及更早的场景解析后归一化为当前版本（回归：1.5 漏在归一化清单外）。
+    for historical in ("1.4", "1.5"):
+        upgraded = validate_scene(_scene(dsl_version=historical))
+        assert upgraded.success, (historical, upgraded.issue_lines())
+        assert upgraded.scene["dsl_version"] == DSL_VERSION == "1.6"
 
 
 # ---------------------------------------------------------------------------
