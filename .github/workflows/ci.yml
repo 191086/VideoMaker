@@ -5,6 +5,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # workflow_dispatch 只服务于下面的 visual-regen-amd64 维护 job：
+  # 在真实 amd64 runner 上重生成 linux-amd64 视觉基线，产物经 artifact 取回提交。
+  workflow_dispatch:
 
 # 同一分支 / PR 有新提交时，取消仍在运行的旧任务
 concurrency:
@@ -128,3 +131,46 @@ jobs:
             [ "$ok" = 1 ] || exit 1
             pnpm --filter @videomaker/render visual
           '
+
+  # 维护工具（仅 workflow_dispatch 手动触发）：在真实 amd64 runner 上重生成
+  # linux-amd64 视觉基线。镜像与 visual-check 完全同一份 Dockerfile（渲染环境一致）；
+  # golden/baselines/linux-amd64 全套（含 provenance.json）上传为 artifact，
+  # 由维护者取回后随 provenance 一起提交进仓库（baseline 与 provenance 必须成对提交，
+  # 见 apps/render/scripts/visual-regression.mjs 头注释）。
+  visual-regen-amd64:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 构建开发镜像（与 visual-check 同一 Dockerfile，字体 / 系统库一致）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: videomaker-dev:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 容器内重生成 linux-amd64 基线（visual:update）
+        run: |
+          docker run --rm videomaker-dev:ci sh -c '
+            ok=0
+            for i in 1 2 3; do
+              pnpm --filter @videomaker/render exec remotion browser ensure && { ok=1; break; }
+              echo "remotion browser ensure 第 ${i} 次失败，重试..."
+              sleep 5
+            done
+            [ "$ok" = 1 ] || exit 1
+            pnpm --filter @videomaker/render visual:update
+          '
+
+      - name: 上传 linux-amd64 基线 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-baselines-linux-amd64
+          path: apps/render/golden/baselines/linux-amd64
+          if-no-files-found: error
