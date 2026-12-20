@@ -124,7 +124,8 @@
   "font": {
     "sans": "Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif",
     "math": "'STIX Two Math', 'Times New Roman', 'Songti SC', serif",
-    "serif": "'Noto Serif SC', 'Songti SC', 'Times New Roman', serif"
+    "serif": "'Noto Serif SC', 'Songti SC', 'Times New Roman', serif",
+    "mono": "'SF Mono', 'JetBrains Mono', Menlo, Consolas, 'Courier New', monospace"
   },
 
   "type": {

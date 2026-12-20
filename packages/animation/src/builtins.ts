@@ -5,6 +5,7 @@ import { Arrow } from "./components/Arrow";
 import { CoordinateSystem, FunctionCurve } from "./components/Charts";
 import { Flowchart } from "./components/Flowchart";
 import { BarChart, FeatureMap, LineChart, Matrix } from "./components/DataViz";
+import { Code } from "./components/Code";
 import { ImageElement } from "./components/Image";
 import { VideoElement } from "./components/Video";
 
@@ -21,5 +22,6 @@ registerElement("bar_chart", BarChart);
 registerElement("line_chart", LineChart);
 registerElement("matrix", Matrix);
 registerElement("feature_map", FeatureMap);
+registerElement("code", Code);
 registerElement("image", ImageElement);
 registerElement("video", VideoElement);

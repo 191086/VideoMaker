@@ -204,6 +204,14 @@ class MatrixProps(BoxProps):
     )
 
 
+class CodeProps(BoxProps):
+    """代码执行过程（PRD §5.3.6）：等宽逐行 + 行号；line 是当前执行行（track 驱动 = 逐步执行）。"""
+
+    code: str = Field(min_length=1, max_length=2000)
+    line: int | None = Field(default=None, ge=0)
+    label: str | None = None
+
+
 class FeatureMapFocus(_Base):
     """feature_map 的高亮窗口（卷积核位置）：可被 track 经 focus.row / focus.col 驱动。"""
 
@@ -301,6 +309,7 @@ ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {
     "line_chart": LineChartProps,
     "matrix": MatrixProps,
     "feature_map": FeatureMapProps,
+    "code": CodeProps,
     "image": ImageProps,
     "video": VideoProps,
 }
@@ -705,6 +714,17 @@ def _validate_cross(scene: SceneModel) -> list[SceneIssue]:
                                 f'流程图边引用了不存在的节点 "{edge.get(end_key)}"',
                             )
                         )
+        if el.type == "code":
+            code_text = str(el.props.get("code") or "")
+            line_count = code_text.count("\n") + 1
+            line = el.props.get("line") or 0
+            if line > line_count:
+                issues.append(
+                    SceneIssue(
+                        f"elements[{i}].props.line",
+                        f"code 的 line（{line}）超出了代码行数（{line_count} 行）",
+                    )
+                )
         if el.type == "feature_map":
             values = el.props.get("values") or []
             width = len(values[0]) if values else 0

@@ -969,3 +969,53 @@ const trackDot = {
     }),
   });
 }
+
+// 代码执行组件（PRD §5.3.6）：等宽逐行 + 行号 + 当前行执行高亮。
+{
+  const name = "code_walkthrough";
+  scenes.push({
+    name,
+    frame: 90,
+    scene: base(name, {
+      elements: [
+        title("梯度下降的三行代码"),
+        {
+          id: "gd_code",
+          type: "code",
+          props: {
+            x: 140,
+            y: 460,
+            width: 800,
+            height: 560,
+            code: "theta = 0.0\nfor step in range(steps):\n    grad = 2 * theta - 4\n    theta = theta - lr * grad",
+            line: 3,
+            label: "train.py",
+            fill: "inset",
+          },
+        },
+        {
+          id: "state_text",
+          type: "text",
+          props: { x: 140, y: 1120, width: 800, height: 90, text: "step = 2, theta = 3.20", fontSize: "subtitle", align: "center", color: "accent" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "gd_code", start: 0.2, end: 1.4 },
+        {
+          type: "track",
+          target: "gd_code",
+          start: 1.4,
+          end: 7,
+          from: 1,
+          to: 4,
+          easing: "linear",
+          driven: [
+            { element: "gd_code", prop: "line", from: 1, to: 4, decimals: 0 },
+            { element: "state_text", prop: "text", format: "step = {t}", decimals: 0 },
+          ],
+        },
+      ],
+    }),
+  });
+}

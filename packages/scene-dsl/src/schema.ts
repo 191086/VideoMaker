@@ -169,6 +169,15 @@ export const ELEMENT_PROP_SCHEMAS = {
    * Attention 权重、IoU / 置信度矩阵等。focus 是高亮窗口（卷积核位置），可被 track 经
    * "focus.row" / "focus.col" 驱动做窗口滑动。
    */
+  /**
+   * 代码执行过程（PRD §5.3.6）：等宽逐行 + 行号；`line` 是当前执行行（1-based，0 = 无高亮），
+   * 由 track 驱动即为逐行执行的动画。代码片段 ≤ 24 行（可读性）。
+   */
+  code: baseProps.extend({
+    code: z.string().min(1).max(2000),
+    line: z.number().min(0).optional(),
+    label: z.string().optional(),
+  }),
   feature_map: baseProps.extend({
     /** 0~1 的二维网格（每行等长，≤ 16×16）。 */
     values: z.array(z.array(num.min(0).max(1))).min(1),
@@ -281,6 +290,7 @@ export const elementSchema = z.discriminatedUnion("type", [
   z.object({ id: z.string().min(1), type: z.literal("line_chart"), props: ELEMENT_PROP_SCHEMAS.line_chart.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("matrix"), props: ELEMENT_PROP_SCHEMAS.matrix.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("feature_map"), props: ELEMENT_PROP_SCHEMAS.feature_map.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("code"), props: ELEMENT_PROP_SCHEMAS.code.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("image"), props: ELEMENT_PROP_SCHEMAS.image.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("video"), props: ELEMENT_PROP_SCHEMAS.video.loose() }),
 ]);
@@ -652,6 +662,17 @@ export const sceneSchema = z
               });
             }
           }
+        }
+      }
+      if (el.type === "code") {
+        const lineCount = el.props.code.split("\n").length;
+        const line = el.props.line ?? 0;
+        if (line > lineCount) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["elements", i, "props", "line"],
+            message: `code 的 line（${line}）超出了代码行数（${lineCount} 行）`,
+          });
         }
       }
       if (el.type === "feature_map") {

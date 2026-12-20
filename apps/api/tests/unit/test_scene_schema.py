@@ -480,3 +480,43 @@ def test_morph_rejects_missing_self_or_arrow_targets() -> None:
     assert "animations[0].toElement" in paths
     assert "animations[1].toElement" in paths
     assert "animations[2].toElement" in paths
+
+
+def test_code_component_validates_line_range() -> None:
+    scene = _scene()
+    scene["elements"].append(
+        {
+            "id": "snippet",
+            "type": "code",
+            "props": {
+                "x": 100,
+                "y": 300,
+                "width": 600,
+                "height": 400,
+                "code": "a = 1\nb = a + 1",
+                "line": 2,
+            },
+        }
+    )
+    scene["animations"] = [
+        {
+            "type": "track",
+            "target": "snippet",
+            "start": 0,
+            "end": 2,
+            "from": 1,
+            "to": 2,
+            "easing": "linear",
+            "driven": [{"element": "snippet", "prop": "line", "from": 1, "to": 2, "decimals": 0}],
+        },
+    ]
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+
+    scene["elements"][-1]["props"]["line"] = 5
+    failed = validate_scene(scene)
+    assert not failed.success
+    assert any(i.path == "elements[2].props.line" for i in failed.issues)
+    # line 缺省为 0（无高亮）也合法。
+    scene["elements"][-1]["props"].pop("line")
+    assert validate_scene(scene).success

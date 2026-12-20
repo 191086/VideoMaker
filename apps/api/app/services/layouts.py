@@ -904,6 +904,7 @@ _CONTAINER_TYPES = {
     "line_chart",
     "matrix",
     "feature_map",
+    "code",
 }
 
 
