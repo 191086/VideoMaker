@@ -1136,3 +1136,26 @@ const trackDot = {
     }),
   });
 }
+
+// 自然语言生成的组件（PRD 第四阶段）：真实 LLM 生成的 iou_demo，人工评审后入库。
+{
+  const name = "iou_demo";
+  scenes.push({
+    name,
+    frame: 90,
+    scene: base(name, {
+      elements: [
+        { id: "title", type: "text", props: { x: 80, y: 220, width: 920, height: 90, text: "IoU：预测框与真实框的重叠度", fontSize: "title", fontWeight: "bold", align: "center", valign: "middle", color: "text" } },
+        {
+          id: "iou",
+          type: "iou_demo",
+          props: { x: 140, y: 480, width: 800, height: 640, predLabel: "预测框", gtLabel: "真实框" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "iou", start: 0.4, end: 1.6 },
+      ],
+    }),
+  });
+}

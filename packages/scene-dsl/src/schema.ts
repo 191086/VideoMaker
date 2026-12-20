@@ -198,6 +198,40 @@ export const ELEMENT_PROP_SCHEMAS = {
   /**
    * 图片：`media://<对象 key>`（素材库上传的图片，由系统解析成预览地址或成片静态文件）或绝对 URL。
    */
+  iou_demo: baseProps.extend({
+  /** 预测框左上角 x（相对绘图区归一化 0–1，缺省 0.35） */
+  predX: z.number().min(0).max(1).optional(),
+  /** 预测框左上角 y（0–1，缺省 0.30） */
+  predY: z.number().min(0).max(1).optional(),
+  /** 预测框宽（0–1，缺省 0.40） */
+  predW: z.number().min(0.05).max(1).optional(),
+  /** 预测框高（0–1，缺省 0.40） */
+  predH: z.number().min(0.05).max(1).optional(),
+  /** 真实框左上角 x（0–1，缺省 0.20） */
+  gtX: z.number().min(0).max(1).optional(),
+  /** 真实框左上角 y（0–1，缺省 0.45） */
+  gtY: z.number().min(0).max(1).optional(),
+  /** 真实框宽（0–1，缺省 0.40） */
+  gtW: z.number().min(0.05).max(1).optional(),
+  /** 真实框高（0–1，缺省 0.40） */
+  gtH: z.number().min(0.05).max(1).optional(),
+  /** 预测框标签文本（缺省 预测框 Pred） */
+  predLabel: z.string().optional(),
+  /** 真实框标签文本（缺省 真实框 GT） */
+  gtLabel: z.string().optional(),
+  /** 底部数值条标签（缺省 IoU） */
+  iouLabel: z.string().optional(),
+  /** 显示的 IoU 数值 0–1（省略时按两框几何自动计算） */
+  iouValue: z.number().min(0).max(1).optional(),
+  /** 交集填充不透明度 0–1（缺省 0.35） */
+  intersectionOpacity: z.number().min(0).max(1).optional(),
+  /** 预测框颜色：设计令牌名或 #RRGGBB（缺省 warning） */
+  predColor: z.string().optional(),
+  /** 真实框颜色：设计令牌名或 #RRGGBB（缺省 success） */
+  gtColor: z.string().optional(),
+  /** 交集高亮颜色：设计令牌名或 #RRGGBB（缺省 primary） */
+  intersectionColor: z.string().optional(),
+  }),
   image: baseProps.extend({
     src: z.string().min(1),
     fit: z.enum(["contain", "cover"]).default("contain"),
@@ -292,6 +326,7 @@ export const elementSchema = z.discriminatedUnion("type", [
   z.object({ id: z.string().min(1), type: z.literal("feature_map"), props: ELEMENT_PROP_SCHEMAS.feature_map.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("code"), props: ELEMENT_PROP_SCHEMAS.code.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("image"), props: ELEMENT_PROP_SCHEMAS.image.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("iou_demo"), props: ELEMENT_PROP_SCHEMAS.iou_demo.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("video"), props: ELEMENT_PROP_SCHEMAS.video.loose() }),
 ]);
 

@@ -58,6 +58,10 @@ ELEMENT_CATALOG: dict[str, dict] = {
         "desc": "代码执行过程（PRD §5.3.6）：等宽逐行渲染 + 行号；line 是当前执行行（1-based，0 = 无高亮），由 track 驱动即为逐行执行的动画，变量状态用旁边 text 元素 + 同一 track 驱动。代码片段 ≤ 24 行。",
         "props": "code(必填，代码原文)、line(当前执行行)、label、fill(底色令牌)、color(代码文字色)",
     },
+    "iou_demo": {
+        "desc": "IoU交并比演示：并排叠加预测框与真实框两个矩形，高亮二者交集区域，并在下方以数值条呈现 IoU，用于目标检测中交并比概念的教学演示。",
+        "props": "predX/predY/predW/predH: 预测框位置与宽高（0–1 归一化，默认 0.35/0.30/0.40/0.40），gtX/gtY/gtW/gtH: 真实框位置与宽高（0–1 归一化，默认 0.20/0.45/0.40/0.40），predLabel: 预测框标签文本（默认 预测框 Pred），gtLabel: 真实框标签文本（默认 真实框 GT），iouLabel: 底部数值条标签（默认 IoU），iouValue: 显示的 IoU 值 0–1（省略时按两框几何自动计算），intersectionOpacity: 交集填充不透明度 0–1（默认 0.35），predColor: 预测框颜色（令牌名 warning 或 #RRGGBB，默认 warning），gtColor: 真实框颜色（令牌名 success 或 #RRGGBB，默认 success），intersectionColor: 交集高亮颜色（令牌名 primary 或 #RRGGBB，默认 primary），width: 元素盒宽（默认 360），height: 元素盒高（默认 260）；动画通道：draw=边框画出与数值条生长，opacity=交集与框体淡入，text=IoU 数值滚动",
+    },
     "feature_map": {
         "desc": "特征图 / 权重矩阵（PRD §5.3.3~5.3.4）：0~1 网格按值深浅着色，表达 Feature Map、Attention 权重、IoU / 置信度矩阵。focus 高亮窗口（卷积核位置）可被 track 经 focus.row / focus.col 驱动滑动。",
         "props": "values:[[0~1]]（每行等长，≤16×16）、focus:{row, col, rows, cols}、focusColor、showValues(小网格才开)、label、fill(底色令牌)",

@@ -906,6 +906,7 @@ _CONTAINER_TYPES = {
     "matrix",
     "feature_map",
     "code",
+    "iou_demo",
 }
 
 

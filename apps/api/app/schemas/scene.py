@@ -212,6 +212,29 @@ class CodeProps(BoxProps):
     label: str | None = None
 
 
+class IouDemoProps(BoxProps):
+class IouDemoProps(BoxProps):
+    # IoU 交并比演示组件属性，与 TS iouDemoProps 一一对应，全部可选
+    pred_x: Optional[float] = Field(default=None, alias='predX', ge=0, le=1)      # 预测框左上角 x（0–1，缺省 0.35）
+    pred_y: Optional[float] = Field(default=None, alias='predY', ge=0, le=1)      # 预测框左上角 y（0–1，缺省 0.30）
+    pred_w: Optional[float] = Field(default=None, alias='predW', ge=0.05, le=1)   # 预测框宽（0–1，缺省 0.40）
+    pred_h: Optional[float] = Field(default=None, alias='predH', ge=0.05, le=1)   # 预测框高（0–1，缺省 0.40）
+    gt_x: Optional[float] = Field(default=None, alias='gtX', ge=0, le=1)          # 真实框左上角 x（0–1，缺省 0.20）
+    gt_y: Optional[float] = Field(default=None, alias='gtY', ge=0, le=1)          # 真实框左上角 y（0–1，缺省 0.45）
+    gt_w: Optional[float] = Field(default=None, alias='gtW', ge=0.05, le=1)       # 真实框宽（0–1，缺省 0.40）
+    gt_h: Optional[float] = Field(default=None, alias='gtH', ge=0.05, le=1)       # 真实框高（0–1，缺省 0.40）
+    pred_label: Optional[str] = Field(default=None, alias='predLabel')            # 预测框标签（缺省 预测框 Pred）
+    gt_label: Optional[str] = Field(default=None, alias='gtLabel')                # 真实框标签（缺省 真实框 GT）
+    iou_label: Optional[str] = Field(default=None, alias='iouLabel')              # 数值条标签（缺省 IoU）
+    iou_value: Optional[float] = Field(default=None, alias='iouValue', ge=0, le=1) # 覆盖自动计算的 IoU（0–1）
+    intersection_opacity: Optional[float] = Field(default=None, alias='intersectionOpacity', ge=0, le=1) # 交集不透明度（缺省 0.35）
+    pred_color: Optional[str] = Field(default=None, alias='predColor')            # 预测框颜色：令牌名或 #RRGGBB（缺省 warning）
+    gt_color: Optional[str] = Field(default=None, alias='gtColor')                # 真实框颜色：令牌名或 #RRGGBB（缺省 success）
+    intersection_color: Optional[str] = Field(default=None, alias='intersectionColor') # 交集颜色：令牌名或 #RRGGBB（缺省 primary）
+
+    label: str | None = None
+
+
 class FeatureMapFocus(_Base):
     """feature_map 的高亮窗口（卷积核位置）：可被 track 经 focus.row / focus.col 驱动。"""
 
@@ -309,6 +332,7 @@ ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {
     "line_chart": LineChartProps,
     "matrix": MatrixProps,
     "feature_map": FeatureMapProps,
+    "iou_demo": IouDemoProps,
     "code": CodeProps,
     "image": ImageProps,
     "video": VideoProps,

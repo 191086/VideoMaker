@@ -45,7 +45,7 @@ SCRIPT_IMPORT_SYSTEM = (
     "key_message 一句话；duration 按旁白字数估算（每秒约 4 个汉字，6~15 秒）；"
     "components 从可用元素类型里挑；transition 第一个镜头用 fade，其余按内容选；\n"
     "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, "
-    "flowchart, bar_chart, line_chart, matrix, feature_map, code, attention_bars, image, video。"
+    "flowchart, bar_chart, line_chart, matrix, feature_map, code, attention_bars, iou_demo, image, video。"
 )
 
 PLAN_OUTPUT = (
@@ -109,7 +109,7 @@ SCRIPT_SYSTEM = (
     "关键画面出现后留出静默的节拍，让观众看清。\n"
     "- 按策划拍：hook 决定开场（前 3 秒按它抛出问题或反直觉现象），core_points 与 outline 决定镜头的顺序与取舍，"
     "visual_suggestions 里提到的画面要用上；结尾 1 个镜头小结。\n"
-    "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, line_chart, matrix, feature_map, code, attention_bars, image, video。\n"
+    "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, line_chart, matrix, feature_map, code, attention_bars, iou_demo, image, video。\n"
     "- payload.narrative（叙事节拍模板，第三阶段）存在时，镜头的顺序与内容必须对齐节拍序列："
     "每个镜头对应一个节拍的叙事功能（例如谜题型先抛反直觉谜题、再揭晓反转），"
     "旁白的写法符合该节拍的张力安排；不要增删节拍。\n"
