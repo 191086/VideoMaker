@@ -9,7 +9,7 @@
 - 前端：Next.js（SPA 模式）+ React + TypeScript + Tailwind CSS + shadcn/ui
 - 动画/渲染：React/SVG 动画组件（自研，同源渲染）+ Remotion 视频合成 + Manim 数学动画 + FFmpeg 后处理
 - 后端：Python + FastAPI，SQLAlchemy + PostgreSQL，Celery + Redis，MinIO 对象存储
-- 本地基础设施：**不使用 Docker**，PostgreSQL / Redis / MinIO / FFmpeg / Cairo / Pango 全部通过 Homebrew 安装与运行
+- 本地基础设施：**统一用 Docker Compose**，PostgreSQL / Redis / MinIO 与 Node / Python / FFmpeg / Cairo / Pango 全部跑在容器内，不依赖宿主机包管理器
 
 备选方案 B（Vite SPA）与 C（全 TypeScript 后端）被否决：A 与 PRD 零偏差，且 Manim / AI 生态在 Python 侧最顺；代价是 Scene DSL 类型需要在 TS 与 Python 两侧维护（见 §8）。
 
@@ -29,7 +29,7 @@ flowchart TB
     WORKER[Celery Worker<br/>渲染任务 / Manim]
     MANIM[Manim CE]
   end
-  subgraph Infra[本地基础设施 · Homebrew]
+  subgraph Infra[本地基础设施 · Docker Compose]
     PG[(PostgreSQL 17)]
     REDIS[(Redis 8)]
     MINIO[(MinIO)]
@@ -68,8 +68,8 @@ flowchart TB
 | DSL 校验 | zod | 4.6.7 | Scene DSL Schema 与 TS 类型单一来源 |
 | 视频合成 | Remotion | 4.0.550 | 组合 `Scene`，`calculateMetadata` 从 DSL 推导尺寸/时长 |
 | 数学动画 | Manim CE | 0.22.1 | 产物作为素材嵌入场景，不维护第二套动画实现 |
-| 视频处理 | FFmpeg | 7.1.1（brew） | 编码、混音、字幕烧录 |
-| 矢量渲染依赖 | Cairo / Pango | 1.18.4 / 1.56.3（brew） | Manim / pycairo 运行时依赖 |
+| 视频处理 | FFmpeg | 7.1（Debian bookworm，镜像内 apt） | 编码、混音、字幕烧录 |
+| 矢量渲染依赖 | Cairo / Pango | 1.16 / 1.50（Debian bookworm，镜像内 apt） | Manim / pycairo 运行时依赖 |
 | 后端语言 | Python | 3.12（uv 管理） | `apps/api/.python-version` |
 | Python 工具链 | uv | 0.7.4 | 依赖与虚拟环境；`uv.lock` 锁定 |
 | Web 框架 | FastAPI | 0.168.1 | Uvicorn 0.58 提供 ASGI |
@@ -77,9 +77,10 @@ flowchart TB
 | ORM | SQLAlchemy 2（async）+ psycopg 3 | 2.1.10 / 3.3.10 | API 侧 async engine；Celery 任务内另建 sync engine |
 | 迁移 | Alembic | 1.20.1 | 首个模型落地时初始化 `migrations/` |
 | 任务队列 | Celery（Redis 作 broker + backend） | 5.7.0 | 长耗时渲染任务、重试、路由 |
-| 缓存 / 队列 | Redis | 8.12.2（brew） | 任务状态与缓存 |
-| 数据库 | PostgreSQL | 17.11（brew `postgresql@17`） | 结构化数据 |
-| 对象存储 | MinIO（S3 兼容） | 2025-10-15（brew） | 图片、音频、视频；生产切 S3 |
+| 缓存 / 队列 | Redis | 8（Docker 镜像 `redis:8`） | 任务状态与缓存 |
+| 数据库 | PostgreSQL | 17（Docker 镜像 `postgres:17`） | 结构化数据 |
+| 对象存储 | MinIO（S3 兼容） | Docker 镜像（可用 `MINIO_IMAGE` 覆盖） | 图片、音频、视频；生产切 S3 |
+| 开发环境 | Docker Compose | Compose v2 | 一个镜像覆盖 Node 22 + pnpm 10 + Python 3.12 + uv + FFmpeg + Cairo/Pango；源码 bind mount，依赖与数据用命名卷 |
 | LLM 调用 | httpx → OpenAI 兼容接口（GLM） | 0.29.0 | 异步 HTTP；`LLM_API_KEY` 为空时自动回退到 Mock 导演；带图片的评审请求走 `LLM_VISION_MODEL`（缺省同主模型） |
 | 配音 | edge-tts | ≥7.0 | 免费、中文自然、pip 直装、无需 key；后续可换付费 TTS |
 | 后端质量 | ruff + pytest(+asyncio) | 0.17.7 / 9.2.0 | lint、format、测试 |
@@ -91,7 +92,7 @@ flowchart TB
 |---|---|---|
 | 任务队列：Celery / RQ | **Celery** | 渲染任务长耗时、需要重试/路由/结果后端；Celery 生态成熟，Redis 同时承担 broker 与 backend。 |
 | AI 编排：LangGraph 或轻量工作流 | **第一、二阶段用轻量自研工作流**（pydantic 模型 + 显式步骤函数），第三阶段再评估 LangGraph | 策划→脚本→分镜→DSL 是线性多步流程，带 Schema 校验与最多 3 次修复重试即可；先不引入图编排抽象。 |
-| 对象存储：MinIO / S3 | **本地 MinIO（brew），生产 S3** | 同一 S3 API，代码不区分。 |
+| 对象存储：MinIO / S3 | **本地 MinIO（Docker），生产 S3** | 同一 S3 API，代码不区分。 |
 | 前端：Next.js | **保留 Next.js，但按 SPA 使用** | 工作台无 SEO/SSR 需求；关闭 `cacheComponents`/预取，页面全部 client component。 |
 | 图形画布：SVG / Canvas | **SVG 优先**（`SceneRenderer` 输出 SVG） | 元素可寻址、易做选中/编辑、与 Remotion 渲染一致；大数据量热力图等再局部用 Canvas。 |
 | 公式：KaTeX / MathJax | **KaTeX** | 同步渲染、无异步字体加载，视频帧确定性更好。 |
@@ -108,10 +109,11 @@ VideoMaker/
 │   ├── scene-dsl/  @videomaker/scene-dsl  Scene DSL zod Schema + TS 类型（无 React 依赖）
 │   └── animation/  @videomaker/animation  动画组件注册表 + SceneRenderer（仅依赖 React）
 ├── scripts/
-│   └── services.sh                      Homebrew 服务管理（setup/start/stop/status/reset）
+│   └── services.sh                      Docker 服务管理（setup/start/stop/status/reset）
 ├── docs/
 │   ├── PRD.md
 │   └── tech-stack.md                    本文
+├── Dockerfile / compose.yaml            开发镜像与本地服务编排
 ├── package.json / pnpm-workspace.yaml / pnpm-lock.yaml
 └── README.md
 ```
@@ -129,25 +131,38 @@ apps/api（Python，独立；通过 HTTP/JSON 与 web 交互，通过文件/CLI 
 2. 新增动画组件：在 `scene-dsl` 的 `ELEMENT_PROP_SCHEMAS` + `elementSchema` 登记 props Schema，在 `animation` 实现组件并用 `registerElement` 注册。
 3. Python 侧解析 LLM 输出的 Scene DSL 时，必须做等价校验（见 §8）。
 
-## 6. 本地环境（Homebrew，无 Docker）
+## 6. 本地环境（Docker Compose）
 
-| 组件 | 安装 | 端口 / 凭据 | 管理方式 |
+开发环境完全容器化，不依赖宿主机安装 Node / Python / FFmpeg / Cairo / Pango。
+
+| 组件 | 来源 | 端口 / 凭据 | 管理方式 |
 |---|---|---|---|
-| PostgreSQL 17 | `brew install postgresql@17` | `localhost:5432`，用户=系统用户名，无密码，库 `videomaker` | `brew services start/stop postgresql@17` |
-| Redis 8 | `brew install redis` | `localhost:6379` | `brew services start/stop redis` |
-| MinIO | `brew install minio` | API `:9000`，控制台 `:9001`，`minioadmin / minioadmin` | `brew services start/stop minio`，数据目录 `/opt/homebrew/var/minio` |
-| FFmpeg / Cairo / Pango | `brew install ffmpeg cairo pango` | — | 可执行文件/动态库 |
+| Node 22 + pnpm 10 | 开发镜像（`Dockerfile`） | — | `scripts/services.sh exec pnpm ...` |
+| Python 3.12 + uv | 开发镜像（`Dockerfile`） | — | `scripts/services.sh exec sh -c "cd apps/api && uv run ..."` |
+| PostgreSQL 17 | `postgres:17-bookworm` | `localhost:5432`，用户 `videomaker` / 密码 `videomaker`，库 `videomaker` | 数据卷 `pgdata` |
+| Redis 8 | `redis:8` | `localhost:6379` | 容器 |
+| MinIO | `MINIO_IMAGE`（默认国内可达镜像缓存） | API `:9000`，控制台 `:9001`，`minioadmin / minioadmin` | 数据卷 `miniodata` |
+| FFmpeg / Cairo / Pango | 开发镜像内 apt | — | 随镜像构建 |
+| Remotion Chrome Headless Shell | `deps` 服务预下载（`setup` 时装入 bind mount） | — | compose 首次启动时装入 |
 
 一键脚本：
 
 ```bash
-scripts/services.sh setup    # 安装缺失的 brew 依赖
-scripts/services.sh start    # 启动 PG / Redis / MinIO，等待就绪，确保数据库 videomaker 存在
-scripts/services.sh status   # 查看服务与可达性
-scripts/services.sh stop     # 停止服务
+scripts/services.sh setup    # 构建镜像并把 Node / Python 依赖装进命名卷
+scripts/services.sh start    # 启动 PG / Redis / MinIO / API / Web / Worker
+scripts/services.sh status   # 查看容器与健康状态
+scripts/services.sh stop     # 停止容器（保留数据卷）
+scripts/services.sh reset    # 删除容器与数据卷（清空数据库 / MinIO / 依赖）
 ```
 
-应用端口：web `:3000`，API `:8000`（Swagger：`http://localhost:8000/docs`）。
+应用端口：web `:3000`，API `:8000`（Swagger：`http://localhost:8000/docs`），Remotion Studio `:3002`（`docker compose --profile studio up -d studio`）。
+
+设计要点：
+
+- 源码目录以 bind mount 挂到 `/app`，`uvicorn --reload` 与 `next dev` 直接热重载。
+- `node_modules`、`apps/api/.venv`、`apps/web/.next` 用命名卷隔离，避免宿主机与 Linux 容器的原生二进制混用；首次由 `deps` 服务安装。
+- API 容器启动时自动执行 `uv run alembic upgrade head`；测试库 `videomaker_test` 由 `tests/conftest.py` 自动创建。
+- `apps/api/.env` 只承载 LLM / TTS 等个人配置；PG / Redis / MinIO 的容器内地址由 compose 注入，宿主机访问统一走 `localhost` 映射端口。
 
 ## 7. 关键约定
 

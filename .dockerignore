@@ -1,0 +1,37 @@
+# 版本控制与本地工具
+.git
+.gitignore
+.DS_Store
+.zed/
+.codegraph/
+.playwright-mcp/
+
+# 宿主机已安装的依赖：镜像内重新安装，避免 macOS / Linux 二进制混用
+node_modules
+**/node_modules
+apps/api/.venv
+
+# 构建产物与运行时数据
+**/.next
+**/out
+**/dist
+**/*.tsbuildinfo
+renders
+apps/render/build
+apps/render/golden/actual
+apps/render/golden/props
+
+# 本地环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# Python 缓存
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+
+# 日志
+*.log

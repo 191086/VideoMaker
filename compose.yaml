@@ -1,0 +1,152 @@
+name: videomaker
+
+# 应用容器共用的配置：源码以 bind mount 挂载（热重载），
+# node_modules / .venv / .next 用命名卷隔离，避免宿主机与容器的平台二进制混用。
+x-dev-common: &dev-common
+  build:
+    context: .
+  environment: &dev-environment
+    DATABASE_URL: postgresql+psycopg://videomaker:videomaker@postgres:5432/videomaker
+    REDIS_URL: redis://redis:6379/0
+    MINIO_ENDPOINT: minio:9000
+    MINIO_ACCESS_KEY: minioadmin
+    MINIO_SECRET_KEY: minioadmin
+    CORS_ORIGINS: '["http://localhost:3000"]'
+    TEST_DATABASE_URL: postgresql+psycopg://videomaker:videomaker@postgres:5432/videomaker_test
+  env_file:
+    - path: apps/api/.env
+      required: false
+  volumes: &dev-volumes
+    - .:/app
+    - node_modules:/app/node_modules
+    - api_venv:/app/apps/api/.venv
+    - web_next:/app/apps/web/.next
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:17-bookworm
+    environment:
+      POSTGRES_USER: videomaker
+      POSTGRES_PASSWORD: videomaker
+      POSTGRES_DB: videomaker
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U videomaker -d videomaker"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: public.ecr.aws/docker/library/redis:8
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  minio:
+    # Docker Hub 上的 minio/minio 已停止公开分发；默认使用国内可达的镜像缓存。
+    # 可用 MINIO_IMAGE 覆盖为自建 / 其他可用的 MinIO 镜像。
+    image: ${MINIO_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/minio/minio:latest}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # 一次性依赖安装：源码是 bind mount，node_modules / .venv 是空命名卷，
+  # 首次启动需要把依赖装进卷；之后 pnpm / uv 都会秒过。
+  # Chrome Headless Shell 也在此预下载（落在 bind mount 的 node_modules 内，
+  # 镜像内预装会被 bind mount 遮蔽，且宿主机缓存可在 reset 后复用）。
+  deps:
+    <<: *dev-common
+    command: sh -c "pnpm install --frozen-lockfile && pnpm --filter @videomaker/render exec remotion browser ensure && cd apps/api && uv sync --locked"
+    restart: "no"
+
+  api:
+    <<: *dev-common
+    working_dir: /app/apps/api
+    command: >
+      sh -c "uv run alembic upgrade head &&
+      uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      deps:
+        condition: service_completed_successfully
+
+  web:
+    <<: *dev-common
+    command: pnpm dev:web --hostname 0.0.0.0
+    ports:
+      - "3000:3000"
+    depends_on:
+      deps:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *dev-common
+    working_dir: /app/apps/api
+    command: uv run celery -A app.workers.celery_app worker --loglevel=info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      deps:
+        condition: service_completed_successfully
+
+  # 常驻工具容器：docker compose exec dev bash / pnpm test / pytest ...
+  dev:
+    <<: *dev-common
+    command: sleep infinity
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      deps:
+        condition: service_completed_successfully
+
+  # 可选：Remotion Studio，`docker compose --profile studio up -d studio`
+  studio:
+    <<: *dev-common
+    working_dir: /app/apps/render
+    command: pnpm exec remotion studio src/index.ts --host 0.0.0.0 --port 3002
+    ports:
+      - "3002:3002"
+    profiles: ["studio"]
+    depends_on:
+      deps:
+        condition: service_completed_successfully
+
+volumes:
+  node_modules:
+  api_venv:
+  web_next:
+  pgdata:
+  miniodata:

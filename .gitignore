@@ -23,7 +23,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# local runtime data (Homebrew services / renders)
+# local runtime data (Docker volumes / renders)
 .minio-data/
 renders/
 

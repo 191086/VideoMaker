@@ -12,26 +12,34 @@ apps/api        FastAPI 业务服务 + Celery worker（Python 3.12，uv 管理�
 apps/render     Remotion 合成：Scene + 旁白音频 + 字幕 → 分镜 MP4
 packages/scene-dsl   Scene DSL Schema（zod）与 TS 类型；tokens/design-tokens.json 设计令牌（TS / Python 共用）
 packages/animation   动画组件注册表 + SceneRenderer + 字幕层（web 预览与成片同源）
-scripts/services.sh  Homebrew 服务管理（替代 docker-compose）
+scripts/services.sh  Docker 本地服务管理（PostgreSQL / Redis / MinIO + 开发容器）
 ```
 
 ## 首次启动
 
-前置：macOS + Homebrew。本机不使用 Docker。
+前置：Docker Desktop（或 Docker Engine + Docker Compose v2）。不需要在宿主机安装 Node / Python / FFmpeg 或任何其他系统库。
 
 ```bash
-# 1. 系统依赖（node / pnpm / uv / postgresql@17 / redis / minio / ffmpeg / cairo / pango）
+# 1. 构建开发镜像（Node 22 + pnpm + Python 3.12 + FFmpeg + Cairo/Pango），
+#    并把 Node / Python 依赖安装进命名卷
 scripts/services.sh setup
 
-# 2. 启动 PostgreSQL、Redis、MinIO，并创建数据库 videomaker
+# 2. 启动 PostgreSQL / Redis / MinIO / API / Web / Worker（API 启动时自动执行 Alembic 迁移）
 scripts/services.sh start
 
-# 3. 前端依赖
-pnpm install
-
-# 4. 后端依赖、环境配置与数据库迁移
-cd apps/api && cp .env.example .env && uv sync && uv run alembic upgrade head && cd ../..
+# 3.（可选）配置 LLM_API_KEY，然后重启 API
+#    编辑 apps/api/.env 后执行：scripts/services.sh restart
 ```
+
+打开 `http://localhost:3000`：新建项目 → 生成策划 → 生成脚本 → 生成分镜 → （可选）AI 配音 → 导出 MP4。API 文档在 `http://localhost:8000/docs`。
+
+### Docker 环境说明
+
+- 一个镜像覆盖全部工具链：Node 22 + pnpm 10、Python 3.12（uv）、FFmpeg、Cairo / Pango；Remotion 的 Chrome Headless Shell 在 `setup` 时由 `deps` 服务预下载。
+- 源码以 bind mount 挂载到 `/app`，`uvicorn --reload` 与 `next dev` 直接热重载；`node_modules`、`.venv`、`.next` 用命名卷隔离，避免宿主机与容器平台的二进制混用。
+- 数据库 / 对象存储数据在命名卷 `pgdata` / `miniodata` 中，`scripts/services.sh stop` 保留数据，`reset` 才会清空。
+- 端口：Web `3000`、API `8000`、PostgreSQL `5432`、Redis `6379`、MinIO `9000`（控制台 `9001`）、Remotion Studio `3002`（可选 profile）。
+- `apps/api/.env` 只用于 LLM / TTS 等个人配置；PG / Redis / MinIO 的容器内地址由 compose 注入。
 
 ### 配置 LLM
 
@@ -49,14 +57,14 @@ TTS_VOICE=zh-CN-XiaoxiaoNeural                      # xiaoxiao / xiaoyi / yunxi 
 验证连通性（会真实调用一次策划与一个分镜场景）：
 
 ```bash
-cd apps/api && uv run python -m scripts.llm_smoke
+scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.llm_smoke"
 ```
 
 跑第一阶段验收（「梯度下降」→ 策划 → 脚本 → 分镜 → 配音 → 导出 MP4，约 5 分钟）：
 
 ```bash
-cd apps/api && uv run python -m scripts.acceptance                   # 全新项目
-uv run python -m scripts.acceptance --resume <project_id>          # 从已有项目继续
+scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"                # 全新项目
+scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance --resume <id>"  # 从已有项目继续
 ```
 
 真实 LLM 的典型耗时（glm-5.3-flash）：策划 ~20s、脚本 ~40s、6 个分镜并发 ~4 分钟、配音 ~30s、导出 ~40s。
@@ -66,22 +74,33 @@ uv run python -m scripts.acceptance --resume <project_id>          # 从已有�
 ## 日常开发
 
 ```bash
-pnpm dev        # web :3000 + api :8000
-pnpm worker     # Celery worker：导出任务（Remotion 渲染 + FFmpeg 拼接）
+scripts/services.sh start     # 首次 setup 之后，日常只需 start
+scripts/services.sh logs      # 跟踪 API / Web / Worker 日志
+scripts/services.sh shell     # 进入 /app 的容器 shell
 ```
 
-打开 `http://localhost:3000`：新建项目 → 生成策划 → 生成脚本 → 生成分镜 → （可选）AI 配音 → 导出 MP4。API 文档在 `http://localhost:8000/docs`。
+代码改动通过 bind mount + 热重载直接生效。所有 `pnpm` / `uv` 命令都在容器内执行，例如：
+
+```bash
+scripts/services.sh exec pnpm typecheck
+scripts/services.sh exec pnpm lint
+scripts/services.sh exec pnpm build
+scripts/services.sh exec sh -c "cd apps/api && uv run pytest -q"
+scripts/services.sh exec sh -c "cd apps/api && uv run ruff check app tests migrations"
+```
 
 | 命令 | 说明 |
 |---|---|
-| `pnpm dev` / `pnpm dev:web` / `pnpm dev:api` | 启动前端 / 后端开发服务 |
-| `pnpm worker` | 启动 Celery worker |
-| `pnpm build` / `pnpm typecheck` / `pnpm lint` | 构建、类型检查、lint |
-| `cd apps/api && uv run pytest` / `uv run ruff check app tests` | 后端测试（unit / integration / e2e，后两层需要本地 PG）/ lint；`uv run pytest -m unit` 只跑单元测试 |
-| `cd apps/api && uv run python -m scripts.acceptance` | 第一阶段验收全流程（真实 LLM） |
-| `cd apps/api && uv run alembic revision --autogenerate -m "..."` | 新增数据库迁移 |
-| `pnpm render:studio` | 打开 Remotion Studio 预览合成 |
-| `scripts/services.sh status` / `stop` | 查看 / 停止本地服务 |
+| `scripts/services.sh start` / `stop` / `restart` | 启动 / 停止 / 重启开发环境（PG / Redis / MinIO / API / Web / Worker） |
+| `scripts/services.sh status` / `logs` | 查看容器与健康状态 / 跟踪日志 |
+| `scripts/services.sh shell` / `exec <命令>` | 进入容器 shell / 在容器内执行命令 |
+| `scripts/services.sh reset` | 删除容器与数据卷（清空数据库与 MinIO，谨慎） |
+| `scripts/services.sh exec pnpm dev` / `pnpm worker` | 容器内单独启动 web + api / Celery worker（compose 默认已启动） |
+| `scripts/services.sh exec pnpm build` / `pnpm typecheck` / `pnpm lint` | 构建、类型检查、lint |
+| `scripts/services.sh exec sh -c "cd apps/api && uv run pytest -q"` | 后端测试（unit / integration / e2e，后两层需要 PG）；`-m unit` 只跑单元测试 |
+| `scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"` | 第一阶段验收全流程（真实 LLM） |
+| `scripts/services.sh exec sh -c "cd apps/api && uv run alembic revision --autogenerate -m '...'"` | 新增数据库迁移 |
+| `docker compose --profile studio up -d studio` | Remotion Studio：`http://localhost:3002` |
 
 ## 工作流与数据
 

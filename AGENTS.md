@@ -15,9 +15,11 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 | `apps/render` | Remotion 合成：分镜 Scene + 配音 + 字幕 → MP4 |
 | `packages/scene-dsl` | Scene DSL zod Schema（TS），前后端契约的唯一事实来源；`tokens/design-tokens.json` 是设计令牌的唯一事实来源 |
 | `packages/animation` | 动画组件注册表 + `SceneRenderer` + 字幕层，web 预览与成片共用 |
-| `scripts/services.sh` | Homebrew 本地服务管理（PostgreSQL / Redis / MinIO），本仓库不用 Docker |
+| `scripts/services.sh` | Docker 本地服务管理（PostgreSQL / Redis / MinIO + api / web / worker 开发容器） |
 
 ## 常用命令
+
+开发环境全部跑在 Docker 里：先 `scripts/services.sh start`，再用 `scripts/services.sh exec <命令>`（或 `scripts/services.sh shell` 后直接执行）。
 
 | 命令 | 用途 |
 |---|---|
@@ -32,9 +34,9 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 | `pnpm render:studio` | Remotion Studio 预览合成 |
 | `pnpm --filter @videomaker/animation test` | 前端纯逻辑测试（node test）：动画锚点、设计令牌解析、渲染代码无硬编码视觉值 |
 | `pnpm --filter @videomaker/render visual` | 视觉回归：golden scene 渲染后与 baseline 做像素对比（`visual:update` 更新 baseline） |
-| `scripts/services.sh start / stop / status` | 本地 PG / Redis / MinIO |
+| `scripts/services.sh start / stop / status` | 启动 / 停止 / 查看本地环境（PG / Redis / MinIO / API / Web / Worker） |
 
-后端命令也可 `cd apps/api && uv run ...` 直接执行。LLM 连通性冒烟：`uv run python -m scripts.llm_smoke`；第一阶段验收全流程：`uv run python -m scripts.acceptance`（真实 LLM，约 5 分钟）。
+后端命令也可在容器内 `cd apps/api && uv run ...` 执行。LLM 连通性冒烟：`scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.llm_smoke"`；第一阶段验收全流程：`scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"`（真实 LLM，约 5 分钟）。
 
 ## 关键规则
 
@@ -81,10 +83,12 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - JS/TS 一律 pnpm（勿用 npm / yarn）；workspace 内部依赖写 `workspace:*`。
 - Python 一律 `uv run`，勿直接用 pip。
-- 本地依赖服务用 `scripts/services.sh` 管理，不使用 Docker / docker-compose。
+- 本地开发环境用 `scripts/services.sh` + `compose.yaml` 管理，全部依赖（Node / Python / PG / Redis / MinIO / FFmpeg / Cairo / Pango）都在容器内；宿主机只需 Docker。
 - `apps/api/.env` 从 `.env.example` 复制，已被 gitignore；不要提交任何密钥。
 
 ## 完成前验证
+
+以下命令都在开发容器内执行（`scripts/services.sh exec ...`）。
 
 1. TS 侧改动：`pnpm typecheck && pnpm lint`。
 2. Python 侧改动：`pnpm --filter @videomaker/api test && pnpm --filter @videomaker/api check`。
