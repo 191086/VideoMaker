@@ -1,0 +1,11 @@
+{
+  "generatedAt": "2026-12-20T18:54:34.262Z",
+  "platform": "linux/x64",
+  "inContainer": true,
+  "gitSha": "1d25c88630bd5ab98ce54c10c39b57b1ff5ed157",
+  "fontStixTwoMath": "STIX Two Math|/usr/local/share/fonts/opentype/stix-two/STIXTwoMath-Regular.ttf",
+  "fontSongtiFallback": "Noto Sans CJK SC|/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "fontInter": "Inter|/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+  "chromeHeadlessShell": "158.0.8127.2-remotion-v3 (Chromium 158.0.8127.2)",
+  "remotion": "4.0.550"
+}

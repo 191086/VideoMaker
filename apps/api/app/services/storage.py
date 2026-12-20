@@ -1,4 +1,4 @@
-"""MinIO 对象存储（S3 兼容）。本地由 Homebrew 启动，生产可切 S3。"""
+"""MinIO 对象存储（S3 兼容）。本地由 Docker Compose 启动，生产可切 S3。"""
 
 from __future__ import annotations
 

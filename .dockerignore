@@ -1,0 +1,45 @@
+# 版本控制与本地工具
+.git
+.gitignore
+.DS_Store
+.zed/
+.codegraph/
+.playwright-mcp/
+
+# 宿主机已安装的依赖：镜像内重新安装，避免 macOS / Linux 二进制混用
+node_modules
+**/node_modules
+apps/api/.venv
+
+# 构建产物与运行时数据
+**/.next
+**/out
+**/dist
+**/*.tsbuildinfo
+renders
+.minio-data
+apps/render/build
+apps/render/golden/actual
+apps/render/golden/props
+
+# Remotion 渲染期间临时写入的音频（保留 .gitkeep 以维持目录）
+apps/render/public/audio/*
+!apps/render/public/audio/.gitkeep
+
+# 根目录 AGENTS.md 之外的 agent 规则文件（apps/web/AGENTS.md 由 Next dev 生成）
+apps/web/AGENTS.md
+
+# 本地环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# Python 缓存
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+
+# 日志
+*.log
