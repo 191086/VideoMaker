@@ -39,7 +39,7 @@ Align = Literal["left", "center", "right"]
 TransitionType = Literal["none", "fade", "slide", "wipe"]
 # 可选项必须与 design-tokens.json 的 palettes / motion / density 键一致，
 # 由 tests/unit/test_tokens.py 守护。
-StylePalette = Literal["emerald", "blue", "violet", "amber"]
+StylePalette = Literal["emerald", "blue", "violet", "amber", "crimson", "ice", "gold", "mint"]
 MotionType = Literal["calm", "normal", "energetic"]
 Density = Literal["compact", "normal", "comfortable"]
 

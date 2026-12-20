@@ -678,7 +678,12 @@ async def test_narrative_pattern_organizes_plan_and_script(
     """叙事节拍（PRD 第三阶段）：outline 与镜头按节拍序列组织（Mock 与真实 LLM 同源）。"""
     created = await client.post(
         "/api/projects",
-        json={"name": "谜题式 NMS", "topic": "NMS", "audience": "算法工程师", "narrative_pattern": "puzzle"},
+        json={
+            "name": "谜题式 NMS",
+            "topic": "NMS",
+            "audience": "算法工程师",
+            "narrative_pattern": "puzzle",
+        },
     )
     assert created.status_code == 201, created.text
     pid = created.json()["id"]

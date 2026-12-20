@@ -375,6 +375,62 @@ export const scenes = [
     }),
   },
   {
+    // 与 escape_chart 相同的版面，但颜色 / 字号全部写设计令牌名，并按主题配色 + 字号放大：
+    // 守护「更换令牌后全片风格一致变化」与渲染期的令牌解析。
+    name: "tokens_crimson",
+    frame: 150,
+    scene: base("tokens_crimson", {
+      canvas: tokenCanvas,
+      style: { palette: "crimson", fontScale: 1.1, motion: "normal" },
+      elements: [
+        {
+          id: "title",
+          type: "text",
+          props: { x: 80, y: 220, width: 920, height: 90, text: "令牌驱动：绯红配色", fontSize: "title", fontWeight: "bold", align: "center", valign: "middle", color: "text" },
+        },
+        {
+          id: "axes",
+          type: "coordinate_system",
+          props: {
+            x: 100, y: 380, width: 880, height: 720,
+            xMin: -5, xMax: 5, yMin: 0, yMax: 16,
+            xLabel: "θ", yLabel: "J(θ)",
+          },
+        },
+        {
+          id: "curve",
+          type: "function_curve",
+          props: {
+            x: 100, y: 380, width: 880, height: 720,
+            xMin: -5, xMax: 5, yMin: 0, yMax: 16,
+            points: curvePoints, smooth: true, areaFill: true, stroke: "accent",
+          },
+        },
+        {
+          id: "marker",
+          type: "shape",
+          props: { x: 528, y: 1058, width: 24, height: 24, shape: "circle", fill: "warm", stroke: "warmLight", strokeWidth: 3 },
+        },
+        {
+          id: "callout",
+          type: "arrow",
+          props: { x: 540, y: 900, x1: 540, y1: 900, x2: 540, y2: 1050, stroke: "danger", strokeWidth: 3, head: "end" },
+        },
+        {
+          id: "callout_text",
+          type: "text",
+          props: { x: 360, y: 780, width: 360, height: 110, text: "卡住了？", fontSize: "callout", align: "center", valign: "middle", color: "dangerLight", fill: "inset", stroke: "danger", strokeWidth: 2, radius: 14 },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "axes", start: 0.3, end: 1, easing: "ease_out" },
+        { type: "draw", target: "curve", start: 0.8, end: 2.6, easing: "ease_in_out" },
+        { type: "fade_in", target: "callout", start: 2.8, end: 3.4, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
     // 与 escape_chart 相同的版面，但颜色 / 字号全部写设计令牌名，并使用琥珀配色 + 字号放大：
     // 守护「更换令牌后全片风格一致变化」与渲染期的令牌解析。
     name: "tokens_amber",

@@ -118,7 +118,11 @@
     "emerald": { "label": "翠绿", "colors": { "accent": "#34D399", "warm": "#F59E0B", "blue": "#60A5FA", "warmLight": "#FBBF24", "danger": "#F87171", "dangerLight": "#FCA5A5" } },
     "blue": { "label": "海蓝", "colors": { "accent": "#60A5FA", "warm": "#FBBF24", "blue": "#93C5FD", "warmLight": "#FDE68A", "danger": "#F87171", "dangerLight": "#FCA5A5" } },
     "violet": { "label": "紫色", "colors": { "accent": "#A78BFA", "warm": "#F472B6", "blue": "#C4B5FD", "warmLight": "#FBCFE8", "danger": "#FB7185", "dangerLight": "#FECDD3" } },
-    "amber": { "label": "琥珀", "colors": { "accent": "#FBBF24", "warm": "#F97316", "blue": "#FCD34D", "warmLight": "#FDE68A", "danger": "#FB923C", "dangerLight": "#FED7AA" } }
+    "amber": { "label": "琥珀", "colors": { "accent": "#FBBF24", "warm": "#F97316", "blue": "#FCD34D", "warmLight": "#FDE68A", "danger": "#FB923C", "dangerLight": "#FED7AA" } },
+    "crimson": { "label": "绯红", "colors": { "accent": "#F87171", "warm": "#FB923C", "blue": "#C4B5FD", "warmLight": "#FECACA", "danger": "#EF4444", "dangerLight": "#FCA5A5" } },
+    "ice": { "label": "冰蓝", "colors": { "accent": "#67E8F9", "warm": "#A5B4FC", "blue": "#38BDF8", "warmLight": "#CFFAFE", "danger": "#F472B6", "dangerLight": "#F9A8D4" } },
+    "gold": { "label": "金辉", "colors": { "accent": "#FCD34D", "warm": "#D97706", "blue": "#FDE68A", "warmLight": "#FEF3C7", "danger": "#FCA5A5", "dangerLight": "#FEE2E2" } },
+    "mint": { "label": "薄荷", "colors": { "accent": "#6EE7B7", "warm": "#FCD34D", "blue": "#93C5FD", "warmLight": "#D1FAE5", "danger": "#FB7185", "dangerLight": "#FECDD3" } }
   },
 
   "font": {
