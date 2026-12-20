@@ -149,6 +149,28 @@ def fake_upload_bytes(filename: str, size: int = 64) -> bytes:
 
 
 @pytest.fixture(autouse=True)
+def fake_video_qc(monkeypatch):
+    """成片质量检测不真跑 FFmpeg 滤镜（blackdetect / silencedetect）：假实现返回
+    与 fixture 片段一致的合格结果。真实探测由真实导出的验收覆盖。"""
+    from app.services import render as render_service
+
+    def fake_qc(path):
+        return render_service.summarize_qc(
+            probe={
+                "format": {"duration": "8.0"},
+                "streams": [
+                    {"codec_type": "video", "codec_name": "h264", "width": 1080, "height": 1920},
+                    {"codec_type": "audio", "codec_name": "aac"},
+                ],
+            },
+            black_runs=[],
+            silence_runs=[],
+        )
+
+    monkeypatch.setattr(render_service, "run_video_qc", fake_qc)
+
+
+@pytest.fixture(autouse=True)
 def fake_paper_parse(monkeypatch):
     """论文解析不真跑 Docling（下载布局模型权重 + torch 推理）：假实现返回 fixture
     PDF 的已知文本。真实解析由人工验收覆盖（真实论文 PDF 上传）。"""

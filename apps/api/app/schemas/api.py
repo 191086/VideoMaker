@@ -545,6 +545,7 @@ class RenderJobOut(_ORM):
     progress: float
     current_step: str | None
     error: str | None
+    qc: dict | None = None
     created_at: datetime
     finished_at: datetime | None
 

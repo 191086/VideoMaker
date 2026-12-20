@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.core.media import media_file_name, media_refs
 from app.core.music import MusicMixPlan, afade_filter
 from app.core.transitions import Transition, transition_filter_graph
+from app.core.video_qc import parse_blackdetect, parse_silencedetect, summarize_qc
 from app.services.storage import get_storage
 
 RENDER_PIPELINE_VERSION = "2"
@@ -598,6 +599,64 @@ def probe_video(path: Path) -> dict:
         timeout=30,
     )
     return json.loads(result.stdout)
+
+
+def run_video_qc(path: Path) -> dict:
+    """对成片跑质量探测（黑帧 / 静音 / 规格），返回 core.video_qc.summarize_qc 的结果。
+
+    blackdetect / silencedetect 是真实 ffmpeg 滤镜——只在真实导出的收尾运行，
+    测试由 conftest 的假实现替换（不跑 ffmpeg）。
+    """
+    settings = get_settings()
+    black_lines: list[str] = []
+    silence_lines: list[str] = []
+    try:
+        black = subprocess.run(
+            [
+                settings.ffmpeg_bin,
+                "-v",
+                "info",
+                "-i",
+                str(path),
+                "-vf",
+                # pix_th 0.04：成片是深色主题（背景亮度约 6%），0.10 的默认阈值会把整片判成黑帧。
+                "blackdetect=d=0.1:pix_th=0.04",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        black_lines = (black.stderr or "").splitlines()
+        silence = subprocess.run(
+            [
+                settings.ffmpeg_bin,
+                "-v",
+                "info",
+                "-i",
+                str(path),
+                "-af",
+                "silencedetect=noise=-40dB:d=0.5",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        silence_lines = (silence.stderr or "").splitlines()
+    except (subprocess.TimeoutExpired, FileNotFoundError) as error:
+        raise RenderError(f"成片质量探测失败：{error.__class__.__name__}") from error
+
+    return summarize_qc(
+        probe=probe_video(path),
+        black_runs=parse_blackdetect(black_lines),
+        silence_runs=parse_silencedetect(silence_lines),
+    )
 
 
 def cleanup_tmp() -> None:

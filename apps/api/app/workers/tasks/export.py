@@ -193,6 +193,12 @@ async def _run(job_id: str) -> None:
             job.finished_at = datetime.now(UTC)
             await db.commit()
             return
+        # 成片质量检测（PRD 第三阶段）：黑帧 / 静音 / 规格在真实导出后探测，问题清单存任务上。
+        # 探测失败不影响已成功的导出（与封面同策略）。
+        try:
+            job.qc = await asyncio.to_thread(render_service.run_video_qc, final_local)
+        except Exception as error:  # noqa: BLE001 - 质量检测是附加产物
+            logger.warning("成片质量检测失败：%s", error)
         job.status = "succeeded"
         job.progress = 1.0
         job.current_step = "完成"

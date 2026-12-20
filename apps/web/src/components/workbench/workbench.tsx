@@ -1018,6 +1018,20 @@ export function Workbench({ projectId }: { projectId: string }) {
                 <Icon name="upload" size={14} />
                 下载 MP4
               </a>
+              {/* 成片质量检测（PRD 第三阶段）：有问题列出，合格显示规格一行。 */}
+              {job.qc ? (
+                job.qc.problems.length > 0 ? (
+                  <span className="text-warning">
+                    质量提示：{job.qc.problems.map((p) => p.message).join("；")}
+                  </span>
+                ) : (
+                  <span className="text-muted">
+                    质量合格：{job.qc.stats.width}×{job.qc.stats.height} ·{" "}
+                    {job.qc.stats.duration.toFixed(1)}s
+                    {job.qc.stats.audio ? " · 有声轨" : " · 无声轨"}
+                  </span>
+                )
+              ) : null}
               <button type="button" className={iconButton} onClick={() => setJob(null)} aria-label="关闭">
                 <Icon name="close" size={15} />
               </button>

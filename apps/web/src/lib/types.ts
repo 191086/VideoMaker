@@ -205,6 +205,12 @@ export interface SceneVersionSummary {
 
 export type RenderJobStatus = "pending" | "running" | "succeeded" | "failed";
 
+/** 成片质量检测（PRD 第三阶段）：黑帧 / 静音 / 规格的问题清单与统计。 */
+export interface VideoQc {
+  problems: { level: "error" | "warning"; code: string; message: string; runs?: { start: number; end: number }[] }[];
+  stats: { duration: number; video?: string | null; audio?: string | null; width?: number | null; height?: number | null; black_runs: number; silence_runs: number };
+}
+
 export interface RenderJob {
   id: string;
   project_id: string;
@@ -212,6 +218,7 @@ export interface RenderJob {
   progress: number;
   current_step: string | null;
   error: string | null;
+  qc: VideoQc | null;
   created_at: string;
   finished_at: string | null;
 }
