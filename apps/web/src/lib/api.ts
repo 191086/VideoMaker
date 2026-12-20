@@ -1,5 +1,10 @@
 import type {
   Asset,
+  Brief,
+  BriefExtraction,
+  BriefField,
+  FieldOrigin,
+  InputKind,
   Plan,
   PlanSection,
   Project,
@@ -21,7 +26,7 @@ export type ShotUpdateBody = Partial<
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export { ApiError } from "./api-error";
+export { ApiError, describeError } from "./api-error";
 export { assetUsagesOf } from "./api-error";
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -74,10 +79,26 @@ const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.strin
 export const api = {
   listProjects: () => request<Project[]>("/api/projects"),
   getProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}`),
-  createProject: (body: { name: string; topic: string; audience?: string | null }) =>
+  createProject: (body: {
+    name?: string;
+    topic?: string;
+    audience?: string | null;
+    /** 用户最初的输入与从中提取的创作要求（含各字段来源）。 */
+    source_kind?: InputKind;
+    source_content?: string;
+    brief?: Brief;
+    origins?: Record<BriefField, FieldOrigin>;
+  }) =>
     request<Project>("/api/projects", { ...json(body), method: "POST" }),
-  updateProject: (id: string, body: Partial<Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "plan">>) =>
-    request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
+  updateProject: (
+    id: string,
+    body: Partial<Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "plan" | "brief" | "origins">>,
+  ) => request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
+  // 从一段输入里提取创作要求：explicit 是用户已经填好的字段，AI 不覆盖它们。
+  extractBrief: (body: { kind: InputKind; content: string; explicit?: Partial<Brief> }) =>
+    request<BriefExtraction>("/api/projects/extract-brief", json(body)),
+  // 带着视频脚本建的项目：把脚本原文整理成分镜（替换现有分镜）。
+  importScript: (id: string) => request<ProjectDetail>(`/api/projects/${id}/import-script`, { method: "POST" }),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
   duplicateProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}/duplicate`, { method: "POST" }),
 

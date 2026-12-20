@@ -15,10 +15,18 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 from app.core.assets import asset_key, thumb_key_for
+from app.core.brief import (
+    ASPECT_SIZES,
+    BRIEF_FIELDS,
+    SUPPORTED_RATIOS,
+    normalize_brief,
+    normalize_source,
+)
 from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
 from app.core.plan import apply_transition, normalize_plan
 from app.models import Asset, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
+    BriefExtractRequest,
     HistoryAction,
     ProjectCreate,
     ProjectUpdate,
@@ -192,10 +200,114 @@ async def refresh_project_duration(db, project_id: str) -> None:
         await db.refresh(project, attribute_names=["duration"])
 
 
-async def create_project(db, data: ProjectCreate) -> Project:
-    project = Project(
-        name=data.name, topic=data.topic, audience=data.audience, description=data.description
+def _source_of(project: Project) -> tuple[str, str] | None:
+    """用户最初的输入（类型 + 原文），作为策划与脚本生成的事实依据。"""
+    if project.source_kind and project.source_content:
+        return project.source_kind, project.source_content
+    return None
+
+
+def _given_fields(values: dict) -> dict:
+    return {key: value for key, value in values.items() if value not in (None, "", [])}
+
+
+def _ensure_supported_ratio(ratio: str) -> None:
+    if ratio not in SUPPORTED_RATIOS:
+        supported = "、".join(SUPPORTED_RATIOS)
+        raise ValueError(f"目前只支持 {supported} 的输出比例，{ratio} 暂不可用")
+
+
+def _write_brief(project: Project, brief: dict, origins: dict | None) -> None:
+    """把创作要求写到项目上。
+
+    主题与受众同步到各自的列（策划、脚本与场景生成都从列上读），其余字段与各字段的来源
+    一起存进 brief。没给来源时：主题与受众是用户建的，记为显式；其余记为推断。
+    """
+    normalized, _ = normalize_brief(brief)
+    # 没给来源时：主题与受众是用户建项目时给的，记为显式；其余是系统缺省的，记为推断。
+    fallback = {
+        **{field: "inferred" for field in BRIEF_FIELDS},
+        "topic": "explicit",
+        "audience": "explicit" if normalized["audience"] else "inferred",
+    }
+    merged = {field: (origins or {}).get(field) or fallback[field] for field in BRIEF_FIELDS}
+    _ensure_supported_ratio(normalized["aspect_ratio"])
+    project.topic = normalized["topic"] or project.topic
+    project.audience = normalized["audience"] or None
+    project.brief = {
+        **{k: v for k, v in normalized.items() if k not in ("topic", "audience")},
+        "origins": merged,
+    }
+    width, height = ASPECT_SIZES[normalized["aspect_ratio"]]
+    project.settings = {**(project.settings or {}), "width": width, "height": height}
+
+
+async def extract_brief(data: BriefExtractRequest) -> dict:
+    """从用户输入里提取创作要求（不落库）：返回要求、各字段来源与建议的项目名。"""
+    director = Director(get_llm())
+    brief, origins, name = await director.extract_brief(
+        kind=data.kind,
+        content=data.content,
+        # 只算用户真正填了的字段：没填的保留模型的缺省值，不能当成「用户给的」去覆盖推断结果。
+        explicit=_given_fields(data.explicit.model_dump(exclude_unset=True))
+        if data.explicit
+        else None,
     )
+    _ensure_supported_ratio(brief["aspect_ratio"])
+    return {"brief": brief, "origins": origins, "name": name}
+
+
+async def import_script(db, project_id: str) -> Project:
+    """把用户已有的视频脚本整理成分镜，替换现有分镜（与重新生成脚本同一口径）。"""
+    project = await get_project(db, project_id, with_shots=True)
+    content = project.source_content if project.source_kind == "script" else None
+    if not content:
+        raise ValueError("这个项目没有带视频脚本，无法导入")
+    director = Director(get_llm())
+    target = int((project.brief or {}).get("target_duration") or 60)
+    shots = await director.import_script(content, topic=project.topic, target_duration=target)
+    for shot in list(project.shots):
+        project.shots.remove(shot)
+    for index, item in enumerate(shots):
+        project.shots.append(
+            Shot(
+                order_index=index,
+                title=item["title"],
+                narration=item["narration"],
+                visual=item["visual"],
+                key_message=item["key_message"],
+                transition=item["transition"],
+                duration=item["duration"],
+                components=item["components"],
+                dsl_status="none",
+            )
+        )
+    project.llm_provider = director.provider
+    project.status = "scripted"
+    await db.flush()
+    await refresh_project_duration(db, project.id)
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def create_project(db, data: ProjectCreate) -> Project:
+    kind, content = normalize_source(data.source_kind, data.source_content)
+    project = Project(
+        name=data.name,
+        topic=data.topic,
+        audience=data.audience,
+        description=data.description,
+        source_kind=kind,
+        source_content=content,
+    )
+    if data.brief is not None:
+        # 创作要求是主题与受众的来源：建项目时单独填的受众并入进去，
+        # 别被创作要求里的空值盖掉。
+        brief = data.brief.model_dump()
+        if not brief["audience"]:
+            brief["audience"] = data.audience or ""
+        _write_brief(project, brief, data.origins.model_dump() if data.origins else None)
     db.add(project)
     await db.commit()
     await db.refresh(project)
@@ -212,6 +324,17 @@ async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
     # 用户编辑过的策划与 LLM 生成的走同一个规范化入口：丢掉空项、截断超长内容。
     if changes.get("plan") is not None:
         changes["plan"] = normalize_plan(changes["plan"])
+    # 创作要求：主题 / 受众同步到列上，其余与来源一起存进 brief。
+    if changes.get("brief") is not None:
+        _write_brief(project, changes["brief"], changes.get("origins"))
+    for key in ("brief", "origins"):
+        changes.pop(key, None)
+    if "source_kind" in changes or "source_content" in changes:
+        kind, content = normalize_source(
+            changes.get("source_kind", project.source_kind),
+            changes.get("source_content", project.source_content),
+        )
+        changes["source_kind"], changes["source_content"] = kind, content
     for key, value in changes.items():
         setattr(project, key, value)
     await db.commit()
@@ -317,6 +440,9 @@ async def duplicate_project(db, project_id: str) -> Project:
         name=f"{source.name} 副本",
         topic=source.topic,
         audience=source.audience,
+        source_kind=source.source_kind,
+        source_content=source.source_content,
+        brief=copy.deepcopy(source.brief),
         description=source.description,
         plan=copy.deepcopy(source.plan),
         llm_provider=source.llm_provider,
@@ -444,10 +570,20 @@ async def generate_plan(
             section, topic=project.topic, audience=project.audience, plan=project.plan
         )
     else:
-        # 没指定时长时沿用已有策划的时长（重新生成不应该把用户定好的时长改掉）。
-        base = target_duration or (project.plan or {}).get("target_duration") or 60
+        # 没指定时长时沿用已有策划的时长（重新生成不应该把用户定好的时长改掉），
+        # 还没有策划时用创作要求里的预计时长。
+        base = (
+            target_duration
+            or (project.plan or {}).get("target_duration")
+            or (project.brief or {}).get("target_duration")
+            or 60
+        )
         plan = await director.plan(
-            topic=project.topic, audience=project.audience, target_duration=base
+            topic=project.topic,
+            audience=project.audience,
+            target_duration=base,
+            brief=project.brief,
+            source=_source_of(project),
         )
     project.plan = plan
     project.llm_provider = director.provider
@@ -461,13 +597,27 @@ async def generate_plan(
 async def generate_script(db, project_id: str) -> Project:
     project = await get_project(db, project_id, with_shots=True)
     director = Director(get_llm())
+    # 还没有策划时按创作要求现起一份：预计时长、内容重点与表达方式都来自创作要求。
+    brief_target = int((project.brief or {}).get("target_duration") or 60)
     plan = (
         normalize_plan(project.plan)
         if project.plan
-        else await director.plan(topic=project.topic, audience=project.audience, target_duration=60)
+        else await director.plan(
+            topic=project.topic,
+            audience=project.audience,
+            target_duration=brief_target,
+            brief=project.brief,
+            source=_source_of(project),
+        )
     )
     target = int(plan.get("target_duration") or 60)
-    shots = await director.script(topic=project.topic, plan=plan, target_duration=target)
+    shots = await director.script(
+        topic=project.topic,
+        plan=plan,
+        target_duration=target,
+        brief=project.brief,
+        source=_source_of(project),
+    )
 
     # 重新生成脚本会替换全部分镜（含已有的场景与配音）。
     for shot in list(project.shots):

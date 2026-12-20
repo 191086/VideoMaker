@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Modal } from "@/components/modal";
 import { Icon } from "@/components/icon";
-import { Alert, Button, Input, Textarea, iconButton } from "@/components/ui";
-import { ApiError, api } from "@/lib/api";
+import { BriefFieldLabel } from "@/components/brief-field";
+import { StringListEditor } from "@/components/list-editor";
+import { Alert, Button, Input, Select, Textarea, iconButton } from "@/components/ui";
+import { api, describeError } from "@/lib/api";
+import { MAX_FOCUS_POINTS, TONES, briefDiffers, briefDraftOf, emptyBrief, sanitizeBrief, type BriefDraft } from "@/lib/brief";
 import { MAX_LIST_ITEMS, MAX_OUTLINE_ITEMS, MAX_TARGET_DURATION, MIN_TARGET_DURATION, PLAN_SECTION_LABELS, clampDuration, mergeSection, planDiffers, sanitizePlan } from "@/lib/plan";
-import type { Plan, PlanOutlineItem, PlanSection, Project, ProjectDetail } from "@/lib/types";
+import type { BriefField, Plan, PlanOutlineItem, PlanSection, Project, ProjectDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** idle：没有要保存的改动；saved：刚保存成功；error：上一次保存失败。「待保存」由 dirty 推导，不单独存。 */
@@ -23,14 +26,6 @@ interface PlanDialogProps {
   onSaveError: (message: string) => void;
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof ApiError) {
-    const lines = error.issues.map((issue) => `${issue.path}: ${issue.message}`);
-    return [error.message, ...lines].join("\n");
-  }
-  return error instanceof Error ? error.message : String(error);
-}
-
 const REGEN_HINTS: Record<PlanSection, string> = {
   title: "≤ 20 字",
   core_points: "3~5 条",
@@ -42,67 +37,86 @@ const REGEN_HINTS: Record<PlanSection, string> = {
 
 /**
  * 策划编辑（PRD §5.2.2）：八项内容都可以直接改，也可以让 AI 只重写其中某一部分。
- * 改动自动保存；「目标受众」是项目字段，和策划在同一个面板里编辑。
+ * 改动自动保存。顶部的「创作要求」（受众、时长、表达方式、内容重点）是策划与脚本的依据，
+ * 和策划在同一个面板里编辑：受众与时长是项目 / 策划字段，表达方式与内容重点存进项目的 brief。
  */
 export function PlanDialog({ project, busy, close, onProject, onSaveError }: PlanDialogProps) {
   const [draft, setDraft] = useState<Plan | null>(project.plan);
   const [saved, setSaved] = useState<Plan | null>(project.plan);
   const [audience, setAudience] = useState(project.audience ?? "");
   const [savedAudience, setSavedAudience] = useState(project.audience ?? "");
+  const [brief, setBrief] = useState<BriefDraft>(() => briefDraftOf(project));
+  const [savedBrief, setSavedBrief] = useState<BriefDraft>(() => briefDraftOf(project));
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState<"all" | PlanSection | null>(null);
   const [error, setError] = useState<string | null>(null);
   // 本弹窗已经采纳过的项目策划 / 受众。工作台回传的是别的内容（例如别处重新生成了策划）时才重置草稿，
   // 用户正在输入的内容不会因为一次保存回显而丢掉。
-  const [adopted, setAdopted] = useState(() => ({ plan: project.plan, audience: project.audience ?? "" }));
+  const [adopted, setAdopted] = useState(() => ({ plan: project.plan, audience: project.audience ?? "", brief: project.brief, origins: project.origins }));
   // 保存请求的序号：后发先至时丢掉过期的响应，避免把较旧的策划写回工作台。
   const requestSeq = useRef(0);
 
   const currentAudience = project.audience ?? "";
-  if (project.plan !== adopted.plan || currentAudience !== adopted.audience) {
-    setAdopted({ plan: project.plan, audience: currentAudience });
+  if (project.plan !== adopted.plan || currentAudience !== adopted.audience || project.brief !== adopted.brief || project.origins !== adopted.origins) {
+    setAdopted({ plan: project.plan, audience: currentAudience, brief: project.brief, origins: project.origins });
     setDraft(project.plan);
     setSaved(project.plan);
     setAudience(currentAudience);
     setSavedAudience(currentAudience);
+    setBrief(briefDraftOf(project));
+    setSavedBrief(briefDraftOf(project));
   }
 
-  const dirty = draft !== null && (planDiffers(saved, draft) || audience.trim() !== savedAudience.trim());
+  const dirty =
+    draft !== null && (planDiffers(saved, draft) || audience.trim() !== savedAudience.trim() || briefDiffers(savedBrief, brief));
 
   const adopt = useCallback((next: Project) => {
     const nextAudience = next.audience ?? "";
-    setAdopted({ plan: next.plan, audience: nextAudience });
+    setAdopted({ plan: next.plan, audience: nextAudience, brief: next.brief, origins: next.origins });
     setSaved(next.plan);
     setSavedAudience(nextAudience);
+    setSavedBrief(briefDraftOf(next));
     onProject(next);
   }, [onProject]);
 
   const persist = useCallback(
-    async (plan: Plan, targetAudience: string) => {
+    async (plan: Plan, targetAudience: string, requirements: BriefDraft) => {
       const seq = (requestSeq.current += 1);
       setSaveState("saving");
-      const next = await api.updateProject(project.id, { plan: sanitizePlan(plan), audience: targetAudience.trim() || null });
+      const next = await api.updateProject(project.id, {
+        plan: sanitizePlan(plan),
+        audience: targetAudience.trim() || null,
+        // 创作要求一起保存：受众与时长就是上面这两份，表达方式、内容重点与各字段的来源存进 brief。
+        brief: sanitizeBrief({
+          ...emptyBrief(),
+          ...requirements,
+          topic: project.topic,
+          audience: targetAudience,
+          target_duration: plan.target_duration,
+        }),
+        origins: requirements.origins,
+      });
       if (seq !== requestSeq.current) return null;
       adopt(next);
       setSaveState("saved");
       setSaveError(null);
       return next;
     },
-    [project.id, adopt],
+    [project.id, project.topic, adopt],
   );
 
   // 自动保存：停顿 600ms 后提交。关闭弹窗时若有未保存的改动，由 closeNow 立即提交。
   useEffect(() => {
     if (!draft || !dirty) return;
     const timer = setTimeout(() => {
-      persist(draft, audience).catch((err: unknown) => {
+      persist(draft, audience, brief).catch((err: unknown) => {
         setSaveState("error");
         setSaveError(describeError(err));
       });
     }, 600);
     return () => clearTimeout(timer);
-  }, [draft, audience, dirty, persist]);
+  }, [draft, audience, brief, dirty, persist]);
 
   const regenerate = async (section: "all" | PlanSection) => {
     if (section === "all" && draft && !window.confirm("重新生成会覆盖当前策划的全部内容（包括你改过的部分），继续？")) return;
@@ -110,7 +124,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
     setError(null);
     try {
       // AI 重写是在已保存的策划上进行的：先把没保存的改动落库。
-      if (dirty && draft) await persist(draft, audience);
+      if (dirty && draft) await persist(draft, audience, brief);
       const next =
         section === "all"
           ? await api.generatePlan(project.id, { target_duration: clampDuration(draft?.target_duration ?? 60) })
@@ -131,49 +145,89 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
   const closeNow = () => {
     if (draft && dirty) {
       // 不等保存完成就关：失败时工作台已经看不到这个弹窗，错误交给顶部的错误条。
-      persist(draft, audience).catch((err: unknown) => onSaveError(`策划保存失败：${describeError(err)}`));
+      persist(draft, audience, brief).catch((err: unknown) => onSaveError(`策划保存失败：${describeError(err)}`));
     }
     close();
   };
 
   const update = (patch: Partial<Plan>) => setDraft((current) => (current ? { ...current, ...patch } : current));
+  // 改了创作要求里的某一项：值以用户为准，来源记为「你填写」（受众与时长只在这里改来源，值在各自的输入框里）。
+  const markGiven = (field: BriefField) => setBrief((current) => ({ ...current, origins: { ...current.origins, [field]: "explicit" } }));
+  const editBrief = (patch: Partial<Pick<BriefDraft, "tone" | "focus_points">>) => {
+    const field = Object.keys(patch)[0] as BriefField;
+    setBrief((current) => ({ ...current, ...patch, origins: { ...current.origins, [field]: "explicit" } }));
+  };
   const lock = busy !== null || regenerating !== null;
 
   return (
     <Modal title="策划" close={closeNow} size="wide">
       <div className="space-y-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-56 flex-1 text-sm text-muted">
-            <span className="mb-1 block">
-              目标受众
-              <span className="ml-1.5 text-muted/70">项目字段，策划与脚本都按它来写</span>
-            </span>
-            <Input value={audience} onChange={(event) => setAudience(event.target.value)} placeholder="例如：机器学习初学者" />
-          </label>
-          <label className="text-sm text-muted">
-            <span className="mb-1 block">预计时长（秒）</span>
-            <Input
-              type="number"
-              className="w-28"
-              min={MIN_TARGET_DURATION}
-              max={MAX_TARGET_DURATION}
-              value={draft?.target_duration ?? 60}
-              disabled={!draft}
-              onChange={(event) => update({ target_duration: Number(event.target.value) })}
-              onBlur={() => draft && update({ target_duration: clampDuration(draft.target_duration) })}
+        <section aria-label="创作要求" className="rounded-xl border border-line bg-background p-3">
+          <h3 className="mb-2 text-sm font-medium text-ink">
+            创作要求
+            <span className="ml-1.5 text-xs font-normal text-muted">策划与脚本都按它来写，改动自动保存</span>
+          </h3>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="text-sm text-muted">
+              <BriefFieldLabel label="目标受众" origin={brief.origins.audience} />
+              <Input
+                value={audience}
+                placeholder="例如：机器学习初学者"
+                onChange={(event) => {
+                  setAudience(event.target.value);
+                  markGiven("audience");
+                }}
+              />
+            </label>
+            <label className="text-sm text-muted">
+              <BriefFieldLabel label="预计时长（秒）" origin={brief.origins.target_duration} />
+              <Input
+                type="number"
+                min={MIN_TARGET_DURATION}
+                max={MAX_TARGET_DURATION}
+                value={draft?.target_duration ?? 60}
+                disabled={!draft}
+                onChange={(event) => {
+                  update({ target_duration: Number(event.target.value) });
+                  markGiven("target_duration");
+                }}
+                onBlur={() => draft && update({ target_duration: clampDuration(draft.target_duration) })}
+              />
+            </label>
+            <label className="text-sm text-muted">
+              <BriefFieldLabel label="表达方式" origin={brief.origins.tone} />
+              <Select value={brief.tone} onChange={(event) => editBrief({ tone: event.target.value })}>
+                {TONES.map((tone) => (
+                  <option key={tone} value={tone}>
+                    {tone}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+          <div className="mt-3 text-sm text-muted">
+            <BriefFieldLabel label="内容重点" origin={brief.origins.focus_points} />
+            <StringListEditor
+              label="内容重点"
+              items={brief.focus_points}
+              placeholder="一句话说一条要讲清的重点"
+              addLabel="添加一条重点"
+              maxItems={MAX_FOCUS_POINTS}
+              disabled={lock}
+              onChange={(focus_points) => editBrief({ focus_points })}
             />
-          </label>
-          <Button
-            size="sm"
-            className="mb-px"
-            loading={regenerating === "all"}
-            disabled={lock}
-            onClick={() => void regenerate("all")}
-          >
-            <Icon name="sparkle" size={14} />
-            {draft ? "全部重新生成" : "生成策划"}
-          </Button>
-        </div>
+          </div>
+        </section>
+
+        {draft ? (
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-medium text-ink">策划内容</h3>
+            <Button size="sm" loading={regenerating === "all"} disabled={lock} onClick={() => void regenerate("all")}>
+              <Icon name="sparkle" size={14} />
+              全部重新生成
+            </Button>
+          </div>
+        ) : null}
 
         {error ? (
           <Alert>
@@ -188,7 +242,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.core_points} hint={REGEN_HINTS.core_points} busy={lock} regenerating={regenerating === "core_points"} onRegenerate={() => void regenerate("core_points")}>
-              <StringList label={PLAN_SECTION_LABELS.core_points} items={draft.core_points} placeholder="一句话说一条核心观点" addLabel="添加一条观点" disabled={lock} onChange={(core_points) => update({ core_points })} />
+              <StringListEditor label={PLAN_SECTION_LABELS.core_points} items={draft.core_points} placeholder="一句话说一条核心观点" addLabel="添加一条观点" maxItems={MAX_LIST_ITEMS} disabled={lock} onChange={(core_points) => update({ core_points })} />
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.narrative_logic} hint={REGEN_HINTS.narrative_logic} busy={lock} regenerating={regenerating === "narrative_logic"} onRegenerate={() => void regenerate("narrative_logic")}>
@@ -200,7 +254,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.visual_suggestions} hint={REGEN_HINTS.visual_suggestions} busy={lock} regenerating={regenerating === "visual_suggestions"} onRegenerate={() => void regenerate("visual_suggestions")}>
-              <StringList label={PLAN_SECTION_LABELS.visual_suggestions} items={draft.visual_suggestions} placeholder="例如：核心原理段用一条损失曲线标注当前点与负梯度方向" addLabel="添加一条建议" disabled={lock} onChange={(visual_suggestions) => update({ visual_suggestions })} />
+              <StringListEditor label={PLAN_SECTION_LABELS.visual_suggestions} items={draft.visual_suggestions} placeholder="例如：核心原理段用一条损失曲线标注当前点与负梯度方向" addLabel="添加一条建议" maxItems={MAX_LIST_ITEMS} disabled={lock} onChange={(visual_suggestions) => update({ visual_suggestions })} />
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.hook} hint={REGEN_HINTS.hook} busy={lock} regenerating={regenerating === "hook"} onRegenerate={() => void regenerate("hook")}>
@@ -215,7 +269,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
                 </span>
               ) : null}
               <span className="ml-auto text-muted/70">
-                改动自动保存。策划的修改不会自动改写已有分镜；要让脚本跟着变，点「生成脚本」按当前策划重新拆分镜头。
+                改动自动保存。策划与创作要求的修改不会自动改写已有分镜；要让脚本跟着变，点「生成脚本」按当前策划重新拆分镜头。
               </span>
             </div>
           </>
@@ -272,49 +326,6 @@ function Section({
       </div>
       {children}
     </section>
-  );
-}
-
-function StringList({
-  label,
-  items,
-  placeholder,
-  addLabel,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  items: string[];
-  placeholder: string;
-  addLabel: string;
-  disabled: boolean;
-  onChange: (items: string[]) => void;
-}) {
-  return (
-    <div className="space-y-1.5">
-      {items.map((item, index) => (
-        <div key={index} className="flex items-center gap-2">
-          <span className="w-5 shrink-0 text-right font-mono text-xs text-muted">{index + 1}</span>
-          <Input
-            value={item}
-            aria-label={`${label} ${index + 1}`}
-            placeholder={placeholder}
-            onChange={(event) => onChange(items.map((current, i) => (i === index ? event.target.value : current)))}
-          />
-          <button type="button" className={iconButton} aria-label={`删除第 ${index + 1} 条`} onClick={() => onChange(items.filter((_, i) => i !== index))}>
-            <Icon name="close" size={14} />
-          </button>
-        </div>
-      ))}
-      <button
-        type="button"
-        disabled={disabled || items.length >= MAX_LIST_ITEMS}
-        onClick={() => onChange([...items, ""])}
-        className="rounded-md px-2 py-1 text-xs text-accent-ink hover:bg-selected disabled:opacity-40"
-      >
-        + {addLabel}
-      </button>
-    </div>
   );
 }
 
@@ -390,7 +401,8 @@ export function PlanSummary({ project, onEdit }: { project: ProjectDetail; onEdi
           <div className="px-1">
             <div className="text-sm font-medium text-ink">{plan.title || "未命名视频"}</div>
             <div className="mt-0.5 text-muted">
-              {project.audience || "通用技术受众"} · 约 {plan.target_duration} 秒
+              {project.audience || "通用技术受众"}
+              {project.brief?.tone ? ` · ${project.brief.tone}` : ""} · 约 {plan.target_duration} 秒
             </div>
           </div>
           <SummaryBlock title={PLAN_SECTION_LABELS.hook}>

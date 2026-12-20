@@ -1,12 +1,34 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { api, ApiError } from "@/lib/api";
-import type { Project } from "@/lib/types";
+import { useRef, useState } from "react";
+import { api, ApiError, describeError } from "@/lib/api";
+import {
+  BRIEF_FIELD_LABELS,
+  INPUT_KINDS,
+  MAX_FOCUS_POINTS,
+  MAX_TARGET_DURATION,
+  MIN_TARGET_DURATION,
+  SUPPORTED_RATIOS,
+  TONES,
+  clampDuration,
+  emptyBrief,
+  extractionInput,
+  inferredOrigins,
+  mergeExtraction,
+  readFileAsText,
+  sanitizeBrief,
+  setBriefField,
+  type Origins,
+} from "@/lib/brief";
+import type { Brief, BriefField, FieldOrigin, InputKind, Project } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { Icon } from "@/components/icon";
+import { BriefFieldLabel } from "@/components/brief-field";
+import { StringListEditor } from "@/components/list-editor";
 import type { Template } from "./templates";
 import { Modal } from "./modal";
-import { Alert, Button, Field, Input } from "./ui";
+import { Alert, Button, Field, Input, Select, Textarea } from "./ui";
 
 export function CreateProjectDialog({
   template,
@@ -18,53 +40,271 @@ export function CreateProjectDialog({
   onCreated?: (project: Project) => void;
 }) {
   const router = useRouter();
-  const [error, setError] = useState<string | null>(null);
+  const [kind, setKind] = useState<InputKind>("topic");
+  const [content, setContent] = useState("");
+  const [name, setName] = useState(template?.name ?? "");
+  const [brief, setBrief] = useState<Brief>(() => (template ? { ...emptyBrief(), topic: template.name } : emptyBrief()));
+  const [origins, setOrigins] = useState<Origins>(() => (template ? { ...inferredOrigins(), topic: "explicit" } : inferredOrigins()));
+  // 主题类型下最近一次交给 AI 提取的那句原话：提取之后「技术主题」里是提取出的主题，建项目时仍以原话作为原始输入保存。
+  const [topicSource, setTopicSource] = useState<string | null>(null);
+  const [extracted, setExtracted] = useState(false);
+  const [extracting, setExtracting] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({
-    name: template?.name ?? "",
-    topic: template?.name ?? "",
-    audience: "",
-  });
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // 项目已建好、但随后的脚本导入失败：留在对话框里让用户重试或直接进编辑器。
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  // 用户自己敲过项目名之后，AI 提取就不再改它。
+  const nameTyped = useRef(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const info = INPUT_KINDS.find((item) => item.value === kind) ?? INPUT_KINDS[0];
+  const isTopic = Boolean(info.isTopic);
+  // 主题类型没有内容框：提取的主题还没被改过时，再次提取仍用最初那句原话。
+  const sourceText = isTopic ? (topicSource !== null && origins.topic === "inferred" ? topicSource : brief.topic.trim()) : content.trim();
+
+  const edit = <K extends BriefField>(field: K, value: Brief[K]) => {
+    const next = setBriefField(brief, origins, field, value);
+    setBrief(next.brief);
+    setOrigins(next.origins);
+  };
+  // 来源标记：用户填过的直接标「你填写」；其余要等 AI 提取过才有「AI 推断」可标，空字段不贴标签。
+  const originOf = (field: BriefField): FieldOrigin | null => (origins[field] === "explicit" || extracted ? origins[field] : null);
+
+  const switchKind = (next: InputKind) => {
+    if (next === kind) return;
+    // 从主题切到别的类型时，把已经写的主题带进内容框；切回主题而主题为空时反过来。
+    const nextIsTopic = Boolean(INPUT_KINDS.find((item) => item.value === next)?.isTopic);
+    if (nextIsTopic && !brief.topic.trim()) edit("topic", content.trim());
+    if (isTopic && !content.trim()) setContent(brief.topic.trim());
+    setKind(next);
+  };
+
+  const pickFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      setContent(await readFileAsText(file));
+    } catch (err) {
+      setError(describeError(err));
+    }
+  };
+
+  const extract = async () => {
+    if (!sourceText) {
+      setError(isTopic ? "先写下技术主题" : "先输入内容，再让 AI 提取创作要求");
+      return;
+    }
+    setExtracting(true);
+    setError(null);
+    try {
+      const input = extractionInput(brief, origins, kind);
+      const result = await api.extractBrief({ kind, content: sourceText, explicit: input.explicit });
+      const merged = mergeExtraction(brief, input.origins, result.brief, result.origins);
+      // 主题类型下用户写的就是主题本身（AI 原样返回）：仍然算用户填的。
+      if (isTopic && origins.topic === "explicit" && result.brief.topic.trim() === sourceText.trim()) {
+        merged.origins.topic = "explicit";
+      }
+      setBrief(merged.brief);
+      setOrigins(merged.origins);
+      if (isTopic) setTopicSource(sourceText);
+      if (!nameTyped.current) setName(result.name);
+      setExtracted(true);
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const openEditor = (projectId: string) => {
+    close();
+    router.push(`/projects/${projectId}`);
+  };
+
+  const importShots = async (projectId: string) => {
+    setImporting(true);
+    try {
+      await api.importScript(projectId);
+      openEditor(projectId);
+    } catch (err) {
+      // 项目已经建好：留在对话框里让人重试，或者先进编辑器（顶部有「导入分镜」）。
+      setCreatedId(projectId);
+      setError(`脚本导入分镜失败：${describeError(err)}`);
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!form.topic.trim()) return;
+    const clean = sanitizeBrief(brief);
+    if (!clean.topic.trim()) {
+      setError("请填写技术主题");
+      return;
+    }
     setCreating(true);
     setError(null);
     try {
       const project = await api.createProject({
-        name: form.name.trim() || form.topic.trim(),
-        topic: form.topic.trim(),
-        audience: form.audience.trim() || null,
+        name: name.trim() || clean.topic,
+        topic: clean.topic,
+        audience: clean.audience || null,
+        source_kind: kind,
+        source_content: isTopic ? (topicSource ?? clean.topic) : content.trim() || undefined,
+        brief: clean,
+        origins,
       });
+      if (kind === "script" && content.trim()) {
+        await importShots(project.id);
+        return;
+      }
       close();
       if (onCreated) onCreated(project);
       else router.push(`/projects/${project.id}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      setError(describeError(err));
+    } finally {
       setCreating(false);
     }
   };
 
   return (
-    <Modal title="创建新项目" close={close}>
+    <Modal title="创建新项目" close={close} size="wide">
       <form onSubmit={submit} className="space-y-4">
-        <p className="text-sm leading-6 text-muted">
-          输入技术主题，AI 导演将生成策划、脚本与分镜；也可以参考动画模板快速开始。
-        </p>
-        {error ? <Alert>{error}</Alert> : null}
-        <Field label="项目名称" hint="留空则使用主题">
-          <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="例如：一分钟理解梯度下降" maxLength={80} />
-        </Field>
-        <Field label="技术主题">
-          <Input value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} placeholder="梯度下降" required maxLength={120} />
-        </Field>
-        <Field label="目标受众" hint="可选">
-          <Input value={form.audience} onChange={(e) => setForm({ ...form, audience: e.target.value })} placeholder="算法初学者" />
-        </Field>
-        <Button variant="primary" type="submit" className="w-full" loading={creating} disabled={!form.topic.trim()}>
-          创建并进入编辑器
-        </Button>
+        {createdId ? (
+          <div className="space-y-3">
+            <Alert>{error}</Alert>
+            <p className="text-sm leading-6 text-muted">项目已经建好。可以重试，或者先进入编辑器——顶部的「导入分镜」随时可以再导。</p>
+            <div className="flex justify-end gap-2">
+              <Button onClick={() => openEditor(createdId)}>进入编辑器</Button>
+              <Button variant="primary" loading={importing} disabled={importing} onClick={() => void importShots(createdId)}>
+                重试导入分镜
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div role="tablist" aria-label="输入类型" className="flex flex-wrap gap-1 rounded-lg bg-background p-1 text-xs">
+              {INPUT_KINDS.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={kind === item.value}
+                  onClick={() => switchKind(item.value)}
+                  className={cn("min-h-8 rounded-md px-2 font-medium transition-colors", kind === item.value ? "bg-selected text-accent-ink" : "text-muted hover:bg-hover hover:text-ink")}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs leading-5 text-muted">{info.hint}。</p>
+
+            {!isTopic ? (
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2 text-sm text-muted">
+                  <label htmlFor="create-source">{info.label}</label>
+                  {info.accepts ? (
+                    <>
+                      <button type="button" className="rounded px-2 py-1 text-xs text-accent-ink hover:bg-selected" onClick={() => fileRef.current?.click()}>
+                        选择文件
+                      </button>
+                      <input
+                        ref={fileRef}
+                        type="file"
+                        accept={info.accepts}
+                        className="hidden"
+                        aria-label={`选择${info.label}文件`}
+                        onChange={(event) => {
+                          void pickFile(event.target.files?.[0]);
+                          event.target.value = "";
+                        }}
+                      />
+                    </>
+                  ) : null}
+                </div>
+                <Textarea id="create-source" rows={7} value={content} placeholder={info.placeholder} onChange={(event) => setContent(event.target.value)} />
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" onClick={() => void extract()} loading={extracting} disabled={extracting || !sourceText}>
+                <Icon name="sparkle" size={14} />
+                {extracted ? "重新提取创作要求" : "AI 提取创作要求"}
+              </Button>
+              <span className="text-xs leading-5 text-muted">
+                {extracted ? "标着「AI 推断」的是推断结果，可以直接改；改过的会记为「你填写」。" : "不提取也可以：直接在下面填写。"}
+              </span>
+            </div>
+
+            {error ? <Alert>{error}</Alert> : null}
+
+            <section aria-label="创作要求" className="space-y-3 rounded-xl border border-line bg-background p-3">
+              <Field label="项目名称" hint="留空则用主题">
+                <Input
+                  value={name}
+                  maxLength={80}
+                  onChange={(event) => {
+                    nameTyped.current = true;
+                    setName(event.target.value);
+                  }}
+                />
+              </Field>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-sm text-muted">
+                  <BriefFieldLabel label={BRIEF_FIELD_LABELS.topic} origin={originOf("topic")} />
+                  <Input value={brief.topic} placeholder="例如：GAE（广义优势估计）" onChange={(event) => edit("topic", event.target.value)} />
+                </label>
+                <label className="block text-sm text-muted">
+                  <BriefFieldLabel label={BRIEF_FIELD_LABELS.audience} origin={originOf("audience")} />
+                  <Input value={brief.audience} placeholder="例如：机器学习初学者" onChange={(event) => edit("audience", event.target.value)} />
+                </label>
+                <label className="block text-sm text-muted">
+                  <BriefFieldLabel label="预计时长（秒）" origin={originOf("target_duration")} />
+                  <Input
+                    type="number"
+                    min={MIN_TARGET_DURATION}
+                    max={MAX_TARGET_DURATION}
+                    value={brief.target_duration}
+                    onChange={(event) => edit("target_duration", Number(event.target.value))}
+                    onBlur={() => edit("target_duration", clampDuration(brief.target_duration))}
+                  />
+                </label>
+                <label className="block text-sm text-muted">
+                  <BriefFieldLabel label={BRIEF_FIELD_LABELS.tone} origin={originOf("tone")} />
+                  <Select value={brief.tone} onChange={(event) => edit("tone", event.target.value)}>
+                    {TONES.map((tone) => (
+                      <option key={tone} value={tone}>
+                        {tone}
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+              </div>
+              <div className="text-sm text-muted">
+                <BriefFieldLabel label={BRIEF_FIELD_LABELS.focus_points} origin={originOf("focus_points")} />
+                <StringListEditor
+                  label={BRIEF_FIELD_LABELS.focus_points}
+                  items={brief.focus_points}
+                  placeholder="一句话说一条要讲清的重点"
+                  addLabel="添加一条重点"
+                  maxItems={MAX_FOCUS_POINTS}
+                  onChange={(focus_points) => edit("focus_points", focus_points)}
+                />
+              </div>
+              <div className="text-sm text-muted">
+                <BriefFieldLabel label={BRIEF_FIELD_LABELS.aspect_ratio} origin={originOf("aspect_ratio")} />
+                <p className="text-sm text-ink/80">
+                  {SUPPORTED_RATIOS[0].label}
+                  <span className="ml-1.5 text-xs text-muted/70">16:9 横屏暂未开放</span>
+                </p>
+              </div>
+            </section>
+
+            <Button variant="primary" type="submit" className="w-full" loading={creating || importing} disabled={creating || importing || !brief.topic.trim()}>
+              {kind === "script" && content.trim() ? "创建并导入分镜" : "创建并进入编辑器"}
+            </Button>
+          </>
+        )}
       </form>
     </Modal>
   );

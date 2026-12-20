@@ -9,6 +9,7 @@ import copy
 import re
 from collections.abc import Sequence
 
+from app.core.brief import guess_duration_seconds
 from app.core.tokens import design_tokens
 
 # 画布尺寸取自设计令牌；背景用令牌名，渲染时按项目配色解析。
@@ -470,6 +471,126 @@ def _mock_edit(scene: dict, instruction: str) -> dict:
     return edited
 
 
+# 列表项按行认（Markdown 的 - / * 与有序编号都算）。
+_LIST_ITEM = re.compile(r"^\s*(?:[-*·]|\d+[.、)])\s*(.+)$", re.MULTILINE)
+_HEADING_BULLETS = re.compile(r"^\s*(?:#+\s*|[-*·]\s+|\d+[.、)]\s*)")
+
+
+def _first_line(content: str) -> str:
+    for line in content.splitlines():
+        stripped = _HEADING_BULLETS.sub("", line).strip()
+        if stripped:
+            return stripped
+    return ""
+
+
+# 受众只能从输入里的领域词推断：机器学习相关主题默认讲给机器学习初学者，经典算法讲给算法初学者。
+# 真实模型靠语义判断；这里认词，认不出就留给策划按通用技术受众处理。
+_ML_TERMS = re.compile(
+    r"GAE|PPO|DQN|DDPG|SAC|TD3|LLM|VLM|Transformer|Attention|BERT|GPT|CNN|RNN|LSTM|YOLO|ResNet|ViT|"
+    r"梯度下降|反向传播|神经网络|深度学习|机器学习|强化学习|注意力|卷积|过拟合|损失函数|优化器|大模型",
+    re.IGNORECASE,
+)
+_ALGORITHM_TERMS = re.compile(
+    r"排序|二分|动态规划|贪心|最短路|哈希|链表|二叉树|递归|并查集|拓扑|红黑树|BFS|DFS|KMP",
+    re.IGNORECASE,
+)
+
+
+def _mock_audience(content: str) -> str:
+    if "初学" in content:
+        return "初学者"
+    if _ML_TERMS.search(content):
+        return "机器学习初学者"
+    if _ALGORITHM_TERMS.search(content):
+        return "算法初学者"
+    return "通用技术受众"
+
+
+def _mock_topic(kind: str, content: str) -> str:
+    """输入里讲的是什么。
+
+    有 Markdown 标题取标题；明说了「讲解 X」「今天讲 X」就取 X；
+    否则认输入里的领域词；再不行取第一行。
+    """
+    first = _first_line(content) or "算法主题"
+    if kind == "formula":
+        return f"公式解读：{first[:40]}"
+    if kind == "code":
+        defined = re.search(r"^\s*(?:def|class)\s+(\w+)", content, re.MULTILINE)
+        return f"代码讲解：{defined.group(1) if defined else first[:30]}"
+    heading = re.search(r"^\s{0,3}#{1,6}\s+(.+?)\s*$", content, re.MULTILINE)
+    if heading:
+        return heading.group(1)[:40]
+    explained = re.search(
+        r"(?:讲解|讲讲|讲清楚|主题是|说说|讲)\s*(.+?)(?=[（(，,。！!？?\n]|$)", content
+    )
+    if explained and explained.group(1).strip():
+        return explained.group(1).strip()[:40]
+    term = _ML_TERMS.search(content) or _ALGORITHM_TERMS.search(content)
+    return (term.group(0) if term else first)[:40]
+
+
+def _mock_brief(payload: dict) -> dict:
+    """从输入里提取创作要求的确定性版本：只认明明白白写了的东西（时长、比例、重点、表达方式）。
+
+    真实模型靠语义理解；这里只保证链路与字段形态，并且演示「用户已经填好的字段原样保留」。
+    """
+    kind = str(payload.get("kind", "topic"))
+    content = str(payload.get("content", ""))
+    explicit = payload.get("explicit") or {}
+    topic = _mock_topic(kind, content)
+
+    focus = [match.group(1).strip()[:120] for match in _LIST_ITEM.finditer(content)][:5]
+    highlighted = re.search(r"重点(?:介绍|讲|是|说)?\s*[:：]?\s*(.+?)[，,。\n]", content)
+    if highlighted:
+        focus.insert(0, highlighted.group(1).strip()[:120])
+    if "科普" in content:
+        tone = "技术科普"
+    elif kind == "code" or re.search(r"实操|教程|动手|实现", content):
+        tone = "实操教程"
+    elif re.search(r"深入|推导|原理|证明", content):
+        tone = "深度解析"
+    else:
+        tone = "技术讲解"
+
+    brief = {
+        "name": topic[:20],
+        "topic": topic,
+        "audience": _mock_audience(content),
+        "target_duration": guess_duration_seconds(content) or 60,
+        "focus_points": focus,
+        "tone": tone,
+        "aspect_ratio": "16:9" if re.search(r"16\s*[:：]\s*9|横屏|横版", content) else "9:16",
+    }
+    # 用户已经填好的字段以用户为准。
+    brief.update({key: value for key, value in explicit.items() if value not in (None, "", [])})
+    return brief
+
+
+def _mock_imported_shots(script: str) -> list[dict]:
+    """已有脚本 → 分镜的确定性版本：一个段落一镜；只有一段时按行切。旁白用原文。"""
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", script) if part.strip()]
+    if len(paragraphs) == 1:
+        paragraphs = [line.strip() for line in script.splitlines() if line.strip()]
+    shots = []
+    for index, text in enumerate(paragraphs):
+        seconds = len(text) / 4
+        shots.append(
+            {
+                "title": _HEADING_BULLETS.sub("", text.splitlines()[0]).strip()[:12]
+                or "未命名分镜",
+                "narration": text,
+                "visual": "",
+                "key_message": None,
+                "duration": min(15.0, max(4.0, seconds)),
+                "components": ["text"],
+                "transition": "fade" if index == 0 else "none",
+            }
+        )
+    return shots
+
+
 class MockLLMClient:
     provider = "mock"
 
@@ -539,6 +660,12 @@ class MockLLMClient:
                     "第一句话：如果损失是一个山谷，该往哪走？"
                 ),
             }
+
+        if task == "brief":
+            return _mock_brief(payload)
+
+        if task == "script_import":
+            return {"shots": _mock_imported_shots(str(payload.get("script") or ""))}
 
         if task == "plan_section":
             # 只重写指定部分，并且和初版内容明显不同，便于在界面上看出「这一部分换了」。

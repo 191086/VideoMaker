@@ -36,11 +36,19 @@ async def test_create_project_persists_and_shows_in_detail_and_list(client: Asyn
     assert body["id"] in {item["id"] for item in listed.json()}
 
 
-async def test_create_project_rejects_empty_name_with_field_path(client: AsyncClient) -> None:
-    response = await client.post("/api/projects", json={"name": "", "topic": "梯度下降"})
+async def test_create_project_needs_a_topic_and_falls_back_to_it_for_the_name(
+    client: AsyncClient,
+) -> None:
+    missing = await client.post("/api/projects", json={"name": "只有名字"})
 
-    assert response.status_code == 422
-    assert response.json()["detail"][0]["loc"] == ["body", "name"]
+    assert missing.status_code == 422
+    assert "技术主题" in missing.json()["detail"][0]["msg"]
+
+    # 项目名留空用主题；主题也可以只写在创作要求里。
+    unnamed = (await client.post("/api/projects", json={"topic": "梯度下降"})).json()
+    assert unnamed["name"] == "梯度下降"
+    from_brief = (await client.post("/api/projects", json={"brief": {"topic": "动量法"}})).json()
+    assert from_brief["name"] == "动量法" and from_brief["topic"] == "动量法"
 
 
 async def test_unknown_project_returns_404(client: AsyncClient) -> None:
@@ -68,6 +76,198 @@ async def test_update_project_only_changes_provided_fields(
 async def test_delete_project_returns_204_then_404(client: AsyncClient, project: dict) -> None:
     assert (await client.delete(f"/api/projects/{project['id']}")).status_code == 204
     assert (await client.get(f"/api/projects/{project['id']}")).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 内容输入与创作要求（PRD §5.2.1）
+# ---------------------------------------------------------------------------
+
+# PRD §5.2.1 的例子：一段话里同时有主题、时长、重点与表达方式。
+REQUEST = {
+    "kind": "text",
+    "content": (
+        "从零开始讲解 GAE（广义优势估计），\n"
+        "重点介绍数学推导和计算过程，\n"
+        "制作一条 90 秒左右的抖音科普视频。"
+    ),
+}
+INFERRED = {
+    "topic": "inferred",
+    "audience": "inferred",
+    "target_duration": "inferred",
+    "focus_points": "inferred",
+    "tone": "inferred",
+    "aspect_ratio": "inferred",
+}
+
+
+async def test_extract_brief_returns_inferred_fields_and_keeps_explicit_ones(
+    client: AsyncClient,
+) -> None:
+    response = await client.post(
+        "/api/projects/extract-brief", json={**REQUEST, "explicit": {"audience": "算法工程师"}}
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "GAE" in body["brief"]["topic"]
+    assert body["brief"]["target_duration"] == 90
+    assert body["brief"]["tone"] == "技术科普"
+    assert body["brief"]["focus_points"][0] == "数学推导和计算过程"
+    assert body["brief"]["aspect_ratio"] == "9:16"
+    assert body["name"]
+    # 用户已经填好的受众以用户为准，并记为显式；其余都是推断。
+    assert body["brief"]["audience"] == "算法工程师"
+    assert body["origins"] == {**INFERRED, "audience": "explicit"}
+
+
+async def test_extract_brief_validates_the_input(client: AsyncClient) -> None:
+    unknown_kind = await client.post(
+        "/api/projects/extract-brief", json={"kind": "pdf", "content": "论文"}
+    )
+    assert unknown_kind.status_code == 422
+    assert unknown_kind.json()["detail"][0]["loc"] == ["body", "kind"]
+    empty = await client.post("/api/projects/extract-brief", json={"kind": "text", "content": " "})
+    assert empty.status_code == 422 or empty.status_code == 400
+    # 渲染管线目前只按竖屏排版：输入里要了横屏，如实拒绝，而不是收下之后仍出竖屏。
+    wide = await client.post(
+        "/api/projects/extract-brief", json={"kind": "text", "content": "做一条 16:9 的横屏视频"}
+    )
+    assert wide.status_code == 400
+    assert "9:16" in wide.json()["detail"]
+
+
+async def test_create_project_keeps_the_source_and_the_brief_with_origins(
+    client: AsyncClient,
+) -> None:
+    extracted = (await client.post("/api/projects/extract-brief", json=REQUEST)).json()
+    response = await client.post(
+        "/api/projects",
+        json={
+            "name": extracted["name"],
+            "source_kind": REQUEST["kind"],
+            "source_content": REQUEST["content"],
+            "brief": extracted["brief"],
+            "origins": extracted["origins"],
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["source_kind"] == "text"
+    assert body["topic"] == extracted["brief"]["topic"]
+    assert body["brief"] == extracted["brief"]
+    assert body["origins"] == INFERRED
+    assert body["aspect_ratio"] == "9:16"
+    detail = (await client.get(f"/api/projects/{body['id']}")).json()
+    assert detail["brief"] == extracted["brief"] and detail["origins"] == INFERRED
+
+    # 只给主题的老用法不变：没有创作要求，也没有原始输入。
+    plain = (await client.post("/api/projects", json=PROJECT_PAYLOAD)).json()
+    assert plain["brief"] is None and plain["origins"] is None
+    assert plain["source_kind"] is None
+
+    # 自己填的创作要求：主题与受众是用户建的，记为显式；brief 里的主题写到 topic 列上。
+    typed = (
+        await client.post(
+            "/api/projects",
+            json={**PROJECT_PAYLOAD, "brief": {"topic": "动量法", "target_duration": 90}},
+        )
+    ).json()
+    assert typed["topic"] == "动量法"
+    assert typed["brief"]["target_duration"] == 90
+    assert typed["origins"] == {**INFERRED, "topic": "explicit", "audience": "explicit"}
+    assert typed["brief"]["topic"] == "动量法" and typed["brief"]["audience"] == "算法工程师"
+
+
+async def test_editing_the_brief_syncs_topic_and_audience(
+    client: AsyncClient, project: dict
+) -> None:
+    response = await client.patch(
+        f"/api/projects/{project['id']}",
+        json={
+            "brief": {
+                "topic": "动量法",
+                "audience": "",
+                "target_duration": 45,
+                "focus_points": ["动量项的作用"],
+                "tone": "深度解析",
+                "aspect_ratio": "9:16",
+            },
+            "origins": {**INFERRED, "topic": "explicit", "tone": "explicit"},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["topic"] == "动量法"
+    assert body["brief"] == {
+        "topic": "动量法",
+        "audience": "",
+        "target_duration": 45,
+        "focus_points": ["动量项的作用"],
+        "tone": "深度解析",
+        "aspect_ratio": "9:16",
+    }
+    assert body["origins"] == {**INFERRED, "topic": "explicit", "tone": "explicit"}
+    # 不认识的表达方式直接拒绝，不悄悄换成别的。
+    invalid = await client.patch(
+        f"/api/projects/{project['id']}", json={"brief": {"tone": "随口一说"}}
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["body", "brief", "tone"]
+
+
+async def test_plan_takes_its_duration_from_the_brief_until_one_exists(
+    client: AsyncClient,
+) -> None:
+    created = (
+        await client.post(
+            "/api/projects", json={**PROJECT_PAYLOAD, "brief": {"target_duration": 90}}
+        )
+    ).json()
+    path = f"/api/projects/{created['id']}"
+
+    planned = (await client.post(f"{path}/plan")).json()
+    assert planned["plan"]["target_duration"] == 90
+    # 有了策划之后以策划为准（重新生成不会改掉用户定好的时长）。
+    edited = (
+        await client.patch(path, json={"plan": {**planned["plan"], "target_duration": 120}})
+    ).json()
+    assert edited["plan"]["target_duration"] == 120
+    assert (await client.post(f"{path}/plan")).json()["plan"]["target_duration"] == 120
+
+
+async def test_existing_script_becomes_shots_without_being_rewritten(
+    client: AsyncClient, project: dict
+) -> None:
+    script = "大家好，今天讲动量法。\n\n它让更新带上之前的速度。\n\n学习率决定步长。"
+    created = (
+        await client.post(
+            "/api/projects",
+            json={
+                "name": "动量法",
+                "topic": "动量法",
+                "source_kind": "script",
+                "source_content": script,
+            },
+        )
+    ).json()
+
+    imported = await client.post(f"/api/projects/{created['id']}/import-script")
+
+    assert imported.status_code == 200, imported.text
+    body = imported.json()
+    assert body["status"] == "scripted" and body["llm_provider"] == "mock"
+    # 旁白就是脚本原话，一个段落一镜。
+    assert [shot["narration"] for shot in body["shots"]] == script.split("\n\n")
+    assert [shot["order_index"] for shot in body["shots"]] == [0, 1, 2]
+    assert all(shot["scene"] is None for shot in body["shots"])
+    assert body["duration"] == sum(shot["duration"] for shot in body["shots"])
+    # 没有带脚本的项目不能导入。
+    missing = await client.post(f"/api/projects/{project['id']}/import-script")
+    assert missing.status_code == 400
+    assert "没有带视频脚本" in missing.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

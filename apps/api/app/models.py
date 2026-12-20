@@ -36,6 +36,14 @@ class Project(Base):
     style_preset: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     """项目描述（可选）。"""
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """用户最初的输入：类型（主题 / 文字 / Markdown / TXT / 脚本 / 公式 / 代码）与原文。
+
+    策划与脚本生成时把它作为资料。
+    """
+    source_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    source_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """创作要求（PRD §5.2.1）：主题、受众、时长、内容重点、表达方式、输出比例，以及各字段的来源。"""
+    brief: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     """封面图的对象存储 key：导出成功后自动取成片首帧，也可以手动指定。"""
     cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     """全部分镜时长之和（秒），分镜变化时由服务层同步；列表与卡片展示用。"""
@@ -54,6 +62,14 @@ class Project(Base):
     assets: Mapped[list[Asset]] = relationship(
         back_populates="project", cascade="all, delete-orphan", order_by="Asset.created_at"
     )
+
+    @property
+    def origins(self) -> dict | None:
+        """创作要求各字段的来源（explicit / inferred），与创作要求存在同一个 JSON 里。"""
+        stored = self.brief if isinstance(self.brief, dict) else None
+        return (
+            dict(stored["origins"]) if stored and isinstance(stored.get("origins"), dict) else None
+        )
 
     @property
     def aspect_ratio(self) -> str:

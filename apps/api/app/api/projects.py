@@ -3,6 +3,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.schemas.api import (
+    BriefExtractRequest,
+    BriefOut,
     PlanRequest,
     ProjectCreate,
     ProjectDetail,
@@ -29,9 +31,21 @@ async def list_projects(db: AsyncSession = Depends(get_db)):
     return await svc.list_projects(db)
 
 
+@router.post("/extract-brief", response_model=BriefOut)
+async def extract_brief(payload: BriefExtractRequest, db: AsyncSession = Depends(get_db)):
+    """从用户输入里提取创作要求：显式给出的字段原样保留，其余由 AI 推断。不落库。"""
+    return await svc.extract_brief(payload)
+
+
 @router.get("/{project_id}", response_model=ProjectDetail)
 async def get_project(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.get_project(db, project_id, with_shots=True)
+
+
+@router.post("/{project_id}/import-script", response_model=ProjectDetail)
+async def import_script(project_id: str, db: AsyncSession = Depends(get_db)):
+    """把项目创建时带的视频脚本整理成分镜（替换现有分镜）。"""
+    return await svc.import_script(db, project_id)
 
 
 @router.patch("/{project_id}", response_model=ProjectOut)

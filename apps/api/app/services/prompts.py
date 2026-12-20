@@ -11,6 +11,40 @@ ROLE = (
     "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
 )
 
+BRIEF_SYSTEM = (
+    ROLE + "\n\n任务：从用户的输入里提取这条视频的创作要求（brief）。\n"
+    "输入的 kind 说明输入是什么：topic（一句主题）、text（一段文字）、markdown / txt（文档）、"
+    "script（已有视频脚本）、formula（数学公式）、code（Python / PyTorch 代码）。\n"
+    '输出结构：{"name": string, "topic": string, "audience": string, "target_duration": number, '
+    '"focus_points": string[], "tone": string, "aspect_ratio": string}\n'
+    "要求：\n"
+    "- name：适合作为项目名的短标题（≤ 20 字）；topic：这条视频到底讲什么技术点，一句话，比原始输入更聚焦；\n"
+    "- audience：目标受众（例如「机器学习初学者」「算法工程师」），输入里没说就按内容判断；\n"
+    "- target_duration：预计时长（秒）。输入里明确说了时长就必须采用（「90 秒左右」→ 90，"
+    "「一分半」→ 90）；没说就按内容量给出 30~180 之间的整数；\n"
+    "- focus_points：内容重点（3~5 条，每条一句话）；输入里明确列出的重点必须原样保留；\n"
+    "- tone：表达方式，只能是 技术科普 / 技术讲解 / 实操教程 / 深度解析 之一；\n"
+    "- aspect_ratio：输出比例，只能是 9:16 或 16:9；输入里没说时给 9:16；\n"
+    "- payload.explicit 是用户已经填好的字段：这些字段必须原样返回，不要改写；\n"
+    "- 按输入类型选择理解方式：公式要弄清每个符号的含义与推导线索；代码要弄清它实现的算法与关键步骤；"
+    "脚本要提炼主题与结构；文档要抓住主线。技术内容必须准确，不要臆造输入里没有的事实。"
+)
+
+SCRIPT_IMPORT_SYSTEM = (
+    ROLE + "\n\n任务：把用户已有的视频脚本整理成结构化的分镜（shots），不改写意思。\n"
+    '输出结构：{"shots": [{"title": string, "narration": string, "visual": string, '
+    '"key_message": string, "duration": number, "components": string[], '
+    '"transition": "none" | "fade" | "slide" | "wipe"}]}\n'
+    "要求：\n"
+    "- 忠于原脚本：旁白用脚本里的原话，按语义切成镜头（一个镜头只讲一个想法），不要增删内容；"
+    "脚本里标了镜头 / 画面 / 时长的，照它来；\n"
+    "- title ≤ 12 字；visual 写这个镜头画面上应出现什么（脚本没写就按旁白内容给建议）；"
+    "key_message 一句话；duration 按旁白字数估算（每秒约 4 个汉字，6~15 秒）；"
+    "components 从可用元素类型里挑；transition 第一个镜头用 fade，其余按内容选；\n"
+    "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, "
+    "flowchart, bar_chart, matrix, image。"
+)
+
 PLAN_OUTPUT = (
     '{"title": string, "core_points": string[], "narrative_logic": string, '
     '"outline": [{"title": string, "goal": string}], "target_duration": number, '
@@ -63,7 +97,8 @@ SCRIPT_SYSTEM = (
     "- 按策划拍：hook 决定开场（前 3 秒按它抛出问题或反直觉现象），core_points 与 outline 决定镜头的顺序与取舍，"
     "visual_suggestions 里提到的画面要用上；结尾 1 个镜头小结。\n"
     "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, matrix, image。\n"
-    "- 镜头总时长应接近 target_duration。\n"
+    "- 镜头总时长应接近 target_duration。payload 里若有 brief（创作要求）与 source（用户最初的输入），"
+    "内容重点、表达方式以 brief 为准，事实、公式与代码以 source 为准。\n"
     "- 技术细节必须正确：公式、变量含义、计算顺序不能出错。"
 )
 

@@ -79,6 +79,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - LLM 只产出符合 Scene DSL 的 JSON，不生成可执行代码；提示词集中在 `apps/api/app/services/prompts.py`。
 - 策划（`Project.plan`，PRD §5.2.2 的各部分）只有 `app/core/plan.py::normalize_plan` 一个规范化入口：LLM 输出、用户编辑（`PATCH /api/projects/{id}` 的 `plan`）、读取字段补全之前存的旧策划都经过它，不要在别处散写 `setdefault`。「只重新生成某一部分」走 `Director.plan_section`（`task="plan_section"`，`POST /api/projects/{id}/plan` 带 `section`），只替换指定部分，其余保持用户已经确认的内容。
+- 创作要求（PRD §5.2.1）只有 `app/core/brief.py::normalize_brief` 一个规范化入口：提取（`Director.extract_brief`，`POST /api/projects/extract-brief`，不落库）、建项目与策划弹窗的自动保存都经过它。每个字段带来源 `origins`（`explicit` 用户填写 / `inferred` AI 推断或系统缺省）：只有显式字段可以覆盖推断结果，所以「用户给了什么」只算真正填了的——Pydantic 模型的缺省值不算（服务层用 `model_dump(exclude_unset=True)`），前端只把「显式且非空」的字段作为 `explicit` 交给后端。主题与受众同步到 `Project.topic` / `audience` 列，其余与来源一起存进 `Project.brief`；用户最初的输入存 `source_kind` / `source_content`（主题类型下输入框里写的就是输入本身，提取时不算定下的主题）。已有脚本走 `POST /{id}/import-script`（`Director.import_script`，一个段落一镜、忠于原文），不经过策划与脚本生成。输出比例由 `SUPPORTED_RATIOS` 决定，横屏接上之前 16:9 返回 400，不要在前端放开。
 - 脚本字段（PRD §5.2.3）直接落在 `Shot` 上（`narration` / `visual` / `key_message` / `transition` / `components` / `duration`）。镜头的转场只认 `Shot.transition`：生成分镜与保存分镜时由 `apply_transition` 写进 `scene.transition`，不要让 LLM 或前端各自维护场景里的转场。
 - `LLM_API_KEY` 为空时自动切换确定性 Mock 导演，全链路可不依赖真实 key 开发测试；`llm_provider` 字段标明来源。
 - 视觉自检回路（`POST /api/shots/{id}/ai-refine`）：渲染静帧 → 多模态模型评审（`{score, verdict, issues[]}`）→ 按问题修改 → 复评，达标即停且只保留评分更高的版本。回路在 `Director.refine_scene`，静帧靠 `render_still` 复用预构建 bundle；评审清单改 `CRITIQUE_SYSTEM`，不要另写第二套评审逻辑。

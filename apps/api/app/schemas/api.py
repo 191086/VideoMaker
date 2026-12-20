@@ -4,10 +4,23 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
+from app.core.brief import (
+    ASPECT_SIZES,
+    MAX_FOCUS_POINTS,
+    TONES,
+    normalize_brief,
+)
 from app.core.plan import (
     MAX_LIST_ITEMS,
     MAX_OUTLINE_ITEMS,
@@ -28,11 +41,91 @@ class _ORM(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class BriefIn(BaseModel):
+    """创作要求（PRD §5.2.1）。
+
+    主题与受众同时写在项目的 topic / audience 列上，这里保留是为了整体读写。
+    """
+
+    topic: str = Field(default="", max_length=200)
+    audience: str = Field(default="", max_length=200)
+    target_duration: int = Field(default=60, ge=MIN_TARGET_DURATION, le=MAX_TARGET_DURATION)
+    focus_points: list[Annotated[str, Field(max_length=120)]] = Field(
+        default_factory=list, max_length=MAX_FOCUS_POINTS
+    )
+    tone: str = Field(default=TONES[0], max_length=20)
+    aspect_ratio: str = Field(default="9:16", max_length=8)
+
+    @field_validator("tone")
+    @classmethod
+    def _known_tone(cls, value: str) -> str:
+        if value not in TONES:
+            raise ValueError(f"表达方式必须是：{' / '.join(TONES)}")
+        return value
+
+    @field_validator("aspect_ratio")
+    @classmethod
+    def _known_ratio(cls, value: str) -> str:
+        if value not in ASPECT_SIZES:
+            raise ValueError(f"输出比例必须是：{' / '.join(ASPECT_SIZES)}")
+        return value
+
+
+class BriefOrigins(BaseModel):
+    """各字段的来源：explicit 是用户给出或改过的，inferred 是 AI 推断或系统缺省的。"""
+
+    topic: Literal["explicit", "inferred"] = "inferred"
+    audience: Literal["explicit", "inferred"] = "inferred"
+    target_duration: Literal["explicit", "inferred"] = "inferred"
+    focus_points: Literal["explicit", "inferred"] = "inferred"
+    tone: Literal["explicit", "inferred"] = "inferred"
+    aspect_ratio: Literal["explicit", "inferred"] = "inferred"
+
+
+class BriefExtractRequest(BaseModel):
+    """从用户输入里提取创作要求。explicit 是用户已经填好的字段：以用户为准，不让 AI 覆盖。"""
+
+    kind: Literal["topic", "text", "markdown", "txt", "script", "formula", "code"]
+    content: str = Field(max_length=200000)
+    explicit: BriefIn | None = None
+
+    @field_validator("content")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("请输入内容：主题、一段文字、文档、脚本、公式或代码")
+        return stripped
+
+
+class BriefOut(BaseModel):
+    brief: BriefIn
+    origins: BriefOrigins
+    name: str
+
+
 class ProjectCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    topic: str = Field(min_length=1, max_length=500)
+    # 项目名留空用主题；主题可以直接写，也可以只写在创作要求里。两者都没有才报错。
+    name: str = Field(default="", max_length=120)
+    topic: str = Field(default="", max_length=500)
     audience: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=2000)
+    # 用户最初的输入与创作要求；brief 里的主题 / 受众与 topic / audience 一致（以 brief 为准同步）。
+    source_kind: Literal["topic", "text", "markdown", "txt", "script", "formula", "code"] | None = (
+        None
+    )
+    source_content: str | None = Field(default=None, max_length=200000)
+    brief: BriefIn | None = None
+    origins: BriefOrigins | None = None
+
+    @model_validator(mode="after")
+    def _fill_topic_and_name(self) -> ProjectCreate:
+        brief_topic = self.brief.topic.strip() if self.brief else ""
+        self.topic = self.topic.strip() or brief_topic
+        if not self.topic:
+            raise ValueError("请给出技术主题：直接填写，或写在创作要求里")
+        self.name = self.name.strip() or self.topic[:120]
+        return self
 
 
 class PlanOutlineItem(BaseModel):
@@ -72,6 +165,8 @@ class ProjectUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     style_preset: dict | None = None
     plan: PlanIn | None = None
+    brief: BriefIn | None = None
+    origins: BriefOrigins | None = None
 
 
 class ShotOut(_ORM):
@@ -140,11 +235,30 @@ class ProjectOut(_ORM):
     llm_provider: str
     style_preset: dict | None
     description: str | None
+    source_kind: str | None
+    """创作要求：主题、受众、时长、内容重点、表达方式、输出比例。
+
+    主题与受众与 topic / audience 列一致。
+    """
+    brief: dict | None
+    """创作要求各字段的来源：explicit（用户给出或改过）/ inferred（AI 推断或系统缺省）。"""
+    origins: dict | None
     duration: float
     aspect_ratio: str
     cover_url: str | None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("brief")
+    @classmethod
+    def _present_brief(cls, value: dict | None, info: ValidationInfo) -> dict | None:
+        # 存储形态把各字段来源放在 origins 里；输出时分开给，并补上主题与受众（它们各自有列）。
+        if value is None:
+            return None
+        normalized, _ = normalize_brief(
+            {**value, "topic": info.data.get("topic"), "audience": info.data.get("audience")}
+        )
+        return normalized
 
     @field_validator("plan")
     @classmethod

@@ -124,3 +124,63 @@ async def test_ai_refine_loop_improves_scene_and_records_trace(
     # 重新打开项目：优化结果已持久化
     reopened = (await client.get(f"/api/projects/{storyboarded_project['id']}")).json()
     assert reopened["shots"][2]["scene"] == body["shot"]["scene"]
+
+
+async def test_request_text_to_storyboard_through_the_extracted_brief(client: AsyncClient) -> None:
+    """PRD §5.2.1：从一段需求文字出发——提取创作要求（推断字段可改）→ 策划 → 脚本 → 分镜。"""
+    request = {
+        "kind": "text",
+        "content": (
+            "从零开始讲解 GAE（广义优势估计），\n"
+            "重点介绍数学推导和计算过程，\n"
+            "制作一条 90 秒左右的抖音科普视频。"
+        ),
+    }
+    # 1. 提取创作要求：时长、表达方式与内容重点来自这段话；受众由用户改成显式给出的。
+    extracted = (
+        await client.post(
+            "/api/projects/extract-brief", json={**request, "explicit": {"audience": "算法工程师"}}
+        )
+    ).json()
+    assert extracted["brief"]["target_duration"] == 90
+    assert extracted["origins"]["audience"] == "explicit"
+
+    # 2. 建项目：原始输入与创作要求（含来源）一起保存。
+    created = await client.post(
+        "/api/projects",
+        json={
+            "name": extracted["name"],
+            "source_kind": request["kind"],
+            "source_content": request["content"],
+            "brief": {**extracted["brief"], "target_duration": 60},
+            "origins": {**extracted["origins"], "target_duration": "explicit"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    project_id = created.json()["id"]
+    assert created.json()["source_kind"] == "text"
+    assert created.json()["brief"]["target_duration"] == 60
+    assert created.json()["origins"]["target_duration"] == "explicit"
+
+    # 3. 策划沿用创作要求里的时长，脚本按策划拆分。
+    planned = (await client.post(f"/api/projects/{project_id}/plan")).json()
+    assert planned["plan"]["target_duration"] == 60
+    scripted = (await client.post(f"/api/projects/{project_id}/script")).json()
+    assert scripted["status"] == "scripted"
+    assert all(shot["key_message"] and shot["transition"] for shot in scripted["shots"])
+
+    # 4. 已有脚本的项目不走生成，直接导入为分镜。
+    with_script = await client.post(
+        "/api/projects",
+        json={
+            "name": "脚本导入",
+            "topic": "动量法",
+            "source_kind": "script",
+            "source_content": "大家好，今天讲动量法。\n\n学习率决定步长。",
+        },
+    )
+    imported = (await client.post(f"/api/projects/{with_script.json()['id']}/import-script")).json()
+    assert [shot["narration"] for shot in imported["shots"]] == [
+        "大家好，今天讲动量法。",
+        "学习率决定步长。",
+    ]

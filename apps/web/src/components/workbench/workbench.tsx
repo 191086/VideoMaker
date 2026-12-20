@@ -15,7 +15,7 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, assetUsagesOf, type ShotUpdateBody } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, describeError, type ShotUpdateBody } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
 import type { Asset, Project, ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
@@ -41,14 +41,6 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 
 /** 左栏在分镜列表、素材面板与策划摘要之间切换。 */
 type SidebarTab = "shots" | "assets" | "plan";
-
-function describeError(error: unknown): string {
-  if (error instanceof ApiError) {
-    const lines = error.issues.map((issue) => `${issue.path}: ${issue.message}`);
-    return [error.message, ...lines].join("\n");
-  }
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** 操作历史里的说明：按这次改动涉及的字段给出可读的名字。 */
 const LAYOUT_LABELS: Record<string, string> = {
@@ -623,6 +615,14 @@ export function Workbench({ projectId }: { projectId: string }) {
       setSidebarTab("shots");
     });
 
+  // 带着视频脚本建的项目：把建项目时输入的脚本原文重新整理成分镜。
+  const importScript = () =>
+    run("导入分镜", async () => {
+      if (shots.length > 0 && !window.confirm("按原始脚本重新整理分镜会替换当前全部分镜（含场景与配音），继续？")) return;
+      applyDetail(await api.importScript(projectId));
+      setSidebarTab("shots");
+    });
+
   const generateStoryboard = () =>
     run("生成分镜场景", async () => {
       const allOk = shots.length > 0 && shots.every((s) => s.dsl_status === "ok" && s.scene);
@@ -707,6 +707,11 @@ export function Workbench({ projectId }: { projectId: string }) {
           <Button size="sm" onClick={generateScript} loading={busy === "生成脚本"} disabled={!!busy}>
             生成脚本
           </Button>
+          {project.source_kind === "script" ? (
+            <Button size="sm" onClick={importScript} loading={busy === "导入分镜"} disabled={!!busy} title="按建项目时输入的脚本重新整理分镜">
+              导入分镜
+            </Button>
+          ) : null}
           <Button size="sm" onClick={generateStoryboard} loading={busy === "生成分镜场景"} disabled={!!busy || shots.length === 0}>
             生成分镜
           </Button>

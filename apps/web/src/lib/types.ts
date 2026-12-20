@@ -37,6 +37,31 @@ export type PlanSection = "title" | "core_points" | "narrative_logic" | "outline
 /** 镜头的入场转场（与 Scene DSL 的 transition.type 一致）。 */
 export type TransitionType = "none" | "fade" | "slide" | "wipe";
 
+/** 内容输入的类型（PRD §5.2.1）。PDF / 论文解析属于第三阶段。 */
+export type InputKind = "topic" | "text" | "markdown" | "txt" | "script" | "formula" | "code";
+
+/** 创作要求：从用户输入里提取，用户显式给出的字段与 AI 推断的字段分开记录。 */
+export interface Brief {
+  topic: string;
+  audience: string;
+  /** 秒。 */
+  target_duration: number;
+  focus_points: string[];
+  tone: string;
+  aspect_ratio: string;
+}
+
+export type BriefField = keyof Brief;
+/** explicit：用户给出或改过的；inferred：AI 推断或系统缺省的。 */
+export type FieldOrigin = "explicit" | "inferred";
+
+/** POST /api/projects/extract-brief 的结果：name 是建议的项目名。 */
+export interface BriefExtraction {
+  brief: Brief;
+  origins: Record<BriefField, FieldOrigin>;
+  name: string;
+}
+
 export interface SceneIssue {
   path: string;
   message: string;
@@ -108,6 +133,11 @@ export interface Project {
   style_preset: StylePreset | null;
   /** 项目描述、全部分镜总时长（秒）、画幅比例（如 9:16）。 */
   description: string | null;
+  /** 用户最初的输入的类型；没有带原始输入时为 null。原文不随列表下发，只在需要时从 brief 旁的接口取。 */
+  source_kind: InputKind | null;
+  /** 创作要求；老项目没有。 */
+  brief: Brief | null;
+  origins: Record<BriefField, FieldOrigin> | null;
   duration: number;
   aspect_ratio: string;
   /** 封面图的相对地址（相对 API 根），经 api.mediaUrl 解析；没有封面时为 null。 */

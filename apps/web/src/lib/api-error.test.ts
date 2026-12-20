@@ -47,4 +47,9 @@ test("网络错误与 describeError", () => {
   assert.equal(describeError(offline), offline.message);
   assert.equal(describeError(new Error("boom")), "boom");
   assert.equal(describeError("plain"), "plain");
+  // 校验问题逐条列在说明后面：用户要知道是哪个字段不合法。
+  assert.equal(
+    describeError(new ApiError(422, "场景校验失败", [{ path: "elements[0].x", message: "超出画布" }])),
+    "场景校验失败\nelements[0].x: 超出画布",
+  );
 });

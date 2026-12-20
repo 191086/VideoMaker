@@ -63,7 +63,11 @@ export function assetUsagesOf(error: unknown): AssetUsage[] | null {
   return Array.isArray(shots) ? (shots as AssetUsage[]) : [];
 }
 
+/** 给人看的错误说明：API 错误带上逐条的校验问题（场景 DSL 的 path / message），其余按 message。 */
 export function describeError(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError) {
+    const lines = error.issues.map((issue) => `${issue.path}: ${issue.message}`);
+    return [error.message, ...lines].join("\n");
+  }
   return error instanceof Error ? error.message : String(error);
 }

@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import get_args
 
+from app.core.brief import normalize_brief, source_excerpt
 from app.core.config import get_settings
 from app.core.plan import PLAN_SECTION_LABELS, PLAN_SECTIONS, normalize_plan
 from app.schemas.scene import (
@@ -168,6 +169,55 @@ def _normalize_scene(
     return scene
 
 
+def _direction(brief: dict | None, source: tuple[str, str] | None) -> dict:
+    """交给提示词的「创作方向」：创作要求里的时长 / 重点 / 表达方式 / 比例，以及用户最初的输入。"""
+    direction: dict = {}
+    if brief:
+        direction["brief"] = {
+            key: brief.get(key)
+            for key in ("target_duration", "focus_points", "tone", "aspect_ratio")
+        }
+    if source:
+        kind, content = source
+        excerpt = source_excerpt(kind, content)
+        if excerpt:
+            direction["source"] = {"kind": kind, "content": excerpt}
+    return direction
+
+
+def normalize_shots(data: dict) -> list[dict]:
+    """LLM 返回的 shots → 规范化的脚本字段（生成脚本与导入已有脚本共用）。"""
+    shots = data.get("shots")
+    if not isinstance(shots, list) or not shots:
+        raise ValueError("LLM 未返回有效的 shots")
+    normalized: list[dict] = []
+    for item in shots:
+        if not isinstance(item, dict):
+            continue
+        try:
+            duration = float(item.get("duration") or 8)
+        except (TypeError, ValueError):
+            duration = 8.0
+        transition = item.get("transition")
+        normalized.append(
+            {
+                "title": str(item.get("title") or "未命名分镜")[:120],
+                "narration": str(item.get("narration") or ""),
+                "visual": str(item.get("visual") or ""),
+                "duration": min(120.0, max(1.0, duration)),
+                "components": [
+                    str(c) for c in (item.get("components") or []) if isinstance(c, str)
+                ],
+                # 本镜头的核心知识点（一句话）与入场转场；转场不合法时按「无转场」处理。
+                "key_message": " ".join(str(item.get("key_message") or "").split())[:300] or None,
+                "transition": transition if transition in get_args(TransitionType) else "none",
+            }
+        )
+    if not normalized:
+        raise ValueError("LLM 返回的 shots 均无效")
+    return normalized
+
+
 class Director:
     def __init__(self, llm: LLMClient) -> None:
         self.llm = llm
@@ -178,12 +228,19 @@ class Director:
         return self.llm.provider
 
     async def plan(
-        self, *, topic: str, audience: str | None, target_duration: int | None = None
+        self,
+        *,
+        topic: str,
+        audience: str | None,
+        target_duration: int | None = None,
+        brief: dict | None = None,
+        source: tuple[str, str] | None = None,
     ) -> dict:
         payload = {
             "topic": topic,
             "audience": audience or "通用技术受众",
             "target_duration": target_duration,
+            **_direction(brief, source),
         }
         raw = await self.llm.complete_json(task="plan", system=prompts.PLAN_SYSTEM, payload=payload)
         # 用户指定了目标时长就以它为准；没指定时由模型按主题判断，缺省 60 秒。
@@ -218,41 +275,61 @@ class Director:
             raise LLMParseError(f"LLM 未返回策划的「{PLAN_SECTION_LABELS[section]}」部分")
         return normalize_plan({**plan, section: raw[section]})
 
-    async def script(self, *, topic: str, plan: dict, target_duration: int) -> list[dict]:
-        payload = {"topic": topic, "plan": plan, "target_duration": target_duration}
+    async def script(
+        self,
+        *,
+        topic: str,
+        plan: dict,
+        target_duration: int,
+        brief: dict | None = None,
+        source: tuple[str, str] | None = None,
+    ) -> list[dict]:
+        payload = {
+            "topic": topic,
+            "plan": plan,
+            "target_duration": target_duration,
+            **_direction(brief, source),
+        }
         data = await self.llm.complete_json(
             task="script", system=prompts.SCRIPT_SYSTEM, payload=payload
         )
-        shots = data.get("shots")
-        if not isinstance(shots, list) or not shots:
-            raise ValueError("LLM 未返回有效的 shots")
-        normalized: list[dict] = []
-        for item in shots:
-            if not isinstance(item, dict):
-                continue
-            try:
-                duration = float(item.get("duration") or 8)
-            except (TypeError, ValueError):
-                duration = 8.0
-            transition = item.get("transition")
-            normalized.append(
-                {
-                    "title": str(item.get("title") or "未命名分镜")[:120],
-                    "narration": str(item.get("narration") or ""),
-                    "visual": str(item.get("visual") or ""),
-                    "duration": min(120.0, max(1.0, duration)),
-                    "components": [
-                        str(c) for c in (item.get("components") or []) if isinstance(c, str)
-                    ],
-                    # 本镜头的核心知识点（一句话）与入场转场；转场不合法时按「无转场」处理。
-                    "key_message": " ".join(str(item.get("key_message") or "").split())[:300]
-                    or None,
-                    "transition": transition if transition in get_args(TransitionType) else "none",
-                }
-            )
-        if not normalized:
-            raise ValueError("LLM 返回的 shots 均无效")
-        return normalized
+        return normalize_shots(data)
+
+    async def extract_brief(
+        self, *, kind: str, content: str, explicit: dict | None = None
+    ) -> tuple[dict, dict, str]:
+        """从用户输入里提取创作要求，返回 (要求, 各字段来源, 建议的项目名)。
+
+        explicit 是用户已经填好的字段：以用户为准，AI 的推断不覆盖它们。
+        """
+        payload = {"kind": kind, "content": source_excerpt(kind, content)}
+        if explicit:
+            payload["explicit"] = explicit
+        raw = await self.llm.complete_json(
+            task="brief", system=prompts.BRIEF_SYSTEM, payload=payload, temperature=0.2
+        )
+        brief, origins = normalize_brief(raw, explicit=explicit)
+        name = " ".join(str(raw.get("name") or "").split())[:120]
+        # 用户已经填了主题时，模型起的名字可能说的是它自己提取的另一个主题：
+        # 名字里没有用户的主题，就退回用主题当名字。
+        if not name or (origins["topic"] == "explicit" and brief["topic"] not in name):
+            name = brief["topic"]
+        return brief, origins, name
+
+    async def import_script(self, content: str, *, topic: str, target_duration: int) -> list[dict]:
+        """把用户已有的视频脚本整理成结构化分镜：忠于原文，只做切分与补全画面建议。"""
+        payload = {
+            "topic": topic,
+            "target_duration": target_duration,
+            "script": source_excerpt("script", content),
+        }
+        data = await self.llm.complete_json(
+            task="script_import",
+            system=prompts.SCRIPT_IMPORT_SYSTEM,
+            payload=payload,
+            temperature=0.2,
+        )
+        return normalize_shots(data)
 
     async def scene(
         self,
