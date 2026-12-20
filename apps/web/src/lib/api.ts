@@ -46,6 +46,16 @@ export interface ExportCheckIssue {
   shotTitle: string | null;
 }
 
+/** 技术内容审核（PRD §5.2.5）的一条结果：error 阻塞生成分镜，warning / suggestion 只提示。 */
+export interface ReviewIssue {
+  level: "error" | "warning" | "suggestion";
+  code: string;
+  message: string;
+  shotIndex: number | null;
+  quote: string | null;
+  suggestion: string | null;
+}
+
 /** 配音的发声参数（PRD §5.7.1）：风格是一组缺省值，音色与语速可以单独覆盖它。 */
 export interface TTSOptions {
   voice?: string;
@@ -57,7 +67,7 @@ export interface TTSOptions {
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export { ApiError, describeError } from "./api-error";
-export { assetUsagesOf } from "./api-error";
+export { assetUsagesOf, reviewIssuesOf } from "./api-error";
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
@@ -147,8 +157,17 @@ export const api = {
   generatePlan: (id: string, body: { section?: PlanSection; target_duration?: number } = {}) =>
     request<Project>(`/api/projects/${id}/plan`, json(body)),
   generateScript: (id: string) => request<ProjectDetail>(`/api/projects/${id}/script`, { method: "POST" }),
-  generateStoryboard: (id: string, regenerate = false) =>
-    request<ProjectDetail>(`/api/projects/${id}/storyboard`, json({ regenerate })),
+  /** 技术内容审核（PRD §5.2.5）：审整份脚本，返回 error / warning / suggestion 分级问题。 */
+  reviewProject: (id: string) =>
+    request<{ issues: ReviewIssue[]; counts: { errors: number; warnings: number; suggestions: number }; llm_provider: string }>(
+      `/api/projects/${id}/review`,
+      { method: "POST" },
+    ),
+  generateStoryboard: (id: string, options: { regenerate?: boolean; confirmReviewErrors?: boolean } = {}) =>
+    request<ProjectDetail>(
+      `/api/projects/${id}/storyboard`,
+      json({ regenerate: options.regenerate ?? false, confirmReviewErrors: options.confirmReviewErrors ?? false }),
+    ),
   applyStyle: (id: string) => request<ProjectDetail>(`/api/projects/${id}/apply-style`, { method: "POST" }),
   /** 配音参数：都不传时各分镜沿用自己上次配音的取值。 */
   generateTTS: (id: string, options?: TTSOptions) =>

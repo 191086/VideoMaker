@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
 import httpx
 
-API = "http://localhost:8000/api"
+# 默认连本机开发服务；验证栈在别的端口时用 ACCEPTANCE_API 覆盖（如 http://localhost:8001/api）。
+API = os.environ.get("ACCEPTANCE_API", "http://localhost:8000/api")
 OUT_DIR = Path("/tmp/videomaker-acceptance")
 OUT_DIR.mkdir(exist_ok=True)
 

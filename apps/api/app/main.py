@@ -19,7 +19,7 @@ from app.core.config import get_settings
 from app.services.assets import AssetInUseError, AssetTooLargeError
 from app.services.llm import LLMError
 from app.services.manim import ManimError
-from app.services.projects import NotFoundError, SceneValidationError
+from app.services.projects import NotFoundError, ReviewBlockedError, SceneValidationError
 from app.services.render import RenderError
 from app.services.storage import get_storage
 from app.services.tts import TTSError
@@ -72,6 +72,18 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=409,
             content={"detail": {"message": exc.message, "shots": exc.usages}},
+        )
+
+    @application.exception_handler(ReviewBlockedError)
+    async def _review_blocked(_: Request, exc: ReviewBlockedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "message": str(exc),
+                    "issues": [i.as_dict() for i in exc.issues],
+                }
+            },
         )
 
     @application.exception_handler(SceneValidationError)

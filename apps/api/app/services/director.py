@@ -15,6 +15,7 @@ from typing import get_args
 from app.core.brief import normalize_brief, source_excerpt
 from app.core.config import get_settings
 from app.core.plan import PLAN_SECTION_LABELS, PLAN_SECTIONS, normalize_plan
+from app.core.review import ReviewIssue, normalize_review
 from app.core.templates import template_payload
 from app.core.tokens import design_tokens
 from app.schemas.scene import SceneIssue, TransitionType, validate_scene
@@ -347,6 +348,30 @@ class Director:
         if not title:
             raise LLMParseError("发布文案缺少有效的 title")
         return {"title": title, "description": description, "hashtags": hashtags}
+
+    async def review_script(self, *, topic: str, shots: list[dict]) -> list[ReviewIssue]:
+        """技术内容审核（PRD §5.2.5）：检查脚本，输出 error / warning / suggestion 分级问题。
+
+        shots 是 [{index, title, narration, visual, key_message}]；生成分镜场景之前调用，
+        error 级问题由服务层阻止生成（用户确认忽略后放行）。
+        """
+        payload = {
+            "topic": topic,
+            "shots": [
+                {
+                    "index": shot.get("index"),
+                    "title": str(shot.get("title") or "")[:60],
+                    "narration": str(shot.get("narration") or "")[:400],
+                    "visual": str(shot.get("visual") or "")[:300],
+                    "key_message": str(shot.get("key_message") or "")[:200],
+                }
+                for shot in shots
+            ][:12],
+        }
+        raw = await self.llm.complete_json(
+            task="review", system=prompts.REVIEW_SYSTEM, payload=payload, temperature=0.2
+        )
+        return normalize_review(raw, shot_count=len(payload["shots"]))
 
     async def import_script(self, content: str, *, topic: str, target_duration: int) -> list[dict]:
         """把用户已有的视频脚本整理成结构化分镜：忠于原文，只做切分与补全画面建议。"""

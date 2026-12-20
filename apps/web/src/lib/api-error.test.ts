@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiError, assetUsagesOf, describeError, networkError, parseApiError } from "./api-error.ts";
+import { ApiError, assetUsagesOf, describeError, networkError, parseApiError, reviewIssuesOf } from "./api-error.ts";
 
 test("字符串 detail 直接作为错误说明", () => {
   const error = parseApiError(400, "Bad Request", { detail: "不支持的素材格式" });
@@ -38,6 +38,19 @@ test("素材删除被拒时取出仍在引用它的分镜，其它情况返回 n
   assert.equal(assetUsagesOf(parseApiError(404, "Not Found", { detail: "素材不存在" })), null);
   assert.equal(assetUsagesOf(new Error("boom")), null);
   assert.equal(assetUsagesOf(null), null);
+});
+
+test("技术内容审核被拒（409）时取出分级问题清单，其它情况返回 null", () => {
+  const issues = [
+    { level: "error", code: "unsupported_claim", message: "无依据的性能结论", shotIndex: 1, quote: "100%", suggestion: "改为量级描述" },
+    { level: "suggestion", code: "hook", message: "钩子提前", shotIndex: 0, quote: null, suggestion: null },
+  ];
+  const blocked = parseApiError(409, "Conflict", { detail: { message: "审核发现 1 个错误", issues } });
+  assert.deepEqual(reviewIssuesOf(blocked), issues);
+  // 素材删除的 409 没有 issues 字段：不是审核结果。
+  assert.equal(reviewIssuesOf(parseApiError(409, "Conflict", { detail: { message: "仍被引用", shots: [] } })), null);
+  assert.equal(reviewIssuesOf(parseApiError(400, "Bad Request", { detail: "参数错误" })), null);
+  assert.equal(reviewIssuesOf(new Error("boom")), null);
 });
 
 test("网络错误与 describeError", () => {

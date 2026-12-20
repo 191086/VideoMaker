@@ -12,6 +12,7 @@ from app.schemas.api import (
     ProjectOut,
     ProjectUpdate,
     RenderJobOut,
+    ReviewResult,
     SaveTemplateRequest,
     ShotCreate,
     ShotOut,
@@ -112,6 +113,12 @@ async def generate_script(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.generate_script(db, project_id)
 
 
+@router.post("/{project_id}/review", response_model=ReviewResult)
+async def review_project(project_id: str, db: AsyncSession = Depends(get_db)):
+    """技术内容审核（PRD §5.2.5）：分级列出脚本里的技术问题；生成分镜前自动执行。"""
+    return await svc.review_project(db, project_id)
+
+
 @router.post("/{project_id}/storyboard", response_model=ProjectDetail)
 async def generate_storyboard(
     project_id: str,
@@ -119,7 +126,10 @@ async def generate_storyboard(
     db: AsyncSession = Depends(get_db),
 ):
     regenerate = bool(payload and payload.regenerate)
-    return await svc.generate_storyboard(db, project_id, regenerate=regenerate)
+    confirm = bool(payload and payload.confirmReviewErrors)
+    return await svc.generate_storyboard(
+        db, project_id, regenerate=regenerate, confirm_review_errors=confirm
+    )
 
 
 @router.post("/{project_id}/tts", response_model=ProjectDetail)

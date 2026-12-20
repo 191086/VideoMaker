@@ -7,6 +7,7 @@
  */
 
 import type { AssetUsage, SceneIssue } from "./types";
+import type { ReviewIssue } from "./api";
 
 export class ApiError extends Error {
   status: number;
@@ -61,6 +62,12 @@ export function assetUsagesOf(error: unknown): AssetUsage[] | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null;
   const shots = error.data.shots;
   return Array.isArray(shots) ? (shots as AssetUsage[]) : [];
+}
+
+/** 技术内容审核被拒（409，PRD §5.2.5）时的分级问题清单；其它错误返回 null。 */
+export function reviewIssuesOf(error: unknown): ReviewIssue[] | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  return error.issues.length > 0 ? (error.issues as unknown as ReviewIssue[]) : null;
 }
 
 /** 给人看的错误说明：API 错误带上逐条的校验问题（场景 DSL 的 path / message），其余按 message。 */

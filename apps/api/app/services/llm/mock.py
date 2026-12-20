@@ -683,6 +683,54 @@ def _mock_imported_shots(script: str) -> list[dict]:
     return shots
 
 
+def _mock_review(shots: list) -> dict:
+    """技术内容审核的确定性版本（PRD §5.2.5）：按内容探测 + 恒定建议，覆盖三档分级。
+
+    - 旁白 / 画面描述里出现「100%」「百分百」→ error（无依据的性能结论，阻塞生成分镜）；
+    - 出现「绝对」「必然」→ warning（绝对化表达，易误导）；
+    - 恒定给第一条镜头一条 suggestion，让分级呈现总有建议档可断言。
+    其余脚本返回只有 suggestion 的清单——现有生成流程的测试不会被阻塞。
+    """
+    issues: list[dict] = []
+    for shot in shots:
+        index = shot.get("index")
+        text = f"{shot.get('narration') or ''}{shot.get('visual') or ''}"
+        if "100%" in text or "百分百" in text:
+            issues.append(
+                {
+                    "level": "error",
+                    "code": "unsupported_claim",
+                    "message": "「100%」是没有依据的性能结论，模型效果需要给出处或改为量级描述",
+                    "shot_index": index,
+                    "quote": "100%",
+                    "suggestion": "删掉绝对数值，改为「显著提升」并注明实验条件",
+                }
+            )
+        if "绝对" in text or "必然" in text:
+            issues.append(
+                {
+                    "level": "warning",
+                    "code": "overclaim",
+                    "message": "「绝对 / 必然」属于绝对化表达，算法行为总有边界条件",
+                    "shot_index": index,
+                    "quote": "绝对",
+                    "suggestion": "改为「通常」「在实践中」，并说明不适用的边界",
+                }
+            )
+    if shots:
+        issues.append(
+            {
+                "level": "suggestion",
+                "code": "hook",
+                "message": "第一句旁白可以更快抛出问题，把钩子提前",
+                "shot_index": 0,
+                "quote": None,
+                "suggestion": "开头先给反直觉的现象或问题，再进入概念",
+            }
+        )
+    return {"issues": issues}
+
+
 class MockLLMClient:
     provider = "mock"
 
@@ -908,6 +956,9 @@ class MockLLMClient:
                 ),
                 "hashtags": ["机器学习", "深度学习", "算法", topic[:12], "人工智能"],
             }
+
+        if task == "review":
+            return _mock_review(payload.get("shots") or [])
 
         if task == "edit":
             return _mock_edit(payload["scene"], str(payload.get("instruction", "")))

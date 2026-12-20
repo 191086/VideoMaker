@@ -486,8 +486,32 @@ class RefineOut(BaseModel):
     remaining_issues: list[dict]
 
 
+class ReviewIssueOut(BaseModel):
+    """一条技术内容审核结果（PRD §5.2.5）：error 阻塞生成分镜，warning / suggestion 只提示。
+
+    字段名用 camelCase（与字幕样式等存储/传输形态一致，前端直接消费）。
+    """
+
+    level: str
+    code: str
+    message: str
+    shotIndex: int | None = None
+    quote: str | None = None
+    suggestion: str | None = None
+
+
+class ReviewResult(BaseModel):
+    """技术内容审核结果：问题清单 + 按级计数 + 生成来源。"""
+
+    issues: list[ReviewIssueOut]
+    counts: dict[str, int]
+    llm_provider: str
+
+
 class StoryboardRequest(BaseModel):
     regenerate: bool = False
+    # 审核发现 error 级问题后，用户确认忽略再生成时置 True（未确认的生成会被服务端阻止）。
+    confirmReviewErrors: bool = False
 
 
 class ManimRenderRequest(BaseModel):

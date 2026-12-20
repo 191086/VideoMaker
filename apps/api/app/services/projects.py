@@ -28,6 +28,8 @@ from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
 from app.core.music import normalize_music
 from app.core.plan import apply_transition, normalize_plan
 from app.core.publish import banned_word_hits
+from app.core.review import ReviewIssue, has_errors
+from app.core.review import counts as review_counts
 from app.models import Asset, ContentTemplate, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
     BriefExtractRequest,
@@ -69,6 +71,15 @@ class NotFoundError(Exception):
 class SceneValidationError(Exception):
     def __init__(self, issues: list[SceneIssue]) -> None:
         super().__init__("Scene DSL 校验失败")
+        self.issues = issues
+
+
+class ReviewBlockedError(Exception):
+    """技术内容审核发现 error 级问题且用户未确认忽略（PRD §5.2.5，HTTP 409）。"""
+
+    def __init__(self, issues: list[ReviewIssue]) -> None:
+        errors = sum(1 for issue in issues if issue.level == "error")
+        super().__init__(f"技术内容审核发现 {errors} 个错误，修复或确认忽略后再生成分镜")
         self.issues = issues
 
 
@@ -671,6 +682,44 @@ async def resolve_template(db, template_key: str | None) -> dict | None:
     }
 
 
+async def review_project(db, project_id: str) -> dict:
+    """技术内容审核（PRD §5.2.5）：审整份脚本，返回 error / warning / suggestion 分级问题。
+
+    结果即时计算不落库（与导出前检查同口径）；error 级问题在生成分镜时由
+    generate_storyboard 阻止（用户确认忽略后放行）。
+    """
+    project = await get_project(db, project_id, with_shots=True)
+    if not project.shots:
+        raise ValueError("还没有分镜脚本，请先生成脚本")
+    director = Director(get_llm())
+    shots = sorted(project.shots, key=lambda item: item.order_index)
+    issues = await _review_shots(director, project, list(enumerate(shots)))
+    return {
+        "issues": [issue.as_dict() for issue in issues],
+        "counts": review_counts(issues),
+        "llm_provider": director.provider,
+    }
+
+
+async def _review_shots(
+    director: Director, project: Project, targets: list[tuple[int, Shot]]
+) -> list[ReviewIssue]:
+    """把待生成的镜头转成审核输入：index 用它在整条脚本里的顺序（前端按镜头号提示）。"""
+    return await director.review_script(
+        topic=project.topic,
+        shots=[
+            {
+                "index": index,
+                "title": shot.title,
+                "narration": shot.narration,
+                "visual": shot.visual,
+                "key_message": shot.key_message,
+            }
+            for index, shot in targets
+        ],
+    )
+
+
 async def generate_publish_copy(db, project_id: str) -> Project:
     """AI 生成发布文案（PRD §5.8.5）：标题、正文与话题标签，存到项目上供编辑。"""
     project = await get_project(db, project_id, with_shots=True)
@@ -1074,7 +1123,9 @@ async def _store_generated_scene(db, shot: Shot, result, *, note: str | None = N
         )
 
 
-async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) -> Project:
+async def generate_storyboard(
+    db, project_id: str, *, regenerate: bool = False, confirm_review_errors: bool = False
+) -> Project:
     project = await get_project(db, project_id, with_shots=True)
     if not project.shots:
         raise ValueError("还没有分镜脚本，请先生成脚本")
@@ -1085,6 +1136,13 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
         for index, shot in enumerate(project.shots)
         if regenerate or shot.dsl_status != "ok" or not shot.scene
     ]
+
+    # 技术内容审核（PRD §5.2.5）：首次生成场景之前审脚本，error 级问题阻塞，用户确认忽略才放行。
+    # regenerate 不再审：旁白没变（已生成过场景说明过了这道关口）；没有要生成的镜头时也不审。
+    if targets and not regenerate:
+        issues = await _review_shots(director, project, targets)
+        if has_errors(issues) and not confirm_review_errors:
+            raise ReviewBlockedError(issues)
 
     # LLM 调用并发执行（限 3 路），结果再顺序写库：AsyncSession 不能跨任务并发使用。
     semaphore = asyncio.Semaphore(3)

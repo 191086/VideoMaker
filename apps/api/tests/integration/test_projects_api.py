@@ -511,6 +511,82 @@ async def test_storyboard_regenerate_bumps_every_version(
 
 
 # ---------------------------------------------------------------------------
+# 技术内容审核（PRD §5.2.5）
+# ---------------------------------------------------------------------------
+
+
+async def test_review_returns_graded_issues(client: AsyncClient, project: dict) -> None:
+    base = f"/api/projects/{project['id']}"
+    await client.post(f"{base}/plan")
+    await client.post(f"{base}/script")
+
+    response = await client.post(f"{base}/review")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Mock 审核：干净脚本只有 suggestion（不影响生成），分级与计数一致。
+    assert body["counts"]["errors"] == 0
+    assert body["counts"]["suggestions"] >= 1
+    assert body["llm_provider"] == "mock"
+    assert all(issue["level"] in ("error", "warning", "suggestion") for issue in body["issues"])
+    assert all({"level", "code", "message", "shotIndex"} <= set(issue) for issue in body["issues"])
+
+
+async def test_review_without_script_returns_400(client: AsyncClient, project: dict) -> None:
+    response = await client.post(f"/api/projects/{project['id']}/review")
+
+    assert response.status_code == 400
+    assert "先生成脚本" in response.json()["detail"]
+
+
+async def test_storyboard_blocked_by_review_errors_until_confirmed(
+    client: AsyncClient, project: dict
+) -> None:
+    base = f"/api/projects/{project['id']}"
+    await client.post(f"{base}/plan")
+    scripted = (await client.post(f"{base}/script")).json()
+    # 给一个镜头写上无依据的性能结论：审核必须报 error 并阻止生成分镜。
+    shot = scripted["shots"][1]
+    patched = await client.patch(
+        f"/api/shots/{shot['id']}", json={"narration": "调参之后准确率提升 100%"}
+    )
+    assert patched.status_code == 200, patched.text
+
+    blocked = await client.post(f"{base}/storyboard")
+    assert blocked.status_code == 409, blocked.text
+    detail = blocked.json()["detail"]
+    assert "审核" in detail["message"]
+    errors = [issue for issue in detail["issues"] if issue["level"] == "error"]
+    assert errors and errors[0]["shotIndex"] == 1
+    # 没有任何场景被生成。
+    current = (await client.get(base)).json()
+    assert all(current_shot["scene"] is None for current_shot in current["shots"])
+
+    confirmed = await client.post(f"{base}/storyboard", json={"confirmReviewErrors": True})
+    assert confirmed.status_code == 200, confirmed.text
+    assert all(shot_["dsl_status"] == "ok" for shot_ in confirmed.json()["shots"])
+
+
+async def test_storyboard_skips_review_on_regenerate(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """重新生成不重跑审核门禁：旁白没变（之前生成过场景说明已经过了这道关口）。"""
+    project_id = storyboarded_project["id"]
+    shot = storyboarded_project["shots"][0]
+    patched = await client.patch(
+        f"/api/shots/{shot['id']}", json={"narration": "这一步必然收敛，效果提升 100%"}
+    )
+    assert patched.status_code == 200, patched.text
+
+    response = await client.post(
+        f"/api/projects/{project_id}/storyboard", json={"regenerate": True}
+    )
+    assert response.status_code == 200, response.text
+    assert [s["scene_version"] for s in response.json()["shots"]] == [2] * len(
+        storyboarded_project["shots"]
+    )
+
+
+# ---------------------------------------------------------------------------
 # 样式预设 / 导出 / 排序
 # ---------------------------------------------------------------------------
 

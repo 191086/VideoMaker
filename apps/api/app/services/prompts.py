@@ -122,6 +122,31 @@ PUBLISH_COPY_SYSTEM = (
     "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
 )
 
+REVIEW_SYSTEM = (
+    ROLE + "\n\n任务：对脚本（shots：每镜的旁白 narration 与画面描述 visual）做技术内容审核，"
+    "在生成分镜动画之前把技术问题找出来。\n"
+    '输出结构：{"issues": [{"level": "error" | "warning" | "suggestion", "code": string, '
+    '"message": string, "shot_index": number | null, "quote": string, "suggestion": string}]}\n'
+    "检查点（按 shots 逐镜核对，跨镜头一致性问题 shot_index 填 null）：\n"
+    "- 算法概念是否正确（定义、直观解释、类比是否与真实算法一致）；\n"
+    "- 数学公式是否正确；公式中的变量记号是否全片一致（同一符号不混用两种含义）；\n"
+    "- 算法执行顺序是否正确（步骤、循环、判断的先后）；\n"
+    "- 代码（或伪代码）与文字解释是否一致；\n"
+    "- 是否存在不准确或容易误导的表达；\n"
+    "- 是否出现没有依据的性能结论（无出处的准确率 / 提升 / 「必然」「绝对」这类断言）；\n"
+    "- 重要数学公式是否给出了来源或推导线索；缺失时给 suggestion。\n"
+    "分级（必须严格遵守）：\n"
+    "- error：明确的技术错误，不修复就不能生成动画；message 说清错在哪里、怎么改；\n"
+    "- warning：可能不准确或易误导的表达，提示用户重点复核；\n"
+    "- suggestion：表达优化建议，不影响正确性。\n"
+    "要求：\n"
+    "- 宁缺毋滥：没有把握的问题降到 warning，不要用 error 阻塞没有问题的脚本；\n"
+    "- quote 摘录原文里出问题的关键短语（≤ 40 字）；suggestion 给出具体修改方向；\n"
+    "- 有争议的技术解释给 warning 并说明争议点，不要替用户下确定性结论；\n"
+    "- 没有问题就返回空数组，不要为了凑数硬找。\n"
+    "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
+)
+
 SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），用于渲染为算法讲解动画。画幅随项目而定（竖屏或横屏），画布、安全区与分区以 payload.frame_guide 为准。
 
 硬性规则：

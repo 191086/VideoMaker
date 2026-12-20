@@ -26,7 +26,7 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, assetUsagesOf, describeError, type ExportCheckIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, describeError, reviewIssuesOf, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
 import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
@@ -39,6 +39,7 @@ import { Shell, SidebarMenuButton } from "@/components/shell";
 import { AssetsPanel, type AssetUpload } from "./assets-panel";
 import { MusicDialog } from "./music-dialog";
 import { ExportChecksDialog } from "./export-checks-dialog";
+import { ReviewDialog } from "./review-dialog";
 import { PublishPanel } from "./publish-panel";
 import { PlanDialog, PlanSummary } from "./plan-dialog";
 import { SplitShotDialog } from "./split-shot-dialog";
@@ -689,6 +690,8 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [musicOpen, setMusicOpen] = useState(false);
   // 导出前检查（PRD §5.8.4）：点导出先跑检查，有问题弹窗列出来再决定。
   const [checkState, setCheckState] = useState<{ issues: ExportCheckIssue[]; errors: number } | null>(null);
+  // 技术内容审核（PRD §5.2.5）：生成分镜被 error 级问题阻塞时弹出分级清单，确认忽略才放行。
+  const [reviewIssues, setReviewIssues] = useState<ReviewIssue[] | null>(null);
   // 单独渲染当前分镜（PRD §5.8.2 场景预览）：得到可播放 / 下载的片段地址。
   const [shotClip, setShotClip] = useState<{ url: string; cached: boolean } | null>(null);
   // 同一时间只发一个字幕样式请求：上一次保存完成后才合并下一次的改动。
@@ -733,12 +736,35 @@ export function Workbench({ projectId }: { projectId: string }) {
       setSidebarTab("shots");
     });
 
+  const runStoryboard = async (options: { regenerate?: boolean; confirmReviewErrors?: boolean }) => {
+    applyDetail(await api.generateStoryboard(projectId, options));
+    setReviewIssues(null);
+    setSidebarTab("shots");
+  };
+
+  // 手动审核（PRD §5.2.5）：生成分镜前主动看一遍技术问题；审核结果即时计算不落库。
+  const reviewScript = () =>
+    run("内容审核", async () => {
+      setReviewIssues((await api.reviewProject(projectId)).issues);
+    });
+
   const generateStoryboard = () =>
     run("生成分镜场景", async () => {
       const allOk = shots.length > 0 && shots.every((s) => s.dsl_status === "ok" && s.scene);
       if (allOk && !window.confirm("所有分镜都已有场景，重新生成会覆盖现有场景，继续？")) return;
-      applyDetail(await api.generateStoryboard(projectId, allOk));
-      setSidebarTab("shots");
+      try {
+        await runStoryboard({ regenerate: allOk });
+      } catch (error) {
+        // 技术内容审核发现 error（409，PRD §5.2.5）：弹分级清单，用户修复或确认忽略。
+        const issues = reviewIssuesOf(error);
+        if (!issues) throw error;
+        setReviewIssues(issues);
+      }
+    });
+
+  const confirmReviewAndGenerate = () =>
+    run("生成分镜场景", async () => {
+      await runStoryboard({ confirmReviewErrors: true });
     });
 
   const generateTTS = () =>
@@ -848,6 +874,15 @@ export function Workbench({ projectId }: { projectId: string }) {
               导入分镜
             </Button>
           ) : null}
+          <Button
+            size="sm"
+            onClick={reviewScript}
+            loading={busy === "内容审核"}
+            disabled={!!busy || shots.length === 0}
+            title="对脚本做技术内容审核（算法概念、公式变量、执行顺序、误导表达）"
+          >
+            内容审核
+          </Button>
           <Button size="sm" onClick={generateStoryboard} loading={busy === "生成分镜场景"} disabled={!!busy || shots.length === 0}>
             生成分镜
           </Button>
@@ -879,6 +914,16 @@ export function Workbench({ projectId }: { projectId: string }) {
             exportVideo();
             setCheckState(null);
           }}
+        />
+      ) : null}
+
+      {reviewIssues ? (
+        <ReviewDialog
+          issues={reviewIssues}
+          shotTitles={shots.map((shot) => shot.title)}
+          busy={busy === "生成分镜场景"}
+          close={() => setReviewIssues(null)}
+          onConfirm={confirmReviewAndGenerate}
         />
       ) : null}
 
