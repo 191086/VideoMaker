@@ -31,6 +31,7 @@ from app.core.publish import banned_word_hits
 from app.core.review import ReviewIssue, has_errors
 from app.core.review import counts as review_counts
 from app.core.scene_templates import match_template, template_hint_payload
+from app.core.templates import silence_for_shot
 from app.models import Asset, ContentTemplate, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
     BriefExtractRequest,
@@ -1220,12 +1221,27 @@ async def regenerate_shot(db, shot_id: str) -> Shot:
 async def generate_tts(
     db, project_id: str, voice: str | None, style: str | None = None, rate: int | None = None
 ) -> Project:
-    """给全部分镜配音。参数传给每一镜；不传时各镜沿用自己上次配音的取值。"""
+    """给全部分镜配音。参数传给每一镜；不传时各镜沿用自己上次配音的取值。
+
+    叙事留白（PRD §5.7.4）按内容模板声明的节拍：第一镜旁白前留 lead_in，末镜音频后
+    收束 outro——开场画面先建立、结尾有呼吸，旁白不塞满每一秒。
+    """
     project = await get_project(db, project_id, with_shots=True)
-    for shot in project.shots:
+    beats = _project_beats(project)
+    ordered = sorted(project.shots, key=lambda item: item.order_index)
+    total = len(ordered)
+    for index, shot in enumerate(ordered):
         if not shot.narration.strip():
             continue
-        await synthesize_shot(shot, voice=voice, style=style, rate=rate)
+        lead, tail = silence_for_shot(beats, index, total)
+        await synthesize_shot(
+            shot,
+            voice=voice,
+            style=style,
+            rate=rate,
+            beats=(lead, tail),
+            word_offset=lead,
+        )
         await db.commit()
     await metrics_service.record(db, project_id=project.id, kind="tts_generated")
     # 配音可能把分镜拉长到不短于音频：项目总时长跟着更新。
@@ -1233,6 +1249,19 @@ async def generate_tts(
     await db.commit()
     await db.refresh(project)
     return project
+
+
+def _project_beats(project: Project) -> tuple[float, float]:
+    """项目的叙事留白节拍（lead_in, outro）：内置模板按声明；自定义模板没有声明就没有留白。"""
+    from app.core.templates import CONTENT_TEMPLATES
+
+    key = project.template_key
+    if not key or key.startswith("custom:"):
+        return (0.0, 0.0)
+    spec = CONTENT_TEMPLATES.get(key)
+    if spec is None:
+        return (0.0, 0.0)
+    return (spec.lead_in, spec.outro)
 
 
 async def create_export_job(db, project_id: str) -> RenderJob:
@@ -1724,12 +1753,20 @@ async def ai_refine_shot(
 
 
 async def synthesize_shot(
-    shot: Shot, *, voice: str | None = None, style: str | None = None, rate: int | None = None
+    shot: Shot,
+    *,
+    voice: str | None = None,
+    style: str | None = None,
+    rate: int | None = None,
+    beats: tuple[float, float] | None = None,
+    word_offset: float = 0.0,
 ) -> Shot:
     """合成分镜旁白：生成音频、上传 MinIO、生成字幕，并按音频长度调整时长。
 
     发声参数按「显式 > 风格预设 > 分镜上次配音 > 系统缺省」解析；音频缓存键包含全部
-    发声参数：旁白、音色、语速或风格任一不同都是不同的音频。
+    发声参数：旁白、音色、语速或风格任一不同都是不同的音频。beats 是叙事留白节拍
+    （PRD §5.7.4，来自内容模板声明）：lead/tail 以 ffmpeg 补进音频，词级时间戳整体
+    平移 lead——动画的 word 锚点仍对得上真实语音。
     """
     options = tts_service.resolve_speech(
         voice,
@@ -1753,10 +1790,12 @@ async def synthesize_shot(
         volume=options.volume,
         pitch=options.pitch,
     )
-    audio_duration = speech.duration
+    lead, tail = beats or (0.0, 0.0)
+    audio_duration = tts_service.apply_silence(local, lead, tail, speech.duration)
 
     digest_source = (
         f"{shot.narration}|{options.voice}|{options.rate}|{options.volume}|{options.pitch}"
+        f"|silence={lead:.2f},{tail:.2f}"
     )
     digest = hashlib.sha1(digest_source.encode()).hexdigest()[:12]
     key = f"tts/{shot.id}/{digest}.mp3"
@@ -1767,8 +1806,10 @@ async def synthesize_shot(
     shot.voice = options.voice
     shot.voice_style = options.style
     shot.voice_rate = options.rate
-    shot.subtitles = tts_service.build_cues(shot.narration, audio_duration, words=speech.words)
-    shot.narration_cues = [word.as_dict() for word in speech.words]
+    # 词级时间戳按前置留白平移：动画的 at:"word:…" 锚点仍指向真实语音时刻。
+    shifted = [word.offset(word_offset) for word in speech.words]
+    shot.subtitles = tts_service.build_cues(shot.narration, audio_duration, words=shifted)
+    shot.narration_cues = [word.as_dict() for word in shifted]
 
     needed = math.ceil(audio_duration + 0.6)
     if needed > shot.duration:

@@ -149,6 +149,23 @@ def fake_upload_bytes(filename: str, size: int = 64) -> bytes:
 
 
 @pytest.fixture(autouse=True)
+def fake_silence_pad(monkeypatch):
+    """叙事留白的补静默不真跑 FFmpeg：假实现按节拍直接报告加长后的时长。
+
+    真实的滤镜链（adelay + apad）与补完后的探测由人工验收覆盖；时长数学（audio +
+    lead + tail、词级时间戳平移）在 synthesize_shot 里，仍然被测试覆盖。
+    """
+    from app.services import tts as tts_service
+
+    def fake_apply(path, lead, tail, source_duration):
+        if lead <= 0 and tail <= 0:
+            return source_duration
+        return source_duration + lead + tail
+
+    monkeypatch.setattr(tts_service, "apply_silence", fake_apply)
+
+
+@pytest.fixture(autouse=True)
 def isolated_media(monkeypatch, tmp_path) -> MemoryStorage:
     """任何测试都不真正运行 Manim / FFmpeg、不触碰 MinIO：对象存储换成内存实现，
     Manim 渲染与素材探测 / 缩略图换成确定性假实现。

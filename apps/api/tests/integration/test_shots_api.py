@@ -692,6 +692,32 @@ async def test_regenerate_shot_reports_failure_and_keeps_the_previous_scene(
 # ---------------------------------------------------------------------------
 
 
+async def test_tts_applies_narration_beats_from_the_content_template(
+    client: AsyncClient, project: dict, db: AsyncSession, fake_speech
+) -> None:
+    """叙事留白（PRD §5.7.4）：第一镜按模板 lead_in 补前置静默，词级时间戳跟着平移。"""
+    from sqlalchemy import select
+
+    from app.models import Shot
+
+    # 设内容模板（概念科普：lead_in 0.8）。
+    await client.patch(f"/api/projects/{project['id']}", json={"template_key": "concept"})
+    first = await _add_shot(client, project["id"], narration="开场的第一句旁白。")
+    second = await _add_shot(client, project["id"], narration="中间的旁白。")
+
+    response = await client.post(f"/api/projects/{project['id']}/tts", json={})
+    assert response.status_code == 200, response.text
+
+    rows = (await db.execute(select(Shot).order_by(Shot.order_index))).scalars().all()
+    by_id = {row.id: row for row in rows}
+    # 第一镜：音频时长含前置静默（假合成 4.2s + lead_in 0.8s），词级时间戳平移 0.8。
+    assert by_id[first["id"]].audio_duration == 4.2 + 0.8
+    assert by_id[first["id"]].narration_cues[0]["start"] == 1.0
+    # 第二镜是末镜：拿到尾部收束节拍（时长拉长），词级时间戳不前移。
+    assert by_id[second["id"]].audio_duration == 4.2 + 0.8
+    assert by_id[second["id"]].narration_cues[0]["start"] == 0.2
+
+
 async def test_tts_applies_style_and_rate_and_persists_them(
     client: AsyncClient, project: dict, fake_speech
 ) -> None:

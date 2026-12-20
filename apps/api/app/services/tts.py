@@ -131,6 +131,10 @@ class WordCue:
     end: float
     text: str
 
+    def offset(self, lead: float) -> "WordCue":
+        """叙事留白把语音整体后移：词级时间戳跟着平移，动画的 word 锚点仍对得上语音。"""
+        return WordCue(start=self.start + lead, end=self.end + lead, text=self.text)
+
     def as_dict(self) -> dict:
         return {"start": round(self.start, 3), "end": round(self.end, 3), "text": self.text}
 
@@ -315,6 +319,35 @@ async def synthesize(text: str, voice: str, out_path: Path, **options) -> tuple[
     return result.duration, build_cues(text, result.duration, words=result.words)
 
 
+def apply_silence(path: Path, lead: float, tail: float, source_duration: float) -> float:
+    """给音频首尾补静默（叙事留白，PRD §5.7.4），返回补完后的时长。
+
+    lead 是第一镜旁白前的留白（画面先建立），tail 是末镜的收束静默；滤镜链是
+    adelay（前置，毫秒、按声道重复）+ apad（尾部补齐）。lead/tail 都为 0 时原样返回。
+    """
+    if lead <= 0 and tail <= 0:
+        return source_duration
+    ffmpeg = get_settings().ffmpeg_bin
+    filters = []
+    if lead > 0:
+        filters.append(f"adelay={int(lead * 1000)}")
+    if tail > 0:
+        filters.append(f"apad=pad_dur={tail:.3f}")
+    padded = path.with_suffix(".padded.mp3")
+    try:
+        subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", str(path), "-af", ",".join(filters), str(padded)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
+        raise TTSError(f"补叙事留白失败：{error.__class__.__name__}: {error}") from error
+    padded.replace(path)
+    return probe_duration(path)
+
+
 __all__ = [
     "TTSError",
     "VOICES",
@@ -325,6 +358,7 @@ __all__ = [
     "resolve_speech",
     "SpeechResult",
     "WordCue",
+    "apply_silence",
     "build_cues",
     "probe_duration",
     "resolve_voice",
