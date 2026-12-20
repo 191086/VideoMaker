@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-strip-types --test src/lib/api-error.test.ts src/lib/assets.test.ts src/lib/history-state.test.ts src/lib/plan.test.ts src/lib/brief.test.ts src/lib/element-data.test.ts src/lib/elements.test.ts src/lib/shots.test.ts src/lib/timeline.test.ts src/lib/zoom.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/api-error.test.ts src/lib/assets.test.ts src/lib/history-state.test.ts src/lib/music.test.ts src/lib/plan.test.ts src/lib/brief.test.ts src/lib/element-data.test.ts src/lib/elements.test.ts src/lib/shots.test.ts src/lib/timeline.test.ts src/lib/zoom.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

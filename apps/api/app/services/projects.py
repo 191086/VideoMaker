@@ -24,6 +24,7 @@ from app.core.brief import (
     normalize_source,
 )
 from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
+from app.core.music import normalize_music
 from app.core.plan import apply_transition, normalize_plan
 from app.models import Asset, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
@@ -344,6 +345,22 @@ async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
     # 所以从原始请求对象上取模型；显式传 null 时仍是 None → 整体清空，恢复缺省渲染。
     if data.subtitle_style is not None:
         changes["subtitle_style"] = data.subtitle_style.to_storage()
+    # 背景音乐：规范化（钳制范围、丢掉缺省值），素材必须是这个项目已上传的音频。
+    if data.music is not None:
+        settings_music = normalize_music(data.music.model_dump())
+        # key 接受裸对象 key 或素材接口返回的 media:// 引用（剥掉前缀统一存裸 key）。
+        raw_key = settings_music["key"]
+        settings_music["key"] = media_key(raw_key) if is_media_ref(raw_key) else raw_key
+        audio = await db.scalar(
+            select(Asset).where(
+                Asset.project_id == project.id,
+                Asset.key == settings_music["key"],
+                Asset.kind == "audio",
+            )
+        )
+        if audio is None:
+            raise ValueError("背景音乐必须是这个项目已上传的音频素材")
+        changes["music"] = settings_music
     # 创作要求：主题 / 受众同步到列上，其余与来源一起存进 brief。
     if changes.get("brief") is not None:
         # 输出比例决定全片画布（安全区、分区与布局原型都按画幅排版）：已经有生成好的场景后不能再改，
@@ -509,6 +526,7 @@ async def duplicate_project(db, project_id: str) -> Project:
         llm_provider=source.llm_provider,
         style_preset=copy.deepcopy(source.style_preset),
         subtitle_style=copy.deepcopy(source.subtitle_style),
+        music=copy.deepcopy(source.music),
         settings=copy.deepcopy(source.settings),
         cover_key=source.cover_key,
         duration=source.duration,
@@ -516,6 +534,12 @@ async def duplicate_project(db, project_id: str) -> Project:
     )
     db.add(clone_project)
     asset_map = await _copy_assets(clone_project, source.assets)
+    # 背景音乐引用的是音频素材的对象 key：换成副本自己的那份，删原项目不会让副本断链。
+    if clone_project.music and clone_project.music.get("key") in asset_map:
+        clone_project.music = {
+            **clone_project.music,
+            "key": asset_map[clone_project.music["key"]],
+        }
     # 封面若是某张素材（或它的缩略图），跟着指向副本自己的那份。
     clone_project.cover_key = asset_map.get(source.cover_key or "", source.cover_key)
     for src in sorted(source.shots, key=lambda item: item.order_index):

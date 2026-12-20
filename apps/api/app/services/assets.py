@@ -48,10 +48,11 @@ class AssetTooLargeError(AssetValidationError):
 
 
 class AssetInUseError(Exception):
-    """素材仍被分镜场景引用，不能删除（HTTP 409）。"""
+    """素材仍被分镜场景或项目背景音乐引用，不能删除（HTTP 409）。"""
 
-    def __init__(self, usages: list[Shot]) -> None:
-        super().__init__("素材仍被分镜引用")
+    def __init__(self, usages: list[Shot], note: str | None = None) -> None:
+        super().__init__(note or "素材仍被分镜引用")
+        self.note = note
         # (分镜 id, 分镜标题, 顺序)：告诉用户是哪几个分镜在用，便于先去解除引用。
         self.usages = [
             {"id": shot.id, "title": shot.title, "order": shot.order_index} for shot in usages
@@ -59,6 +60,8 @@ class AssetInUseError(Exception):
 
     @property
     def message(self) -> str:
+        if self.note:
+            return self.note
         titles = "、".join(
             f"{item['order'] + 1:02d} {item['title'] or '未命名分镜'}" for item in self.usages
         )
@@ -235,6 +238,8 @@ async def delete_asset(db: AsyncSession, asset_id: str) -> None:
     usages = find_usages(project.shots, asset.key)
     if usages:
         raise AssetInUseError(usages)
+    if (project.music or {}).get("key") == asset.key:
+        raise AssetInUseError([], "素材正被项目用作背景音乐，请先在时间轴的音乐设置里移除它")
     if project.cover_key in (asset.key, asset.thumb_key):
         project.cover_key = None
     keys = [key for key in (asset.key, asset.thumb_key) if key]

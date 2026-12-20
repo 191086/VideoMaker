@@ -901,3 +901,63 @@ async def test_subtitle_style_is_project_level_and_copied_with_the_project(
     )
     assert invalid.status_code == 422
     assert invalid.json()["detail"][0]["loc"] == ["body", "subtitle_style", "color"]
+
+
+async def test_background_music_is_validated_and_copied_with_the_project(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    """背景音乐（PRD §5.7.3）：必须是项目已上传的音频素材；复制项目换成副本自己的对象。"""
+    from app.core.media import media_key
+    from app.models import Asset
+
+    # 没上传过这个音频：400。
+    missing = await client.patch(
+        f"/api/projects/{project['id']}", json={"music": {"key": "assets/nowhere/bgm.mp3"}}
+    )
+    assert missing.status_code == 400
+    assert "已上传的音频素材" in missing.json()["detail"]
+
+    # 上传一条音频素材（conftest 的假探测给 12.5 秒时长），再设为背景音乐。
+    files = {"file": ("bgm.mp3", b"ID3" + b"\x00" * 64, "audio/mpeg")}
+    response = await client.post(f"/api/projects/{project['id']}/assets", files=files)
+    assert response.status_code == 201, response.text
+    asset = response.json()
+    assert asset["kind"] == "audio"
+
+    saved = await client.patch(
+        f"/api/projects/{project['id']}",
+        json={
+            "music": {"key": asset["src"], "volume": 0.3, "fadeIn": 2, "fadeOut": 4, "loop": False}
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    # 规范化后的存储形态：camelCase、钳制与缺省值齐全。
+    bare_key = media_key(asset["src"])
+    assert saved.json()["music"] == {
+        "key": bare_key,
+        "volume": 0.3,
+        "fadeIn": 2.0,
+        "fadeOut": 4.0,
+        "loop": False,
+    }
+
+    duplicate = await client.post(f"/api/projects/{project['id']}/duplicate")
+    assert duplicate.status_code == 201, duplicate.text
+    copied = duplicate.json()["music"]
+    assert copied["volume"] == 0.3
+    # key 换成了副本自己的对象（删原项目不会让副本断链）。
+    assert copied["key"] != bare_key
+    copied_asset = await db.scalar(
+        select(Asset).where(Asset.project_id == duplicate.json()["id"], Asset.key == copied["key"])
+    )
+    assert copied_asset is not None and copied_asset.kind == "audio"
+
+    # 被设为背景音乐的素材不能删（409），解除后再删成功。
+    blocked = await client.delete(f"/api/assets/{asset['id']}")
+    assert blocked.status_code == 409
+    assert "背景音乐" in blocked.json()["detail"]["message"]
+
+    cleared = await client.patch(f"/api/projects/{project['id']}", json={"music": None})
+    assert cleared.status_code == 200 and cleared.json()["music"] is None
+    removed = await client.delete(f"/api/assets/{asset['id']}")
+    assert removed.status_code == 204

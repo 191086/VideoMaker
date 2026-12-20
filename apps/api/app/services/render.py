@@ -13,6 +13,7 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.core.media import media_file_name, media_refs
+from app.core.music import MusicMixPlan, afade_filter
 from app.core.transitions import Transition, transition_filter_graph
 from app.services.storage import get_storage
 
@@ -451,6 +452,74 @@ def _concat_with_transitions(
     )
     if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
         raise RenderError(f"FFmpeg 转场拼接失败：\n{result.stderr[-800:]}")
+
+
+def mix_music(video: Path, music_path: Path, plan: MusicMixPlan, out_path: Path) -> None:
+    """把背景音乐混进拼接后的成片（PRD §5.7.3）。
+
+    视频流直接 copy，只重编码音频：BGM 的裁剪 / 音量 / 淡入淡出滤镜由 core.music 生成
+    （纯逻辑、可单测），循环用输入端的 -stream_loop（裁剪段整段重复），两路音频 amix
+    （normalize=0 保持各自音量，配音不被压低），时长以成片为准。
+    """
+    settings = get_settings()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        settings.ffmpeg_bin,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(video.resolve()),
+    ]
+    if plan.loop_segments > 0:
+        command.extend(["-stream_loop", str(plan.loop_segments)])
+    command.extend(["-i", str(music_path.resolve())])
+    command.extend(
+        [
+            "-filter_complex",
+            f"[1:a]{afade_filter(plan)}[bgm];[0:a][bgm]amix=inputs=2:duration=first:normalize=0[aout]",
+            "-map",
+            "0:v",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "+faststart",
+            str(out_path.resolve()),
+        ]
+    )
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        raise RenderError(f"背景音乐混音失败：\n{result.stderr[-800:]}")
+
+
+def probe_media_duration(path: Path) -> float:
+    """媒体文件的时长（秒，音频 / 视频通用）；读不到时返回 0（由调用方决定回退）。"""
+    settings = get_settings()
+    result = subprocess.run(
+        [
+            settings.ffprobe_bin,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        return 0.0
 
 
 def probe_video(path: Path) -> dict:

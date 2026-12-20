@@ -12,8 +12,11 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app.core.transitions import plan_transitions
 from app.db.session import SessionLocal
+from app.models import Asset
 from app.services import projects as svc
 from app.services import render as render_service
 from app.services.render import RenderError
@@ -21,6 +24,26 @@ from app.services.storage import get_storage
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+
+
+async def _music_plan(db, project, final_local):
+    """按成片的实际时长与素材时长算混音参数（纯逻辑在 core.music，可单测）。"""
+    from app.core.music import mix_plan
+
+    music = project.music or {}
+    asset = await db.scalar(
+        select(Asset).where(Asset.project_id == project.id, Asset.key == music.get("key"))
+    )
+    source_duration = float(asset.duration or 0)
+    if source_duration <= 0:
+        # 老素材没有存时长：用 ffprobe 现场读。
+        tmp = render_service.renders_root() / "tmp" / "music"
+        tmp.mkdir(parents=True, exist_ok=True)
+        local = tmp / Path(music["key"]).name
+        local.write_bytes(get_storage().get_bytes(music["key"]))
+        source_duration = render_service.probe_media_duration(local)
+    total = render_service.probe_video(final_local).get("format", {}).get("duration")
+    return mix_plan(music, total=float(total or 0), source_duration=source_duration)
 
 
 def _content_hash(payload: dict) -> str:
@@ -107,6 +130,20 @@ async def _export(db, job) -> tuple[str, Path]:
         transitions=transitions,
         size=(int(canvas.get("width") or 1080), int(canvas.get("height") or 1920)),
     )
+
+    # 背景音乐（PRD §5.7.3）：拼接完成后整片混入（音频素材从存储读出），视频流 copy 只重编码音频。
+    if project.music:
+        plan = await _music_plan(db, project, final_local)
+        if plan is not None:
+            job.current_step = "混入背景音乐"
+            await db.commit()
+            tmp_music = render_service.renders_root() / "tmp" / "music"
+            tmp_music.mkdir(parents=True, exist_ok=True)
+            music_local = tmp_music / Path(project.music["key"]).name
+            music_local.write_bytes(get_storage().get_bytes(project.music["key"]))
+            with_music = final_local.with_name(f"{job.id}.music.mp4")
+            render_service.mix_music(final_local, music_local, plan, with_music)
+            with_music.replace(final_local)
 
     key = f"renders/{project.id}/{job.id}.mp4"
     get_storage().put_file(key, final_local, content_type="video/mp4")

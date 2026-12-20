@@ -84,7 +84,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 场景通过 `media://<key>` 引用素材，预览、导出安装、成片渲染都复用既有的媒体链路，不要另写一套。仍被当前场景引用的素材不能删除（409 并列出分镜），不要绕过；存储对象一律在事务提交之后再删（`delete_asset`、`delete_project`）。
 - 复制项目时素材在服务端复制成副本自己的对象，并改写场景、历史版本与封面里的引用（`_copy_assets` / `_rebind_scene`）：删除原项目会连带删掉它的素材，副本不能跟着断链。
 - 测试不真正运行 FFprobe / FFmpeg：`conftest.py` 的 `isolated_media` 换成确定性假实现。`_STORAGE_MODULES` 必须列出所有直接调用 `get_storage()` 的模块（漏一个，测试就会打到真实 MinIO），`tests/unit/test_media.py` 有守护测试。它同时把渲染落盘目录（Remotion 的 `public/audio`、`public/media` 与 `renders/`）指到临时目录：e2e 的静帧渲染会把场景引用的媒体装进 `public/media`，不隔离的话假片段（16 字节的 ftyp 头）会留在真实目录里，之后真实导出拿到同名文件就渲染失败（`test_render_directories_are_isolated_in_tests` 守护）。
-- 音频素材目前只支持上传与管理；在分镜里引用音频随「背景音乐」功能接入，届时复用这套存储，不要另起一套。
+- 背景音乐（PRD §5.7.3）是项目级的：`Project.music` 存音频素材的对象 key 与音量 / 淡入淡出 / 裁剪 / 循环（`core/music.py::normalize_music` 规范化，`MusicIn` 校验素材必须是本项目的音频，`media://` 引用剥成裸 key 存储）。混音计划 `mix_plan` / 滤镜链 `afade_filter` 是纯函数（可单测），成片在拼接完成后的 `render.mix_music` 里合成（视频流 copy 只重编码音频，循环用 `-stream_loop`，amix `normalize=0` 不压低配音）；预览端按同一组参数在播放器里叠加 `<audio>`（`web/src/lib/music.ts` 的音量包络与 afade 同公式）。被设为背景音乐的素材不能删（409），复制项目时 BGM 的 key 改写成副本自己的对象。
 
 ### LLM
 

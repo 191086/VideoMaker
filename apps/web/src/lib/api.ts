@@ -101,7 +101,7 @@ export const api = {
   updateProject: (
     id: string,
     body: Partial<
-      Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "subtitle_style" | "plan" | "brief" | "origins">
+      Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "subtitle_style" | "music" | "plan" | "brief" | "origins">
     >,
   ) => request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
   // 从一段输入里提取创作要求：explicit 是用户已经填好的字段，AI 不覆盖它们。

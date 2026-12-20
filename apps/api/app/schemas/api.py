@@ -166,6 +166,7 @@ class ProjectUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     style_preset: dict | None = None
     subtitle_style: SubtitleStyleIn | None = None
+    music: MusicIn | None = None
     plan: PlanIn | None = None
     brief: BriefIn | None = None
     origins: BriefOrigins | None = None
@@ -248,6 +249,7 @@ class ProjectOut(_ORM):
     """创作要求各字段的来源：explicit（用户给出或改过）/ inferred（AI 推断或系统缺省）。"""
     origins: dict | None
     subtitle_style: dict | None
+    music: dict | None
     duration: float
     aspect_ratio: str
     cover_url: str | None
@@ -377,6 +379,21 @@ class SubtitleStyleIn(BaseModel):
     def to_storage(self) -> dict:
         """存储形态：丢掉未设的字段，历史数据不会多出键。"""
         return self.model_dump(exclude_none=True)
+
+
+class MusicIn(BaseModel):
+    """项目级背景音乐（PRD §5.7.3）：音频素材的对象 key + 音量 / 淡入淡出 / 裁剪 / 循环。
+
+    key 必须是该项目已上传的音频素材（服务层校验）；其余字段可选，规范化见 core.music。
+    """
+
+    key: str = Field(min_length=1, max_length=512)
+    volume: float | None = Field(default=None, ge=0, le=1)
+    fadeIn: float | None = Field(default=None, ge=0, le=10)
+    fadeOut: float | None = Field(default=None, ge=0, le=10)
+    trimStart: float | None = Field(default=None, ge=0, le=3600)
+    trimEnd: float | None = Field(default=None, ge=0, le=3600)
+    loop: bool | None = None
 
 
 class TTSRequest(BaseModel):

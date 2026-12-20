@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, resolveTokens, sampleScene, sceneUsesLatex, type ElementBox, type Point, type SubtitleStyle } from "@videomaker/animation";
 import { DESIGN_TOKENS } from "@videomaker/scene-dsl";
 import { API_BASE, api } from "@/lib/api";
+import { bgmSourceTime, musicVolumeAt, type MusicData } from "@/lib/music";
 import { useSettings } from "@/lib/settings";
 import { MAX_ZOOM, MIN_ZOOM, anchoredScroll, fitScale, stepZoom, wheelZoom } from "@/lib/zoom";
 import type { Shot } from "@/lib/types";
@@ -18,6 +19,11 @@ interface ScenePlayerProps {
   canvas?: { width: number; height: number };
   /** 项目级字幕样式（PRD §5.7.2）；不传走缺省渲染。 */
   subtitleStyle?: SubtitleStyle;
+  /** 项目级背景音乐（PRD §5.7.3）：预览按成片同一组参数叠加播放。 */
+  music?: MusicData | null;
+  /** 音乐轨的总长（全部分镜时长）与点击音乐轨的回调（打开音乐设置）。 */
+  projectDuration?: number;
+  onOpenMusic?: () => void;
   selectedElementId: string | null;
   onSelectElement: (id: string) => void;
   /** 拖动开始（位移已超过阈值）：用于让宿主选中被拖元素。 */
@@ -126,7 +132,12 @@ function syncAudioTime(audio: HTMLAudioElement, time: number) {
   audio.currentTime = Math.min(time, Math.max(audio.duration - 0.01, 0));
 }
 
-function PlayerInner({ shot, canvas, subtitleStyle, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
+/** 把 BGM 对齐到视频时间轴上的位置（裁剪段内取模循环）。 */
+function syncBgmTime(bgm: HTMLAudioElement, time: number, music: MusicData, sourceDuration: number) {
+  bgm.currentTime = bgmSourceTime(time, music, sourceDuration);
+}
+
+function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOpenMusic, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
   // 没有选中分镜时用示例场景占位；画布换成项目的（横屏项目的占位框也是横的）。
   const fallback = useMemo(
     () => (canvas ? { ...FALLBACK_SCENE, canvas: { ...canvas, background: FALLBACK_SCENE.canvas.background } } : FALLBACK_SCENE),
@@ -189,6 +200,13 @@ function PlayerInner({ shot, canvas, subtitleStyle, selectedElementId, onSelectE
   const timeRef = useRef(duration);
   const lastRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const bgmRef = useRef<HTMLAudioElement>(null);
+  // BGM 设置的引用（effect 里逐帧读，不进依赖数组）；源时长加载后记下，供循环取模。
+  const musicRef = useRef<MusicData | null>(null);
+  const bgmDurationRef = useRef(0);
+  useEffect(() => {
+    musicRef.current = music ?? null;
+  }, [music]);
 
   // LaTeX 公式的 KaTeX 字体：首次出现公式前先加载，与 Remotion 成片等待同一组字体。
   const latex = shot?.scene ? sceneUsesLatex(shot.scene) : false;
@@ -249,11 +267,57 @@ function PlayerInner({ shot, canvas, subtitleStyle, selectedElementId, onSelectE
     }
   }, [playing]);
 
+  // 背景音乐（PRD §5.7.3）：与成片同一组参数。音量逐帧按包络算；播放位置偏差超过 0.3 秒
+  // 才校正（裁剪段循环的取模位置），像旁白音频一样避免频繁 seek。
+  useEffect(() => {
+    const bgm = bgmRef.current;
+    if (!bgm || !music) return;
+    bgm.src = `${API_BASE}/api/media/${music.key}`;
+    bgm.loop = false;
+    const onMeta = () => {
+      bgmDurationRef.current = bgm.duration || 0;
+    };
+    bgm.addEventListener("loadedmetadata", onMeta);
+    return () => {
+      bgm.removeEventListener("loadedmetadata", onMeta);
+      bgm.removeAttribute("src");
+    };
+  }, [music]);
+
+  useEffect(() => {
+    const bgm = bgmRef.current;
+    if (!bgm || !music) return;
+    if (playing) {
+      syncBgmTime(bgm, timeRef.current, music, bgmDurationRef.current || 1);
+      bgm.play().catch(() => {});
+    } else {
+      bgm.pause();
+    }
+  }, [playing, music]);
+
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      const bgm = bgmRef.current;
+      if (bgm && music) {
+        bgm.volume = musicVolumeAt(timeRef.current, music, duration);
+        const expected = bgmSourceTime(timeRef.current, music, bgmDurationRef.current || 1);
+        if (Math.abs(bgm.currentTime - expected) > 0.3) bgm.currentTime = expected;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, music, duration]);
+
   const seek = (value: number) => {
     timeRef.current = value;
     setTime(value);
     const audio = audioRef.current;
     if (audio) syncAudioTime(audio, value);
+    const bgm = bgmRef.current;
+    if (bgm && musicRef.current) syncBgmTime(bgm, value, musicRef.current, bgmDurationRef.current || 1);
   };
 
   const togglePlay = () => {
@@ -377,10 +441,14 @@ function PlayerInner({ shot, canvas, subtitleStyle, selectedElementId, onSelectE
           onSeek={seek}
           onSelectElement={(id) => onSelectElement(id)}
           tracksOpen={tracksOpen}
+          music={music}
+          projectDuration={projectDuration}
+          onOpenMusic={onOpenMusic}
         />
       ) : null}
       {/* 配音随主时间轴播放（见上方联动逻辑），原生 audio 控件不再单独露出。 */}
       {shot?.has_audio ? <audio ref={audioRef} preload="auto" className="hidden" aria-label="分镜旁白" /> : null}
+      {music ? <audio ref={bgmRef} preload="auto" className="hidden" aria-label="背景音乐" /> : null}
     </div>
   );
 }

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { transitionSeconds, type SubtitleCue, type WordCue } from "@videomaker/animation";
 import type { Scene, SceneAnimation, TransitionType } from "@videomaker/scene-dsl";
-import type { Shot } from "@/lib/types";
+import type { MusicData, Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { formatTick, groupCues, packRows, positionToTime, tickStep, tickTimes, timeToPercent } from "@/lib/timeline";
 
@@ -37,6 +37,11 @@ interface TimelineProps {
   onSelectElement: (id: string) => void;
   /** false：只留刻度与播放头（给画布让出空间）。 */
   tracksOpen: boolean;
+  /** 项目级背景音乐（PRD §5.7.3）；有则点亮音乐轨，点击打开音乐设置。 */
+  music?: MusicData | null;
+  /** 音乐轨总长（全部分镜的时长）；没有时退回本镜时长。 */
+  projectDuration?: number;
+  onOpenMusic?: () => void;
 }
 
 interface BarProps {
@@ -89,7 +94,7 @@ function Empty({ children }: { children: ReactNode }) {
  * 动画条叠在上面，按下它不擦洗、点击选中元素。另有一个只给键盘与读屏用的透明滑块（方向键微调）。
  * 只读展示，不在这里编辑动画的起止时间。
  */
-export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElement, tracksOpen }: TimelineProps) {
+export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElement, tracksOpen, music, projectDuration, onOpenMusic }: TimelineProps) {
   const scene = shot.scene as Scene | null;
   const duration = scene?.duration ?? 0;
   const lanesRef = useRef<HTMLDivElement | null>(null);
@@ -223,7 +228,20 @@ export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElemen
             )}
           </Track>
           <Track name="音乐" style={{ height: ROW }}>
-            <Empty>暂无背景音乐</Empty>
+            {music && onOpenMusic ? (
+              <button
+                type="button"
+                className="h-full w-full"
+                onClick={onOpenMusic}
+                title="点击编辑背景音乐"
+              >
+                <Bar start={0} end={projectDuration || duration} duration={projectDuration || duration} label={`背景音乐（音量 ${(music.volume * 100).toFixed(0)}%）`} title="背景音乐：点击编辑" className="border-accent/50 bg-selected text-accent-ink" />
+              </button>
+            ) : (
+              <button type="button" className="h-full w-full" onClick={onOpenMusic} title="点击设置背景音乐">
+                <Empty>{onOpenMusic ? "暂无背景音乐，点击设置" : "暂无背景音乐"}</Empty>
+              </button>
+            )}
           </Track>
         </div>
       ) : null}

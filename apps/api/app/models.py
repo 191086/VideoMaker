@@ -46,6 +46,8 @@ class Project(Base):
     brief: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     subtitle_style: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     """项目级字幕样式（PRD §5.7.2）：位置 / 字体 / 颜色 / 字号 / 描边 / 关键词高亮 / 动画。"""
+    music: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """项目级背景音乐（PRD §5.7.3）：音频素材的对象 key、音量、淡入淡出、裁剪与循环。"""
     """封面图的对象存储 key：导出成功后自动取成片首帧，也可以手动指定。"""
     cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     """全部分镜时长之和（秒），分镜变化时由服务层同步；列表与卡片展示用。"""

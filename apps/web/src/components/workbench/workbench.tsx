@@ -37,6 +37,7 @@ import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "
 import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
 import { AssetsPanel, type AssetUpload } from "./assets-panel";
+import { MusicDialog } from "./music-dialog";
 import { PlanDialog, PlanSummary } from "./plan-dialog";
 import { SplitShotDialog } from "./split-shot-dialog";
 import { Inspector, type ShotActions } from "./inspector";
@@ -680,6 +681,8 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 样式编辑器的每次改动只带被改的字段，这里排队合并到项目上已保存的值：
   // 连续快速改多个字段时，每个请求都基于服务器最新值，不会互相覆盖（patch 为空对象 = 整体恢复默认）。
   const subtitleStyleRef = useRef<SubtitleStyleData>({});
+  // 背景音乐设置弹窗（PRD §5.7.3）：时间轴音乐轨点击打开。
+  const [musicOpen, setMusicOpen] = useState(false);
   // 同一时间只发一个字幕样式请求：上一次保存完成后才合并下一次的改动。
   const subtitleStyleChain = useRef<Promise<unknown>>(Promise.resolve());
   const patchSubtitleStyle = useCallback(
@@ -846,6 +849,17 @@ export function Workbench({ projectId }: { projectId: string }) {
         <PlanDialog project={project} busy={busy} close={() => setPlanOpen(false)} onProject={mergeProject} onSaveError={setError} />
       ) : null}
 
+      {musicOpen && project ? (
+        <MusicDialog
+          project={project}
+          assets={assets}
+          busy={Boolean(busy)}
+          close={() => setMusicOpen(false)}
+          onSaved={mergeProject}
+          onSaveError={(message) => setError(String(message))}
+        />
+      ) : null}
+
       {showStyle ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2 text-xs sm:px-7 xl:px-9">
           <span className="text-muted">配色</span>
@@ -1005,6 +1019,9 @@ export function Workbench({ projectId }: { projectId: string }) {
             shot={selectedShot}
             canvas={projectCanvas}
             subtitleStyle={project?.subtitle_style ?? undefined}
+            music={project?.music}
+            projectDuration={project?.duration}
+            onOpenMusic={() => setMusicOpen(true)}
             selectedElementId={selectedElementId}
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
             onDragStartElement={setSelectedElementId}
