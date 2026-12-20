@@ -491,3 +491,53 @@ def test_extract_share_package_for_digit_key_on_real_repo(on_real_clone: Path) -
     passed, steps, audit = harvest_service.apply_and_audit(package)
     assert passed is True, audit
     assert harvest_service.apply_generated_component(package)
+
+
+def _conv_window(bare: bool) -> dict:
+    """「提示词字面输出」的 fixture：旧文案「形如 baseProps.extend({ ... })」的两种偏差形态。"""
+    expression = "baseProps.extend({\n  window: z.number(),\n  label: z.string(),\n})"
+    flat = "conv_window: baseProps.extend({\nwindow: z.number(),\nlabel: z.string(),\n})"
+    return {
+        "key": "conv_window",
+        "label": "卷积窗口",
+        "desc": "滑动窗口示意",
+        "props_ts": expression if bare else flat,
+        "python_props": (
+            "class ConvWindowProps(BoxProps):\n"
+            '    """滑动窗口示意。"""\n\n    window: float | None = None'
+        ),
+        "component_tsx": "export const ConvWindow = () => null;",
+        "catalog_props": "window：窗口大小",
+    }
+
+
+@requires_installed
+def test_apply_and_audit_accepts_bare_expression_props_ts(on_real_clone: Path) -> None:
+    """裸表达式 props_ts（提示词字面输出）走真实 apply 链路必须通过（回归：TS1005）。"""
+    passed, steps, audit = harvest_service.apply_and_audit(_conv_window(bare=True))
+    assert passed is True, audit
+    schema = (on_real_clone / "packages/scene-dsl/src/schema.ts").read_text(encoding="utf-8")
+    # 归一化成标准条目后整块替换：登记块唯一且带两个空格缩进。
+    assert schema.count("conv_window: baseProps.extend({") == 1
+    assert "\n  conv_window: baseProps.extend({" in schema
+    assert "\n  })," in schema.split("conv_window: baseProps.extend({")[1].split("image:")[0]
+
+
+@requires_installed
+def test_apply_and_audit_accepts_zero_indent_props_ts(on_real_clone: Path) -> None:
+    """0 缩进的 key 块走真实 apply 链路必须通过（回归：audit 找不到登记块）。"""
+    passed, steps, audit = harvest_service.apply_and_audit(_conv_window(bare=False))
+    assert passed is True, audit
+    schema = (on_real_clone / "packages/scene-dsl/src/schema.ts").read_text(encoding="utf-8")
+    assert schema.count("conv_window: baseProps.extend({") == 1
+    assert "\n  conv_window: baseProps.extend({" in schema
+
+
+@requires_installed
+def test_staging_typecheck_accepts_bare_expression_props_ts(on_real_clone: Path) -> None:
+    """staging 前置归一化：裸表达式在沙箱里也要编译通过（回归：staging 报 TS1005）。"""
+    staging = on_real_clone.parent / "harvest-staging" / "conv_window"
+    ok, report = harvest_service._sandbox_typecheck(_conv_window(bare=True), staging)
+    assert ok, report
+    schema = (staging / "sandbox/packages/scene-dsl/src/schema.ts").read_text(encoding="utf-8")
+    assert "\n  conv_window: baseProps.extend({" in schema

@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import textwrap
 import threading
 from pathlib import Path
 
@@ -74,12 +75,74 @@ _APPLY_FILES = (
 )
 
 
+def normalize_props_entry(key: str, props_ts: str) -> str:
+    """把 LLM 输出的 props 片段归一化成标准登记条目（两个空格缩进的完整 `<key>: ... }),`）。
+
+    容忍真实 LLM 的常见偏差（核验实测：提示词写「形如 baseProps.extend({ ... })」时，
+    模型按字面输出裸表达式 → staging 报 TS1005、0 缩进 key 块 → audit 找不到登记块）：
+    - 裸表达式（无 `<key>:` 前缀）→ 补上 key 前缀；
+    - 0 / 4 空格缩进 → 统一为「首行 2 空格、字段体 4 空格、闭行 2 空格」；
+    - 结尾缺逗号 / 多出分号 → 统一为 `}),`；
+    - 偶发的 Markdown 代码围栏 → 剥掉。
+    """
+    text = props_ts.strip()
+    if not text:
+        return text
+    if text.startswith("```"):
+        text = "\n".join(
+            line for line in text.splitlines() if not line.strip().startswith("```")
+        ).strip()
+
+    lines = text.splitlines()
+    if not re.match(r"^[\w$]+\s*:", lines[0]):
+        # 裸表达式：补 key 前缀成登记条目。
+        lines = [f"{key}: {lines[0].lstrip()}", *lines[1:]]
+
+    # 分三段重排：首行（登记条目头）2 空格、字段体 4 空格（保留相对缩进）、闭行
+    # （最后一条非空行，形如 `}),`）2 空格——整块替换与 staging 插入的锚点正则都按
+    # `\n  }),` 收块。
+    last_content = max(index for index, line in enumerate(lines) if line.strip())
+    middle = [line for line in lines[1:last_content] if line.strip()]
+    base_indent = min((len(line) - len(line.lstrip()) for line in middle), default=0)
+    rebuilt = ["  " + lines[0].lstrip()]
+    for line in lines[1:last_content]:
+        if not line.strip():
+            rebuilt.append("")
+        else:
+            trimmed = line[min(base_indent, len(line) - len(line.lstrip())) :]
+            rebuilt.append("    " + trimmed)
+    if last_content > 0:
+        # 单行的裸表达式没有独立闭行：首行兼作闭行，不重复追加。
+        rebuilt.append("  " + lines[last_content].lstrip())
+    text = "\n".join(rebuilt).rstrip()
+
+    # 结尾统一为 `}),`：剥掉多余分号 / 空白，缺逗号补上。
+    if not text.endswith("),"):
+        text = text.rstrip(";").rstrip()
+        if not text.endswith(","):
+            text += ","
+    return text
+
+
+def normalize_generated_component(component: dict) -> dict:
+    """LLM 输出的防御性归一化：props_ts 变成标准登记条目、python_props 顶格。"""
+    normalized = dict(component)
+    if isinstance(normalized.get("props_ts"), str):
+        normalized["props_ts"] = normalize_props_entry(
+            str(component.get("key") or ""), normalized["props_ts"]
+        )
+    if isinstance(normalized.get("python_props"), str):
+        normalized["python_props"] = textwrap.dedent(normalized["python_props"]).strip()
+    return normalized
+
+
 def apply_generated_component(component: dict) -> list[str]:
     """把 LLM 生成的组件应用到仓库，返回执行的步骤清单。
 
     scaffold 是幂等的：失败重试时已存在的登记会被跳过，只补缺失的部分。
     抛 HarvestError 表示 scaffold 本身失败（锚点漂移等），需要人工处理。
     """
+    component = normalize_generated_component(component)
     key = component["key"]
     label = component.get("label") or key
     desc = component.get("desc") or label
@@ -169,6 +232,7 @@ def stage_generated_component(component: dict) -> dict:
     做 AST 静态检查（导出 / 非纯调用 / 令牌幻觉）。返回 checks 与 passed，失败时
     report 是可以直接喂回 LLM 的问题清单。
     """
+    component = normalize_generated_component(component)
     key = component["key"]
     class_name = component_class_name(key)
     staging = _staging_root() / key
@@ -229,6 +293,8 @@ def stage_generated_component(component: dict) -> dict:
 
 def _sandbox_typecheck(component: dict, staging: Path) -> tuple[bool, str]:
     """搭沙箱副本并跑 tsc：生成代码的插入与真实 apply 用同一组锚点，编译不执行。"""
+    # 独立自足地归一化：这个函数也被 stage 之外的路径（回归测试）直接调用。
+    component = normalize_generated_component(component)
     sandbox = staging / "sandbox"
     if sandbox.exists():
         shutil.rmtree(sandbox, ignore_errors=True)
