@@ -50,6 +50,11 @@ async def export_project_package(db: AsyncSession, project_id: str) -> dict:
             "kind": asset.kind,
             "filename": asset.name,
             "aspect_ratio": asset.aspect_ratio,
+            "content_type": asset.content_type,
+            "size": asset.size,
+            "width": asset.width,
+            "height": asset.height,
+            "duration": asset.duration,
         }
         for asset in (await db.scalars(select(Asset).where(Asset.project_id == project.id))).all()
     ]

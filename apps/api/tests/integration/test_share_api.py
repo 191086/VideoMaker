@@ -64,3 +64,34 @@ async def test_import_rejects_foreign_payload(client: AsyncClient) -> None:
     )
     assert response.status_code == 400
     assert "不是 VideoMaker" in response.json()["detail"]
+
+
+async def test_share_export_lists_assets_with_aspect_ratio(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """有素材的项目分享导出不能 500：素材清单带画幅（回归：Asset 没有 aspect_ratio 列）。"""
+    from tests.conftest import fake_upload_bytes
+
+    pid = storyboarded_project["id"]
+    uploaded = await client.post(
+        f"/api/projects/{pid}/assets",
+        files={
+            "file": ("diagram.png", fake_upload_bytes("diagram.png"), "application/octet-stream")
+        },
+    )
+    assert uploaded.status_code == 201, uploaded.text
+
+    exported = await client.get(f"/api/projects/{pid}/share")
+    assert exported.status_code == 200, exported.text
+    package = exported.json()
+    assert len(package["assets"]) == 1
+    asset = package["assets"][0]
+    from app.core.media import MEDIA_SCHEME, media_key
+
+    assert asset["key"] == media_key(uploaded.json()["src"])
+    assert asset["kind"] == "image"
+    assert asset["filename"] == "diagram.png"
+    # 假探测的固定尺寸 640×480 → 4:3。
+    assert asset["aspect_ratio"] == "4:3"
+    assert asset["content_type"]
+    assert MEDIA_SCHEME + asset["key"] == uploaded.json()["src"]

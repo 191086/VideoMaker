@@ -178,6 +178,14 @@ class Asset(Base):
         return f"media://{self.key}"
 
     @property
+    def aspect_ratio(self) -> str | None:
+        """画幅比例（如 4:3），由素材宽高约分得到；没有尺寸信息时为 None。"""
+        if not self.width or not self.height:
+            return None
+        divisor = math.gcd(self.width, self.height) or 1
+        return f"{self.width // divisor}:{self.height // divisor}"
+
+    @property
     def thumb_url(self) -> str | None:
         return f"/api/media/{self.thumb_key}" if self.thumb_key else None
 
