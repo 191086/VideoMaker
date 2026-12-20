@@ -1,17 +1,15 @@
-"""论文解析（PRD §5.2.1 / 第三阶段）：PDF 上传 → 提取文本 → 创作简报（核心技术点）。"""
+"""论文解析（PRD §5.2.1 / 第三阶段）：PDF 上传 → 提取文本 → 创作简报（核心技术点）。
 
-import pytest
+上传的魔数与大小校验在路由的流式落盘里（integration 覆盖）；Docling 解析不真跑
+（conftest 假实现 + 人工验收），这里测纯逻辑与转换器的进程内缓存。
+"""
 
 from app.core.paper import (
     PAPER_TEXT_LIMIT,
-    PaperParseError,
     clean_paper_text,
     is_pdf_bytes,
     paper_excerpt,
 )
-from app.services.papers import extract_pdf_markdown
-
-FIXTURE_PDF = "tests/fixtures/paper-sample.pdf"
 
 
 def test_is_pdf_bytes_checks_magic() -> None:
@@ -35,17 +33,45 @@ def test_paper_excerpt_truncates_with_notice() -> None:
     assert "只截取前" in excerpt
 
 
-def test_extract_pdf_markdown_rejects_non_pdf_and_oversize() -> None:
-    with pytest.raises(PaperParseError, match="不是 PDF"):
-        extract_pdf_markdown(b"MZ not a pdf")
-    with pytest.raises(PaperParseError, match="超过"):
-        extract_pdf_markdown(b"%PDF" + b"x" * (31 * 1024 * 1024))
+def test_pdf_head_matches_magic() -> None:
+    from app.services.papers import is_pdf_head
+
+    assert is_pdf_head(b"%PDF-1.7 rest of the file")
+    assert not is_pdf_head(b"MZ executable")
+    assert not is_pdf_head(b"")
 
 
-def test_extract_pdf_markdown_returns_clean_text() -> None:
-    """假实现（conftest）下返回 fixture 的已知文本；真实 Docling 解析由人工验收覆盖。"""
-    data = open(FIXTURE_PDF, "rb").read()
-    text, pages = extract_pdf_markdown(data)
-    assert pages == 2
-    assert "Gradient Descent" in text
-    assert "momentum and adaptive learning rates" in text
+def test_converter_is_cached_per_process(monkeypatch) -> None:
+    """DocumentConverter 单例：布局模型只加载一次，重复调用不重建。"""
+    import app.services.papers as papers_service
+
+    constructions = []
+
+    def fake_factory():
+        constructions.append(1)
+        return object()
+
+    monkeypatch.setattr(papers_service, "_new_converter", fake_factory)
+    monkeypatch.setattr(papers_service, "_converter", None)
+    assert papers_service._get_converter() is papers_service._get_converter()
+    assert len(constructions) == 1
+
+
+def test_extract_pdf_file_wraps_docling_failures(monkeypatch) -> None:
+    """Docling 的任意异常包成 PaperParseError（路由映射 400），不裸抛。"""
+    from pathlib import Path
+
+    import app.services.papers as papers_service
+    from app.core.paper import PaperParseError
+
+    class FailingConverter:
+        def convert(self, path):
+            raise RuntimeError("some docling crash")
+
+    monkeypatch.setattr(papers_service, "_get_converter", lambda: FailingConverter())
+    try:
+        papers_service.extract_pdf_file(Path("x.pdf"))
+    except PaperParseError as error:
+        assert "RuntimeError" in str(error)
+    else:
+        raise AssertionError("应抛 PaperParseError")

@@ -172,24 +172,26 @@ def fake_video_qc(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def fake_paper_parse(monkeypatch):
-    """论文解析不真跑 Docling（下载布局模型权重 + torch 推理）：假实现返回 fixture
-    PDF 的已知文本。真实解析由人工验收覆盖（真实论文 PDF 上传）。"""
+    """论文解析不真跑 Docling（下载布局模型权重 + torch 推理）：假转换器返回已知文本，
+    真实的 extract_pdf_file（清洗 / 空文本检查 / 页数）仍被测到。魔数与大小上限由路由
+    的流式落盘真校验（不经过这个假实现）。真实解析由人工验收覆盖（真实论文 PDF 上传）。"""
+    from types import SimpleNamespace
+
     from app.services import papers as papers_service
 
-    def fake_extract(data):
-        from app.core.paper import PaperParseError, clean_paper_text, is_pdf_bytes
+    class FakeConverter:
+        def convert(self, path):
+            return SimpleNamespace(
+                document=SimpleNamespace(
+                    export_to_markdown=lambda: (
+                        "Gradient Descent: A Survey of First-Order Methods\n\n"
+                        "We review gradient descent, momentum and adaptive learning rates."
+                    ),
+                    pages={1: None, 2: None},
+                )
+            )
 
-        if not is_pdf_bytes(data):
-            raise PaperParseError("文件不是 PDF（缺少 %PDF 头），请上传真正的论文文件")
-        if len(data) > 30 * 1024 * 1024:
-            raise PaperParseError("PDF 超过 30 MB 的大小上限")
-        text = clean_paper_text(
-            "Gradient Descent: A Survey of First-Order Methods\n\n"
-            "We review gradient descent, momentum and adaptive learning rates."
-        )
-        return text, 2
-
-    monkeypatch.setattr(papers_service, "extract_pdf_markdown", fake_extract)
+    monkeypatch.setattr(papers_service, "_new_converter", lambda: FakeConverter())
 
 
 @pytest.fixture(autouse=True)
