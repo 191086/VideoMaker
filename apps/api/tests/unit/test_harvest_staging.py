@@ -368,9 +368,23 @@ def _reset_clone(clone: Path) -> None:
     _sync_working_tree(clone)
 
 
+def _packages_installed() -> bool:
+    """node_modules 镜像的来源：没跑过 pnpm install 的环境（如仅装 Python 的 CI job）跳过。"""
+    return (_REPO_ROOT / "packages/animation/node_modules/typescript").exists() and (
+        shutil.which("git") is not None
+    )
+
+
+requires_installed = pytest.mark.skipif(
+    not _packages_installed(), reason="需要 pnpm install 与 git（克隆与 node_modules 镜像来源）"
+)
+
+
 @pytest.fixture(scope="session")
 def real_clone(tmp_path_factory) -> Path:
     """会话级克隆：构建一次，测试之间由 _reset_clone 还原。"""
+    if not _packages_installed():
+        pytest.skip("需要 pnpm install 与 git（克隆与 node_modules 镜像来源）")
     clone = _clone_workspace(tmp_path_factory.mktemp("harvest-real"))
     return clone
 
@@ -387,6 +401,7 @@ def on_real_clone(monkeypatch, real_clone: Path):
     _reset_clone(real_clone)
 
 
+@requires_installed
 def test_staging_typecheck_compiles_with_real_tsc(on_real_clone: Path) -> None:
     """generate 通道的 staging 检查跑真实 tsc（回归：沙箱缺 scene-dsl/package.json 时
     tsc 报 Cannot find module @videomaker/scene-dsl，三次尝试全失败）。"""
@@ -395,6 +410,7 @@ def test_staging_typecheck_compiles_with_real_tsc(on_real_clone: Path) -> None:
     assert ok, report
 
 
+@requires_installed
 def test_apply_and_audit_end_to_end_on_real_repo(on_real_clone: Path) -> None:
     """显式 apply 走真实仓库克隆全链：scaffold → 整块写入 → 契约检查 → 工作区 tsc
     与 python import 全过（tsc RC=0、import 成功、audit 无 FAIL）。组件用数字 key
@@ -428,6 +444,7 @@ def _touched_state(clone: Path) -> dict[str, str | None]:
     return state
 
 
+@requires_installed
 def test_apply_and_audit_rolls_back_on_real_repo(on_real_clone: Path) -> None:
     """失败路径走真实链路回滚：坏的 TSX 让工作区 tsc 失败，所有登记点回到应用前。
 
@@ -441,6 +458,7 @@ def test_apply_and_audit_rolls_back_on_real_repo(on_real_clone: Path) -> None:
     assert _touched_state(on_real_clone) == before, "回滚后登记点必须回到应用前"
 
 
+@requires_installed
 def test_apply_twice_replaces_props_on_real_repo(on_real_clone: Path) -> None:
     """修复回路重试：第二次 apply 的 props 就地替换，登记块仍唯一、编译仍过。"""
     first = _conv2d_component()
@@ -457,6 +475,7 @@ def test_apply_twice_replaces_props_on_real_repo(on_real_clone: Path) -> None:
     assert "kernel: z.number()" not in schema
 
 
+@requires_installed
 def test_extract_share_package_for_digit_key_on_real_repo(on_real_clone: Path) -> None:
     """登记后的数字 key 组件能提取分享包再重放（回归：import 正则不认 Conv2d.tsx）。"""
     passed, steps, audit = harvest_service.apply_and_audit(_conv2d_component())
