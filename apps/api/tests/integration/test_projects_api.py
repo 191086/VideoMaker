@@ -663,6 +663,58 @@ async def test_aspect_ratio_is_locked_once_scenes_exist(client: AsyncClient, pro
     assert same.json()["topic"] == "动量法"
 
 
+async def test_export_checks_report_static_issues_and_render_shot_validates_input(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    """导出前检查（PRD §5.8.4）逐镜列静态问题；单独渲染（§5.8.2）先校验输入。
+
+    真实的 Remotion 渲染由 scripts/acceptance.py 验收，测试不真跑。
+    """
+    from sqlalchemy import select as sa_select
+
+    from app.models import Shot
+
+    # 加一个分镜：有旁白、没有配音 → 音频缺失警告。
+    response = await client.post(
+        f"/api/projects/{project['id']}/shots", json={"narration": "一段旁白。"}
+    )
+    assert response.status_code == 201, response.text
+    checks = await client.get(f"/api/projects/{project['id']}/export-checks")
+    assert checks.status_code == 200
+    body = checks.json()
+    assert body["errors"] >= 1
+    codes = [issue["code"] for issue in body["issues"]]
+    assert "empty_scene" in codes and "narration_without_audio" in codes
+
+    # 单独渲染：没有场景时 400（响应里带上新建分镜的 id）。
+    shot_id = response.json()["id"]
+    no_scene = await client.post(f"/api/shots/{shot_id}/render")
+    assert no_scene.status_code == 400
+
+    # 给分镜一个场景与配音元数据：再渲染会走真实 Remotion（测试禁止），所以只验证校验逻辑
+    # 到「有场景但无配音」这一层——配音缺失的 400。
+    shot_row = (await db.execute(sa_select(Shot).where(Shot.id == shot_id))).scalar_one()
+    shot_row.scene = {
+        "scene_id": shot_id,
+        "title": "示例",
+        "duration": 5,
+        "canvas": {"width": 1080, "height": 1920},
+        "elements": [
+            {
+                "id": "title",
+                "type": "text",
+                "props": {"x": 80, "y": 220, "width": 920, "height": 90, "text": "你好"},
+            }
+        ],
+        "animations": [],
+    }
+    shot_row.dsl_status = "ok"
+    await db.commit()
+    no_audio = await client.post(f"/api/shots/{shot_id}/render")
+    assert no_audio.status_code == 400
+    assert "没有配音" in no_audio.json()["detail"]
+
+
 async def test_export_without_renderable_shots_returns_400(
     client: AsyncClient, project: dict
 ) -> None:

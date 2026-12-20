@@ -131,6 +131,13 @@ async def generate_tts(
     return await svc.generate_tts(db, project_id, voice, style=style, rate=rate)
 
 
+@router.get("/{project_id}/export-checks")
+async def export_checks(project_id: str, db: AsyncSession = Depends(get_db)):
+    """导出前检查（PRD §5.8.4）：静态问题逐镜列出，error 建议先修、warning 自行取舍。"""
+    issues = await svc.run_export_checks(db, project_id)
+    return {"issues": issues, "errors": sum(1 for issue in issues if issue["level"] == "error")}
+
+
 @router.post(
     "/{project_id}/export", response_model=RenderJobOut, status_code=status.HTTP_202_ACCEPTED
 )

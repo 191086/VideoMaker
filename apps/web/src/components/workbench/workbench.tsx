@@ -26,7 +26,7 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, assetUsagesOf, describeError, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, describeError, type ExportCheckIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
 import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
@@ -38,6 +38,7 @@ import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
 import { AssetsPanel, type AssetUpload } from "./assets-panel";
 import { MusicDialog } from "./music-dialog";
+import { ExportChecksDialog } from "./export-checks-dialog";
 import { PlanDialog, PlanSummary } from "./plan-dialog";
 import { SplitShotDialog } from "./split-shot-dialog";
 import { Inspector, type ShotActions } from "./inspector";
@@ -685,6 +686,10 @@ export function Workbench({ projectId }: { projectId: string }) {
   const subtitleStyleRef = useRef<SubtitleStyleData>({});
   // 背景音乐设置弹窗（PRD §5.7.3）：时间轴音乐轨点击打开。
   const [musicOpen, setMusicOpen] = useState(false);
+  // 导出前检查（PRD §5.8.4）：点导出先跑检查，有问题弹窗列出来再决定。
+  const [checkState, setCheckState] = useState<{ issues: ExportCheckIssue[]; errors: number } | null>(null);
+  // 单独渲染当前分镜（PRD §5.8.2 场景预览）：得到可播放 / 下载的片段地址。
+  const [shotClip, setShotClip] = useState<{ url: string; cached: boolean } | null>(null);
   // 同一时间只发一个字幕样式请求：上一次保存完成后才合并下一次的改动。
   const subtitleStyleChain = useRef<Promise<unknown>>(Promise.resolve());
   const patchSubtitleStyle = useCallback(
@@ -746,6 +751,18 @@ export function Workbench({ projectId }: { projectId: string }) {
   const exportVideo = () =>
     run("导出", async () => {
       setJob(await api.exportProject(projectId));
+    });
+
+  // 点导出先做导出前检查（PRD §5.8.4）：有问题弹窗列出，没检查到问题也弹窗确认一次。
+  const startExport = () =>
+    run("导出前检查", async () => {
+      setCheckState(await api.exportChecks(projectId));
+    });
+
+  const renderCurrentShot = () =>
+    run("渲染这一镜", async () => {
+      if (!selectedShot) return;
+      setShotClip(await api.renderShot(selectedShot.id));
     });
 
   if (loadError) {
@@ -836,7 +853,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           <Button size="sm" onClick={generateTTS} loading={busy === "AI 配音"} disabled={!!busy || shots.length === 0}>
             AI 配音
           </Button>
-          <Button size="sm" variant="primary" onClick={exportVideo} loading={busy === "导出"} disabled={!!busy || shots.length === 0 || !!job}>
+          <Button size="sm" variant="primary" onClick={startExport} loading={busy === "导出前检查" || busy === "导出"} disabled={!!busy || shots.length === 0 || !!job}>
             <Icon name="upload" size={15} />
             导出 MP4
           </Button>
@@ -849,6 +866,19 @@ export function Workbench({ projectId }: { projectId: string }) {
 
       {planOpen && project ? (
         <PlanDialog project={project} busy={busy} close={() => setPlanOpen(false)} onProject={mergeProject} onSaveError={setError} />
+      ) : null}
+
+      {checkState ? (
+        <ExportChecksDialog
+          issues={checkState.issues}
+          errors={checkState.errors}
+          busy={busy === "导出"}
+          close={() => setCheckState(null)}
+          onExport={() => {
+            exportVideo();
+            setCheckState(null);
+          }}
+        />
       ) : null}
 
       {musicOpen && project ? (
@@ -1054,6 +1084,8 @@ export function Workbench({ projectId }: { projectId: string }) {
             shot={selectedShot}
             assets={assets ?? []}
             subtitleStyle={project?.subtitle_style ?? null}
+            onRenderShot={renderCurrentShot}
+            shotClip={shotClip}
             onChangeSubtitleStyle={patchSubtitleStyle}
             selectedElementId={selectedElementId}
             sceneIssues={sceneIssues}

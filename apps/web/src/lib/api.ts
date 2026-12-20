@@ -25,6 +25,15 @@ export type ShotUpdateBody = Partial<
   history_label?: string;
 };
 
+/** 导出前检查的一条结果（PRD §5.8.4）：error 建议先修、warning 自行取舍。 */
+export interface ExportCheckIssue {
+  level: "error" | "warning";
+  code: string;
+  message: string;
+  shotId: string | null;
+  shotTitle: string | null;
+}
+
 /** 配音的发声参数（PRD §5.7.1）：风格是一组缺省值，音色与语速可以单独覆盖它。 */
 export interface TTSOptions {
   voice?: string;
@@ -133,6 +142,11 @@ export const api = {
   generateTTS: (id: string, options?: TTSOptions) =>
     request<ProjectDetail>(`/api/projects/${id}/tts`, json(options ?? {})),
   exportProject: (id: string) => request<RenderJob>(`/api/projects/${id}/export`, { method: "POST" }),
+  /** 导出前检查（PRD §5.8.4）：静态问题逐镜列出。 */
+  exportChecks: (id: string) =>
+    request<{ issues: ExportCheckIssue[]; errors: number }>(`/api/projects/${id}/export-checks`),
+  /** 单独渲染一个分镜成 MP4（PRD §5.8.2 场景预览）；产物按内容哈希缓存。 */
+  renderShot: (id: string) => request<{ url: string; cached: boolean }>(`/api/shots/${id}/render`, { method: "POST" }),
 
   addShot: (projectId: string, body: { after_shot_id?: string | null }) =>
     request<Shot>(`/api/projects/${projectId}/shots`, { ...json(body), method: "POST" }),

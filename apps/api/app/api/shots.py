@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from app.schemas.api import (
     TTSRequest,
 )
 from app.services import projects as svc
+from app.services import render as render_service
 from app.services.storage import get_storage
 
 router = APIRouter(prefix="/api/shots", tags=["shots"])
@@ -108,6 +109,23 @@ async def get_scene_version(shot_id: str, version: int, db: AsyncSession = Depen
 async def restore_scene_version(shot_id: str, version: int, db: AsyncSession = Depends(get_db)):
     """把分镜场景恢复到指定版本；恢复本身也记一条版本，所以恢复可以再被撤销。"""
     return await svc.restore_scene_version(db, shot_id, version)
+
+
+@router.post("/{shot_id}/render")
+async def render_shot(shot_id: str, db: AsyncSession = Depends(get_db)):
+    """单独渲染这一个分镜成 MP4（PRD §5.8.2 场景预览）。产物按内容哈希缓存。"""
+    return await svc.render_shot_clip(db, shot_id)
+
+
+@router.get("/{shot_id}/clip")
+async def shot_clip(shot_id: str, digest: str, db: AsyncSession = Depends(get_db)):
+    """取单独渲染的分镜片段（缓存文件流）。"""
+    from fastapi.responses import FileResponse
+
+    path = render_service.shots_cache_dir() / f"{shot_id}-{digest}.mp4"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="片段不存在或已清理，请重新渲染")
+    return FileResponse(path, media_type="video/mp4", filename=f"{shot_id}.mp4")
 
 
 @router.post("/{shot_id}/render-media", response_model=ShotOut)

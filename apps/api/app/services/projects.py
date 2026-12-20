@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import json
 import logging
 import math
 import re
@@ -651,6 +652,80 @@ async def resolve_template(db, template_key: str | None) -> dict | None:
         "hook": spec.hook,
         "hint": spec.hint,
     }
+
+
+async def run_export_checks(db, project_id: str) -> list[dict]:
+    """导出前检查（PRD §5.8.4）：静态问题逐镜列出，外加不完整的渲染任务残留。"""
+    from app.core.export_checks import CheckIssue, ShotSnapshot
+    from app.core.export_checks import run_export_checks as run_checks
+
+    project = await get_project(db, project_id, with_shots=True)
+    shots = sorted(project.shots, key=lambda item: item.order_index)
+    issues = run_checks([ShotSnapshot.from_shot(shot) for shot in shots])
+    # 不完整的渲染任务：有失败的任务时提示可重新导出（PRD §5.8.3）。
+    failed_jobs = (
+        await db.execute(
+            select(RenderJob).where(
+                RenderJob.project_id == project.id, RenderJob.status == "failed"
+            )
+        )
+    ).scalars()
+    failed = list(failed_jobs)
+    if failed:
+        issues.append(
+            CheckIssue(
+                level="warning",
+                code="failed_jobs",
+                message=(
+                    f"项目有 {len(failed)} 个失败的导出任务，可重新导出"
+                    "（已成功的分镜片段有缓存，不会重渲）"
+                ),
+            )
+        )
+    return [issue.as_dict() for issue in issues]
+
+
+async def render_shot_clip(db, shot_id: str) -> dict:
+    """单独渲染一个分镜成 MP4（PRD §5.8.2 场景预览）。
+
+    产物按内容哈希缓存：场景、字幕或配音没变就不重复渲染（PRD §5.8.3）。
+    返回可用于播放 / 下载的相对 URL。
+    """
+    import hashlib
+
+    shot = await get_shot(db, shot_id)
+    if not shot.scene or shot.dsl_status != "ok":
+        raise ValueError("这个分镜还没有生成好的场景，请先生成分镜场景")
+    if not shot.audio_key:
+        raise ValueError("这个分镜还没有配音，请先配音再渲染")
+
+    audio_path = await read_shot_audio(shot, render_service.renders_root() / "tmp" / "audio")
+    audio_bytes = audio_path.read_bytes()
+    render_service.install_media_for_render(shot.scene)
+    subtitles = shot.subtitles or []
+    props = {
+        "scene": shot.scene,
+        "audioSrc": render_service.install_audio_for_render(shot.id, audio_bytes),
+        "subtitles": subtitles,
+        "narrationCues": shot.narration_cues or [],
+    }
+    digest = hashlib.sha256(
+        json.dumps(
+            {
+                "scene": shot.scene,
+                "subtitles": subtitles,
+                "audio": hashlib.sha1(audio_bytes).hexdigest(),
+                "pipeline": render_service.RENDER_PIPELINE_VERSION,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()[:24]
+    out_path = render_service.shots_cache_dir() / f"{shot.id}-{digest}.mp4"
+    cached = out_path.exists()
+    if not cached:
+        await asyncio.to_thread(render_service.render_scene, props, out_path)
+    return {"url": f"/api/shots/{shot_id}/clip?digest={digest}", "cached": cached}
 
 
 async def save_project_template(db, project_id: str, name: str) -> ContentTemplate:

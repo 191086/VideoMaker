@@ -76,6 +76,8 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - Remotion CLI 从预构建 bundle 的 `public/` 起静态服务，那是 bundle 构建那一刻的快照：旁白音频与媒体库对象先安装到源码 `apps/render/public`（`install_audio_for_render` / `install_media_for_render`），`_run_remotion` 每次调用 Remotion 之前用 `sync_static_assets` 把本次 props 用到的文件补进 bundle。新增静态资源类型时在这里登记，否则 bundle 已存在时渲染会 404（预构建 bundle 上线后导出曾因此在第二镜起全部失败）。补进去的文件要和源码里的现行版本核对（大小 + 修改时间），变了就重拷：`install_media_for_render` 同理按对象大小核对。不要退回「文件存在就跳过」——重新配音后导出仍是旧配音、被写坏的片段一直留在 bundle 里，都是这样来的。
 - 编辑器的缩放手柄只在 `SceneRenderer` 收到 `onElementResizeEnd` 时出现（成片渲染不受影响）：拖动过程中按实时盒子本地渲染，松手才交给宿主写回，一次缩放只产生一条撤销记录。角柄的几何在 `edit.ts::resizeFromCorner`（纯函数），不要在组件里另写一套。
+- 导出前检查（PRD §5.8.4）是纯逻辑 `core/export_checks.py::run_export_checks`：空白场景（error）、元素越出画布、文字溢出、公式配对（`latex_issues`）、音频缺失、字幕越界与时长异常（warning）逐镜列出，服务层附带失败的导出任务残留；`GET /api/projects/{id}/export-checks` 供导出按钮先跑一遍，前端弹窗分 error / warning 两级、允许「仍要导出」。运动突变与音画不同步依赖逐帧分析，属第二阶段。
+- 单独渲染镜头（PRD §5.8.2 场景预览）：`render_shot_clip` 按内容哈希（场景 + 字幕 + 配音 + 管线版本）缓存到 `renders/shots/`，`POST /api/shots/{id}/render` 命中缓存秒回、`GET /api/shots/{id}/clip` 用 FileResponse 流出；同步接口（单镜几秒到几十秒），与 AI 优化同一直航模式。真实渲染由 scripts/acceptance.py 验收。
 - 场景之间的转场只发生在导出拼接这一步：分镜片段本身不带转场（按内容哈希缓存），`concat_videos` 按 `scene.transition` 用 FFmpeg xfade / acrossfade 合成（滤镜图在 `app/core/transitions.py`，纯逻辑、可单测；转场时长不超过相邻两镜各自长度的一半）。预览只演「入场」这一半（`packages/animation` 的 `SceneEntrance`，叠在黑底上），方向必须与 xfade 的实际方向一致：fade 淡入、slide 从右侧滑入、wipe 从右侧揭开并向左移动；改了其中一侧要用真实渲染核对另一侧。
 
 ### 素材库

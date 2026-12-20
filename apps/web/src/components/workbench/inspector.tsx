@@ -88,6 +88,9 @@ interface InspectorProps {
   /** 项目级字幕样式与它的修改（PRD §5.7.2）：改的是整个项目，预览与成片即时生效。 */
   subtitleStyle?: SubtitleStyleData | null;
   onChangeSubtitleStyle?: (patch: SubtitleStyleData) => void;
+  /** 单独渲染当前分镜成 MP4（PRD §5.8.2 场景预览）；完成后给可播放 / 下载的片段地址。 */
+  onRenderShot?: () => void;
+  shotClip?: { url: string; cached: boolean } | null;
   onAiEdit: (instruction: string) => Promise<void>;
   /** 视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。失败时抛错，由调用方提示。 */
   onAiRefine: () => Promise<RefineResult | null>;
@@ -272,7 +275,9 @@ function ShotTab({
   onTTS,
   busy,
   shotActions,
-}: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy" | "shotActions">) {
+  onRenderShot,
+  shotClip,
+}: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy" | "shotActions" | "onRenderShot" | "shotClip">) {
   // 配音参数的本地草稿：风格提供缺省值，音色与语速可以单独覆盖；切分镜时跟随该分镜上次配音的取值。
   const [style, setStyle] = useState(shot?.voice_style ?? "natural");
   const [voice, setVoice] = useState(voiceKeyOf(shot) ?? "auto");
@@ -360,6 +365,26 @@ function ShotTab({
         <p className="mt-2 text-xs text-muted/70">
           {shot!.has_audio ? `已配音 ${shot!.audio_duration?.toFixed(1) ?? "?"}s · ${shot!.voice ?? ""}` : "尚未配音"}
         </p>
+        {onRenderShot ? (
+          <div className="mt-2 border-t border-line pt-2">
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={onRenderShot} disabled={!shot!.has_audio || Boolean(busy)} title="单独渲染这一镜成 MP4（PRD §5.8.2 场景预览）">
+                渲染这一镜
+              </Button>
+              {shotClip ? (
+                <>
+                  <a className="text-xs text-accent-ink underline" href={shotClip.url} target="_blank" rel="noreferrer">
+                    打开片段
+                  </a>
+                  <a className="text-xs text-accent-ink underline" href={shotClip.url} download>
+                    下载
+                  </a>
+                </>
+              ) : null}
+            </div>
+            <p className="mt-1 text-xs text-muted/70">场景、字幕或配音没变时直接复用上次渲染的片段。</p>
+          </div>
+        ) : null}
       </div>
       <p className="text-xs text-muted/70">场景版本 v{shot!.scene_version} · 最近保存 {new Date(shot!.updated_at).toLocaleTimeString()}</p>
     </>
