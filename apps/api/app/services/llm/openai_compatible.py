@@ -38,6 +38,9 @@ class OpenAICompatibleClient:
         self._max_retries = max_retries
         self._http = httpx.AsyncClient(timeout=timeout)
 
+    # 账户限流（429）的窗口通常有几十秒：单独的退避序列。
+    RATE_LIMIT_BACKOFF = (15.0, 30.0, 60.0)
+
     async def _post(self, body: dict) -> httpx.Response:
         backoff = 2.0
         last_error: Exception | None = None
@@ -69,6 +72,11 @@ class OpenAICompatibleClient:
                 )
                 if attempt >= self._max_retries:
                     raise last_error
+                # 账户限流（429）的窗口通常有几十秒：改用更长的退避序列，
+                # 2 秒级的短退避在限流窗口内只会白白消耗重试次数。
+                if response.status_code == 429:
+                    backoffs = self.RATE_LIMIT_BACKOFF
+                    backoff = backoffs[min(attempt, len(backoffs) - 1)]
                 logger.warning(
                     "LLM 返回 %d，%.0fs 后重试（%d/%d）",
                     response.status_code,
