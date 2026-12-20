@@ -50,6 +50,8 @@ class Project(Base):
     """项目级背景音乐（PRD §5.7.3）：音频素材的对象 key、音量、淡入淡出、裁剪与循环。"""
     template_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
     """建项目时选的内容模板（PRD §6）：内置 key 或自定义模板 "custom:<id>"。"""
+    publish_copy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """发布文案（PRD §5.8.5）：title / description / hashtags，AI 生成后可编辑。"""
     """封面图的对象存储 key：导出成功后自动取成片首帧，也可以手动指定。"""
     cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     """全部分镜时长之和（秒），分镜变化时由服务层同步；列表与卡片展示用。"""

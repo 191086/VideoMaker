@@ -5,6 +5,7 @@ from app.api.deps import get_db
 from app.schemas.api import (
     BriefExtractRequest,
     BriefOut,
+    CoverRequest,
     PlanRequest,
     ProjectCreate,
     ProjectDetail,
@@ -129,6 +130,28 @@ async def generate_tts(
     style = payload.style if payload else None
     rate = payload.rate if payload else None
     return await svc.generate_tts(db, project_id, voice, style=style, rate=rate)
+
+
+@router.post("/{project_id}/cover", response_model=ProjectOut)
+async def set_cover(
+    project_id: str,
+    payload: CoverRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """从最后一次成片的任意一帧做封面，可叠加标题（PRD §5.8.5）。"""
+    return await svc.set_project_cover(db, project_id, at=payload.time, title=payload.title)
+
+
+@router.post("/{project_id}/publish-copy", response_model=ProjectOut)
+async def generate_publish_copy(project_id: str, db: AsyncSession = Depends(get_db)):
+    """AI 生成发布文案（标题 / 正文 / 话题标签），存到项目上供编辑与一键复制。"""
+    return await svc.generate_publish_copy(db, project_id)
+
+
+@router.get("/{project_id}/publish-spec")
+async def publish_spec(project_id: str, platform: str = "auto", db: AsyncSession = Depends(get_db)):
+    """发布规格检查（PRD §5.8.5）：按目标平台校验成片的时长 / 分辨率 / 码率。"""
+    return await svc.publish_spec(db, project_id, platform)
 
 
 @router.get("/{project_id}/export-checks")

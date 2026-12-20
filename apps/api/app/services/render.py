@@ -522,6 +522,63 @@ def probe_media_duration(path: Path) -> float:
         return 0.0
 
 
+# 常见的 CJK 字体路径（macOS / Linux）：封面标题叠加需要真实字体文件，ffmpeg 的默认字体
+# 不一定有中文字形。探测不到时标题叠加会报错（调用方决定降级为不加标题）。
+_CJK_FONT_CANDIDATES = (
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+)
+
+
+def find_cjk_font() -> Path | None:
+    """探测一个可用的中文字体文件（封面标题叠加用）。"""
+    settings = get_settings()
+    configured = getattr(settings, "cover_font_path", None)
+    for candidate in (configured, *(str(path) for path in _CJK_FONT_CANDIDATES)):
+        if candidate and Path(candidate).is_file():
+            return Path(candidate)
+    return None
+
+
+def overlay_cover_title(image_path: Path, title: str, out_path: Path) -> Path:
+    """在封面图底部叠加标题文字（PRD §5.8.5）。
+
+    drawtext 需要真实字体文件：探测不到中文字体时抛 RenderError（调用方降级为不加标题，
+    不阻塞封面生成）。文字带半透明底衬条，放在画面下方约 6% 处。
+    """
+    settings = get_settings()
+    font = find_cjk_font()
+    if font is None or not title.strip():
+        raise RenderError("没有可用的中文字体或标题为空，封面不加标题")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # drawtext 的文本需要转义特殊字符（: 与 \ 是滤镜语法）；字体路径带空格时用单引号包住。
+    safe = title.strip().replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+    font_arg = str(font).replace("'", "\\'")
+    command = [
+        settings.ffmpeg_bin,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(image_path.resolve()),
+        "-vf",
+        (
+            "drawbox=x=0:y=ih*0.82:w=iw:h=ih*0.18:color=black@0.55:t=fill,"
+            f"drawtext=fontfile='{font_arg}':text='{safe}':fontcolor=white:fontsize=h/14:"
+            "x=(w-text_w)/2:y=h*0.82+(h*0.18-text_h)/2"
+        ),
+        "-q:v",
+        "3",
+        str(out_path.resolve()),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    if result.returncode != 0 or not out_path.exists():
+        raise RenderError(f"封面标题叠加失败：\n{result.stderr[-400:]}")
+
+
 def probe_video(path: Path) -> dict:
     settings = get_settings()
     result = subprocess.run(

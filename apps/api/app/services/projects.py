@@ -27,6 +27,7 @@ from app.core.brief import (
 from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
 from app.core.music import normalize_music
 from app.core.plan import apply_transition, normalize_plan
+from app.core.publish import banned_word_hits
 from app.models import Asset, ContentTemplate, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
     BriefExtractRequest,
@@ -347,6 +348,20 @@ async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
     # 所以从原始请求对象上取模型；显式传 null 时仍是 None → 整体清空，恢复缺省渲染。
     if data.subtitle_style is not None:
         changes["subtitle_style"] = data.subtitle_style.to_storage()
+    # 发布文案（PRD §5.8.5）：AI 生成后用户可编辑；标签去 # 去空去重。
+    if data.publish_copy is not None:
+        copy_in = data.publish_copy
+        tags: list[str] = []
+        for tag in copy_in.hashtags:
+            cleaned = tag.lstrip("#").strip()[:20]
+            if cleaned and cleaned not in tags:
+                tags.append(cleaned)
+        changes["publish_copy"] = {
+            "title": copy_in.title.strip()[:60],
+            "description": copy_in.description.strip()[:400],
+            "hashtags": tags,
+            "warnings": banned_word_hits(" ".join([copy_in.title, copy_in.description])),
+        }
     # 背景音乐：规范化（钳制范围、丢掉缺省值），素材必须是这个项目已上传的音频。
     if data.music is not None:
         settings_music = normalize_music(data.music.model_dump())
@@ -530,6 +545,7 @@ async def duplicate_project(db, project_id: str) -> Project:
         subtitle_style=copy.deepcopy(source.subtitle_style),
         music=copy.deepcopy(source.music),
         template_key=source.template_key,
+        publish_copy=copy.deepcopy(source.publish_copy),
         settings=copy.deepcopy(source.settings),
         cover_key=source.cover_key,
         duration=source.duration,
@@ -651,6 +667,107 @@ async def resolve_template(db, template_key: str | None) -> dict | None:
         "structure": list(spec.structure),
         "hook": spec.hook,
         "hint": spec.hint,
+    }
+
+
+async def generate_publish_copy(db, project_id: str) -> Project:
+    """AI 生成发布文案（PRD §5.8.5）：标题、正文与话题标签，存到项目上供编辑。"""
+    project = await get_project(db, project_id, with_shots=True)
+    if project.status != "exported":
+        raise ValueError("还没有导出过的项目不生成发布文案；先导出成片")
+    director = Director(get_llm())
+    shots = sorted(project.shots, key=lambda item: item.order_index)
+    copy = await director.publish_copy(
+        topic=project.topic,
+        plan=project.plan or {},
+        narrations=[shot.narration for shot in shots],
+    )
+    copy["warnings"] = banned_word_hits(" ".join([copy["title"], copy["description"]]))
+    project.publish_copy = copy
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def set_project_cover(db, project_id: str, *, at: float, title: str | None) -> Project:
+    """从最后一次成功导出的成片取任意一帧做封面，可叠加标题（PRD §5.8.5）。"""
+    import uuid as uuid_module
+
+    project = await get_project(db, project_id)
+    job = await db.scalar(
+        select(RenderJob)
+        .where(RenderJob.project_id == project.id, RenderJob.status == "succeeded")
+        .order_by(RenderJob.created_at.desc())
+    )
+    if job is None or not job.output_key:
+        raise ValueError("还没有成功导出的成片，无法选封面；请先导出 MP4")
+    local = render_service.renders_root() / "projects" / project.id / f"{job.id}.mp4"
+    if not local.exists():
+        # 本地缓存被清理过：从对象存储取回。
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(get_storage().get_bytes(job.output_key))
+    frame = render_service.extract_cover(
+        local, local.with_suffix(f".frame-{uuid_module.uuid4().hex[:6]}.jpg"), at=at
+    )
+    if title and title.strip():
+        try:
+            render_service.overlay_cover_title(frame, title.strip()[:40], frame)
+        except render_service.RenderError as error:
+            logger.warning("封面标题叠加降级为不加标题：%s", error)
+    cover_key = f"covers/{project.id}/{uuid_module.uuid4().hex}.jpg"
+    get_storage().put_file(cover_key, frame, content_type="image/jpeg")
+    project.cover_key = cover_key
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def publish_spec(db, project_id: str, platform: str) -> dict:
+    """发布规格检查（PRD §5.8.5）：按目标平台校验最后一次成片的时长 / 分辨率 / 码率。"""
+    import tempfile
+
+    project = await get_project(db, project_id)
+    job = await db.scalar(
+        select(RenderJob)
+        .where(RenderJob.project_id == project.id, RenderJob.status == "succeeded")
+        .order_by(RenderJob.created_at.desc())
+    )
+    if job is None or not job.output_key:
+        raise ValueError("还没有成功导出的成片；请先导出 MP4")
+    local = render_service.renders_root() / "projects" / project.id / f"{job.id}.mp4"
+    if not local.exists():
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "final.mp4"
+            local.write_bytes(get_storage().get_bytes(job.output_key))
+            probe = render_service.probe_video(local)
+    else:
+        probe = render_service.probe_video(local)
+    duration = float((probe.get("format") or {}).get("duration") or 0)
+    width = height = 0
+    for stream in probe.get("streams") or []:
+        if stream.get("codec_type") == "video":
+            width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+            break
+    bit_rate = (probe.get("format") or {}).get("bit_rate")
+    bitrate_mbps = float(bit_rate) / 1_000_000 if bit_rate else None
+    from app.core.publish import PLATFORM_SPECS, banned_word_hits, spec_check
+
+    spec = PLATFORM_SPECS.get(platform) or PLATFORM_SPECS["auto"]
+    problems = spec_check(
+        platform=spec.key, duration=duration, width=width, height=height, bitrate_mbps=bitrate_mbps
+    )
+    copy = project.publish_copy or {}
+    return {
+        "platform": spec.key,
+        "label": spec.label,
+        "duration": duration,
+        "width": width,
+        "height": height,
+        "bitrateMbps": round(bitrate_mbps, 2) if bitrate_mbps is not None else None,
+        "problems": problems,
+        "copyWarnings": banned_word_hits(
+            " ".join([str(copy.get("title") or ""), str(copy.get("description") or "")])
+        ),
     }
 
 

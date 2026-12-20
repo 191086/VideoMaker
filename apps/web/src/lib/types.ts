@@ -167,6 +167,8 @@ export interface Project {
   music: MusicData | null;
   /** 建项目时选的内容模板（PRD §6）：内置 key 或 "custom:<id>"。 */
   template_key: string | null;
+  /** 发布文案（PRD §5.8.5）：AI 生成后可编辑；warnings 是极限词提醒。 */
+  publish_copy: { title: string; description: string; hashtags: string[]; warnings?: string[] } | null;
   duration: number;
   aspect_ratio: string;
   /** 封面图的相对地址（相对 API 根），经 api.mediaUrl 解析；没有封面时为 null。 */

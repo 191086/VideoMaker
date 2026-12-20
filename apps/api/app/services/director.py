@@ -330,6 +330,24 @@ class Director:
             name = brief["topic"]
         return brief, origins, name
 
+    async def publish_copy(self, *, topic: str, plan: dict, narrations: list[str]) -> dict:
+        """生成发布文案（PRD §5.8.5）：平台标题、正文与话题标签建议。"""
+        payload = {
+            "topic": topic,
+            "plan": plan,
+            "narrations": [text[:400] for text in narrations if text.strip()][:12],
+        }
+        raw = await self.llm.complete_json(
+            task="publish_copy", system=prompts.PUBLISH_COPY_SYSTEM, payload=payload
+        )
+        title = " ".join(str(raw.get("title") or "").split())[:40]
+        description = str(raw.get("description") or "").strip()[:300]
+        hashtags = [str(tag).lstrip("#").strip()[:20] for tag in raw.get("hashtags") or []]
+        hashtags = [tag for tag in hashtags if tag][:6]
+        if not title:
+            raise LLMParseError("发布文案缺少有效的 title")
+        return {"title": title, "description": description, "hashtags": hashtags}
+
     async def import_script(self, content: str, *, topic: str, target_duration: int) -> list[dict]:
         """把用户已有的视频脚本整理成结构化分镜：忠于原文，只做切分与补全画面建议。"""
         payload = {

@@ -170,6 +170,7 @@ class ProjectUpdate(BaseModel):
     subtitle_style: SubtitleStyleIn | None = None
     music: MusicIn | None = None
     template_key: str | None = Field(default=None, max_length=160)
+    publish_copy: PublishCopyIn | None = None
     plan: PlanIn | None = None
     brief: BriefIn | None = None
     origins: BriefOrigins | None = None
@@ -254,6 +255,7 @@ class ProjectOut(_ORM):
     subtitle_style: dict | None
     music: dict | None
     template_key: str | None
+    publish_copy: dict | None
     duration: float
     aspect_ratio: str
     cover_url: str | None
@@ -432,6 +434,21 @@ class TemplateOut(BaseModel):
 
 class SaveTemplateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=60)
+
+
+class CoverRequest(BaseModel):
+    """从最后一次成片选帧做封面（PRD §5.8.5）；title 可选，叠加在封面底部。"""
+
+    time: float = Field(ge=0)
+    title: str | None = Field(default=None, max_length=40)
+
+
+class PublishCopyIn(BaseModel):
+    """发布文案的编辑保存（PRD §5.8.5）。"""
+
+    title: str = Field(min_length=1, max_length=60)
+    description: str = Field(default="", max_length=400)
+    hashtags: list[str] = Field(default_factory=list, max_length=6)
 
 
 class TTSRequest(BaseModel):

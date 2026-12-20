@@ -25,6 +25,18 @@ export type ShotUpdateBody = Partial<
   history_label?: string;
 };
 
+/** 发布规格检查的结果（PRD §5.8.5）：按目标平台校验成片，problems 为空即通过。 */
+export interface PublishSpecResult {
+  platform: string;
+  label: string;
+  duration: number;
+  width: number;
+  height: number;
+  bitrateMbps: number | null;
+  problems: { code: string; message: string }[];
+  copyWarnings: string[];
+}
+
 /** 导出前检查的一条结果（PRD §5.8.4）：error 建议先修、warning 自行取舍。 */
 export interface ExportCheckIssue {
   level: "error" | "warning";
@@ -120,7 +132,7 @@ export const api = {
   updateProject: (
     id: string,
     body: Partial<
-      Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "subtitle_style" | "music" | "plan" | "brief" | "origins">
+      Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "subtitle_style" | "music" | "publish_copy" | "plan" | "brief" | "origins">
     >,
   ) => request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
   // 从一段输入里提取创作要求：explicit 是用户已经填好的字段，AI 不覆盖它们。
@@ -147,6 +159,15 @@ export const api = {
     request<{ issues: ExportCheckIssue[]; errors: number }>(`/api/projects/${id}/export-checks`),
   /** 单独渲染一个分镜成 MP4（PRD §5.8.2 场景预览）；产物按内容哈希缓存。 */
   renderShot: (id: string) => request<{ url: string; cached: boolean }>(`/api/shots/${id}/render`, { method: "POST" }),
+  /** 从最后一次成片选帧做封面，可叠加标题（PRD §5.8.5）。 */
+  setCover: (id: string, body: { time: number; title?: string }) =>
+    request<Project>(`/api/projects/${id}/cover`, json(body)),
+  /** AI 生成发布文案（标题 / 正文 / 话题标签），存到项目上供编辑。 */
+  generatePublishCopy: (id: string) =>
+    request<Project>(`/api/projects/${id}/publish-copy`, { method: "POST" }),
+  /** 发布规格检查：按目标平台校验成片的时长 / 分辨率 / 码率。 */
+  publishSpec: (id: string, platform: string) =>
+    request<PublishSpecResult>(`/api/projects/${id}/publish-spec?platform=${platform}`),
 
   addShot: (projectId: string, body: { after_shot_id?: string | null }) =>
     request<Shot>(`/api/projects/${projectId}/shots`, { ...json(body), method: "POST" }),

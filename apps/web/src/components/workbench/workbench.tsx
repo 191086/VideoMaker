@@ -39,6 +39,7 @@ import { Shell, SidebarMenuButton } from "@/components/shell";
 import { AssetsPanel, type AssetUpload } from "./assets-panel";
 import { MusicDialog } from "./music-dialog";
 import { ExportChecksDialog } from "./export-checks-dialog";
+import { PublishPanel } from "./publish-panel";
 import { PlanDialog, PlanSummary } from "./plan-dialog";
 import { SplitShotDialog } from "./split-shot-dialog";
 import { Inspector, type ShotActions } from "./inspector";
@@ -56,7 +57,7 @@ type ShotPatch = Partial<
 type SaveState = "idle" | "saving" | "saved" | "error";
 
 /** 左栏在分镜列表、素材面板与策划摘要之间切换。 */
-type SidebarTab = "shots" | "assets" | "plan";
+type SidebarTab = "shots" | "assets" | "plan" | "publish";
 
 /** 操作历史里的说明：按这次改动涉及的字段给出可读的名字。 */
 const LAYOUT_LABELS: Record<string, string> = {
@@ -1003,6 +1004,7 @@ export function Workbench({ projectId }: { projectId: string }) {
                   ["shots", "分镜"],
                   ["assets", "素材"],
                   ["plan", "策划"],
+                  ["publish", "发布"],
                 ] as const
               ).map(([value, label]) => (
                 <button
@@ -1049,6 +1051,8 @@ export function Workbench({ projectId }: { projectId: string }) {
                   onDelete={(asset) => void deleteAsset(asset)}
                   disabled={!!busy}
                 />
+              ) : sidebarTab === "publish" ? (
+                <PublishPanel project={project} onError={(message) => setError(String(message))} />
               ) : (
                 <PlanSummary
                   project={project}

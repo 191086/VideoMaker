@@ -1100,3 +1100,49 @@ async def test_project_copies_keep_the_template_key(client: AsyncClient, project
     duplicate = await client.post(f"/api/projects/{project['id']}/duplicate")
     assert duplicate.status_code == 201
     assert duplicate.json()["template_key"] == "comparison"
+
+
+async def test_publish_assist_validates_export_state_and_copies(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    """发布辅助（PRD §5.8.5）：文案生成与规格检查都要求先导出；文案可编辑并带极限词提醒。
+
+    真实的封面抽帧与 ffprobe 探测不真跑（测试不碰 FFmpeg），由 acceptance 验收。
+    """
+    from app.models import Project
+
+    # 未导出：三个端点都拒绝。
+    cover = await client.post(f"/api/projects/{project['id']}/cover", json={"time": 1})
+    assert cover.status_code == 400
+    copy = await client.post(f"/api/projects/{project['id']}/publish-copy")
+    assert copy.status_code == 400
+    spec = await client.get(f"/api/projects/{project['id']}/publish-spec?platform=douyin")
+    assert spec.status_code == 400
+
+    # 标记为已导出（不真跑渲染）：文案生成走 Mock 导演，输出确定性结果并带极限词提醒。
+    project_row = (
+        await db.execute(select(Project).where(Project.id == project["id"]))
+    ).scalar_one()
+    project_row.status = "exported"
+    await db.commit()
+    generated = await client.post(f"/api/projects/{project['id']}/publish-copy")
+    assert generated.status_code == 200, generated.text
+    body = generated.json()
+    assert body["publish_copy"]["title"] and body["publish_copy"]["hashtags"]
+    assert isinstance(body["publish_copy"]["warnings"], list)
+
+    # 用户编辑保存：标签去 # 去重；极限词再次提醒。
+    edited = await client.patch(
+        f"/api/projects/{project['id']}",
+        json={
+            "publish_copy": {
+                "title": "全网最好的 GAE 讲解",
+                "description": "",
+                "hashtags": ["#机器学习", "机器学习", ""],
+            }
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    stored = edited.json()["publish_copy"]
+    assert stored["hashtags"] == ["机器学习"]
+    assert "最好" in stored["warnings"]

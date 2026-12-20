@@ -51,6 +51,8 @@ class Settings(BaseSettings):
 
     # 渲染
     render_app_dir: str = str(_REPO_ROOT / "apps" / "render")
+    # 封面标题叠加用的中文字体（留空自动探测常见路径）。
+    cover_font_path: str = ""
     renders_dir: str = str(_REPO_ROOT / "renders")
     pnpm_bin: str = "pnpm"
     ffmpeg_bin: str = "ffmpeg"

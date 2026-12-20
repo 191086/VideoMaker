@@ -894,6 +894,21 @@ class MockLLMClient:
                 payload.get("canvas"),
             )
 
+        if task == "publish_copy":
+            plan = payload.get("plan") or {}
+            topic = str(payload.get("topic", "算法主题"))
+            hook = str(plan.get("hook") or "如果损失是一个山谷，该往哪走？")
+            question = hook.split("？")[0].split("。")[0][:24]
+            return {
+                "title": f"{question}？一个视频讲清楚{topic}",
+                "description": (
+                    f"这条视频用动画讲清楚{topic}：先看一个直观的例子，"
+                    "再解释核心公式与直觉，最后给出实践建议。"
+                    "适合正在学习机器学习与深度学习的你。"
+                ),
+                "hashtags": ["机器学习", "深度学习", "算法", topic[:12], "人工智能"],
+            }
+
         if task == "edit":
             return _mock_edit(payload["scene"], str(payload.get("instruction", "")))
 

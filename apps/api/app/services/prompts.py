@@ -109,6 +109,19 @@ SCRIPT_SYSTEM = (
     "- 技术细节必须正确：公式、变量含义、计算顺序不能出错。"
 )
 
+PUBLISH_COPY_SYSTEM = (
+    ROLE
+    + "\n\n任务：根据视频的策划（plan）与全部旁白（narrations）生成发布到抖音等平台所需的文案。\n"
+    '输出结构：{"title": string, "description": string, "hashtags": string[]}\n'
+    "要求：\n"
+    "- title：平台标题（≤ 30 字），带钩子（问题或反常识），不剧透结论；\n"
+    "- description：发布正文（80~150 字），概括这条视频能让人学到什么，口语化；\n"
+    "- hashtags：3~6 个话题标签（不带 # 号，按平台习惯写成词条，如「机器学习」「GAE」）；\n"
+    "- 避免平台违规词与极限词（最好、第一、国家级、百分百这类），不要夸大功效；\n"
+    "- 内容以 plan 与 narrations 为准，不要编造视频里没有的知识点。\n"
+    "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
+)
+
 SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），用于渲染为算法讲解动画。画幅随项目而定（竖屏或横屏），画布、安全区与分区以 payload.frame_guide 为准。
 
 硬性规则：
