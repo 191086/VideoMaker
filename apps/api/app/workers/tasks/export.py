@@ -17,7 +17,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.transitions import plan_transitions
 from app.db.session import SessionLocal
-from app.models import Asset
+from app.models import Asset, RenderJob
 from app.services import metrics as metrics_service
 from app.services import projects as svc
 from app.services import render as render_service
@@ -26,6 +26,68 @@ from app.services.storage import get_storage
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+
+# 进度刻度：片段渲染阶段占 0 → 0.95，拼接转场 0.96，响度 / 上传收尾 1.0。
+_SEGMENT_PROGRESS_CAP = 0.95
+
+
+class _Aborted(Exception):
+    """前一项渲染失败后，排队任务跳过渲染的内部信号（统一取消时被吞掉）。"""
+
+
+async def render_pending(
+    pending: list,
+    *,
+    job_id: str,
+    parallel: int,
+    base_progress: float,
+    session_factory=SessionLocal,
+) -> None:
+    """有界并行渲染缓存未命中的片段，按独立 session 汇报进度。
+
+    每个渲染任务结束后用自己新建的 session 读改任务行：并行任务共用外层 AsyncSession
+    会交错提交同一事务（审查 M8）。gather 任何一项失败时统一取消并等完其余任务再抛出，
+    不留后台任务写库；进度公式是 起点 + 已完成数 × 每片段刻度（此前按 parallel 均摊，
+    完成总数算出来不对）。
+    """
+    semaphore = asyncio.Semaphore(max(1, parallel))
+    rendered = 0
+    aborted = False
+    step = max(0.0, (_SEGMENT_PROGRESS_CAP - base_progress)) / len(pending)
+
+    async def render_one(item) -> None:
+        nonlocal rendered, aborted
+        shot, props, segment = item
+        async with semaphore:
+            # 前一项失败后不再启动新的渲染：aborted 在信号量释放（__aexit__）之前置位，
+            # 已经排队的任务拿到信号量时会看到它，不会「取消竞争」里多渲染一个片段。
+            if aborted:
+                raise _Aborted
+            try:
+                await asyncio.to_thread(render_service.render_scene, props, segment)
+            except BaseException:
+                aborted = True
+                raise
+        rendered += 1
+        count, progress = (
+            rendered,
+            min(_SEGMENT_PROGRESS_CAP, round(base_progress + rendered * step, 3)),
+        )
+        async with session_factory() as session:
+            row = await session.get(RenderJob, job_id)
+            if row is not None:
+                row.current_step = f"渲染分镜 {count}/{len(pending)} 完成"
+                row.progress = progress
+                await session.commit()
+
+    tasks = [asyncio.ensure_future(render_one(item)) for item in pending]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 async def _music_plan(db, project, final_local):
@@ -121,24 +183,15 @@ async def _export(db, job) -> tuple[str, Path]:
     # 渲染性能（PRD §12）：需要真正渲染的片段按有界并行跑（Remotion 每镜一个进程，
     # 进程数由 render_parallel 限制，进程内部还有 render_concurrency 路分片）。静态资源
     # 同步按文件 key 落盘（不同镜不同名、同名同内容），并行写没有冲突；AsyncSession
-    # 不进线程——进度汇报在 await 点回到事件循环再写库。
+    # 不进线程、也不跨并发任务共用——每个任务用独立 session 写进度。
     if pending:
         parallel = max(1, min(get_settings().render_parallel, len(pending)))
-        semaphore = asyncio.Semaphore(parallel)
-        rendered = 0
-        progress_span = 0.95 * len(pending) / total
-
-        async def render_one(shot, props, segment):
-            nonlocal rendered
-            async with semaphore:
-                await asyncio.to_thread(render_service.render_scene, props, segment)
-                rendered += 1
-                job.current_step = f"渲染分镜 {rendered}/{len(pending)} 完成"
-                job.progress = round(min(0.95, job.progress + progress_span / parallel), 3)
-                await db.commit()
-
-        await asyncio.gather(
-            *(render_one(shot, props, segment) for shot, props, segment in pending)
+        base_progress = float(job.progress or 0.0)
+        await render_pending(
+            pending,
+            job_id=job.id,
+            parallel=parallel,
+            base_progress=base_progress,
         )
 
     # 每镜的入场转场（脚本给在 Shot.transition、写进 scene.transition）在拼接时合成；
