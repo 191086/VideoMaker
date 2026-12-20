@@ -54,6 +54,10 @@ ELEMENT_CATALOG: dict[str, dict] = {
         "desc": "矩阵 / Tensor：stack 把它叠成几层来表现张量的一个维度，shape 标注各维大小。",
         "props": "values:[[number]]、stack(1~6，默认 1)、shape:[int](如 [2,3,4])、label、bracketColor",
     },
+    "feature_map": {
+        "desc": "特征图 / 权重矩阵（PRD §5.3.3~5.3.4）：0~1 网格按值深浅着色，表达 Feature Map、Attention 权重、IoU / 置信度矩阵。focus 高亮窗口（卷积核位置）可被 track 经 focus.row / focus.col 驱动滑动。",
+        "props": "values:[[0~1]]（每行等长，≤16×16）、focus:{row, col, rows, cols}、focusColor、showValues(小网格才开)、label、fill(底色令牌)",
+    },
     "image": {
         "desc": "图片：媒体库引用 media://key，或绝对 URL。可在图上加标注框 / 点标记与说明文字，并让它们随讲解逐条出现。",
         "props": (

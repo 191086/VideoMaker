@@ -907,3 +907,65 @@ const trackDot = {
     }),
   });
 }
+
+// 特征图组件（PRD §5.3.3~5.3.4）：0~1 网格深浅着色 + 卷积核高亮窗口 + 数值标注。
+{
+  const name = "feature_map";
+  const values = [
+    [0.05, 0.35, 0.55, 0.9, 0.2],
+    [0.4, 0.75, 0.15, 0.6, 0.3],
+    [0.85, 0.25, 0.5, 0.45, 0.7],
+    [0.3, 0.6, 0.95, 0.1, 0.55],
+    [0.65, 0.2, 0.4, 0.8, 0.35],
+  ];
+  scenes.push({
+    name,
+    frame: 60,
+    scene: base(name, {
+      elements: [
+        title("Feature Map 与卷积核窗口"),
+        {
+          id: "fm_in",
+          type: "feature_map",
+          props: {
+            x: 100,
+            y: 430,
+            width: 560,
+            height: 560,
+            values,
+            focus: { row: 1, col: 1, rows: 2, cols: 2 },
+            showValues: true,
+            label: "输入特征图",
+          },
+        },
+        {
+          id: "fm_out",
+          type: "feature_map",
+          props: {
+            x: 700,
+            y: 470,
+            width: 280,
+            height: 280,
+            values: [
+              [0.6, 0.8],
+              [0.45, 0.7],
+            ],
+            label: "输出",
+            fill: "warm",
+          },
+        },
+        {
+          id: "caption",
+          type: "text",
+          props: { x: 100, y: 1060, width: 880, height: 70, text: "滑动窗口在输入上做卷积，输出更小的特征图", fontSize: 40, align: "center", color: "muted" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "fm_in", start: 0.2, end: 1.6 },
+        { type: "draw", target: "fm_out", start: 1, end: 2 },
+        { type: "fade_in", target: "caption", start: 1.6, end: 2.2, easing: "ease_out" },
+      ],
+    }),
+  });
+}

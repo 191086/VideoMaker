@@ -152,3 +152,44 @@ test("applyMotionOverrides：同一元素同一属性按 start 顺序后者覆�
   assert.equal(applyMotionOverrides(elements, animations, 3)[0].props.x, 200);
   assert.equal(applyMotionOverrides(elements, animations, 5)[0].props.x, 300);
 });
+
+test("applyMotionOverrides：track 的点路径驱动嵌套属性（卷积核窗口滑动）", () => {
+  const element = {
+    id: "fm",
+    type: "feature_map",
+    props: {
+      x: 100,
+      y: 300,
+      width: 400,
+      height: 400,
+      values: [
+        [0.1, 0.2, 0.3],
+        [0.4, 0.5, 0.6],
+        [0.7, 0.8, 0.9],
+      ],
+      focus: { row: 0, col: 0, rows: 2, cols: 2 },
+    },
+  } as unknown as SceneElement;
+  const animations: SceneAnimation[] = [
+    {
+      type: "track",
+      target: "fm",
+      start: 0,
+      end: 2,
+      from: 0,
+      to: 1,
+      easing: "linear",
+      driven: [
+        { element: "fm", prop: "focus.row", from: 0, to: 1 },
+        { element: "fm", prop: "focus.col", from: 0, to: 1 },
+      ],
+    },
+  ];
+  const mid = applyMotionOverrides([element], animations, 1)[0];
+  // 嵌套对象被替换成新对象，其它字段保持。
+  assert.deepEqual(mid.props.focus, { row: 0.5, col: 0.5, rows: 2, cols: 2 });
+  assert.equal(mid.props.values, element.props.values, "未被触碰的属性保持引用");
+  // 全景结束：窗口停在 (1,1)。
+  const end = applyMotionOverrides([element], animations, 5)[0];
+  assert.deepEqual(end.props.focus, { row: 1, col: 1, rows: 2, cols: 2 });
+});

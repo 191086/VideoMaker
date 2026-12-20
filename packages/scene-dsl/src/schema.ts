@@ -165,6 +165,28 @@ export const ELEMENT_PROP_SCHEMAS = {
     shape: z.array(z.number().int().positive()).min(1).max(4).optional(),
   }),
   /**
+   * 特征图 / 权重矩阵（PRD §5.3.3~5.3.4）：二维数值网格按值深浅着色，表达 Feature Map、
+   * Attention 权重、IoU / 置信度矩阵等。focus 是高亮窗口（卷积核位置），可被 track 经
+   * "focus.row" / "focus.col" 驱动做窗口滑动。
+   */
+  feature_map: baseProps.extend({
+    /** 0~1 的二维网格（每行等长，≤ 16×16）。 */
+    values: z.array(z.array(num.min(0).max(1))).min(1),
+    /** 高亮窗口：起点 [row, col] 与大小 rows×cols，必须在网格内。 */
+    focus: z
+      .object({
+        row: z.number().int().min(0),
+        col: z.number().int().min(0),
+        rows: z.number().int().min(1),
+        cols: z.number().int().min(1),
+      })
+      .optional(),
+    /** 窗口描边色：设计令牌名或 #RRGGBB；缺省用强调色。 */
+    focusColor: color.optional(),
+    /** 在格子里显示数值文本（格子太小时会自动省略）。 */
+    showValues: z.boolean().optional(),
+  }),
+  /**
    * 图片：`media://<对象 key>`（素材库上传的图片，由系统解析成预览地址或成片静态文件）或绝对 URL。
    */
   image: baseProps.extend({
@@ -258,6 +280,7 @@ export const elementSchema = z.discriminatedUnion("type", [
   z.object({ id: z.string().min(1), type: z.literal("bar_chart"), props: ELEMENT_PROP_SCHEMAS.bar_chart.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("line_chart"), props: ELEMENT_PROP_SCHEMAS.line_chart.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("matrix"), props: ELEMENT_PROP_SCHEMAS.matrix.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("feature_map"), props: ELEMENT_PROP_SCHEMAS.feature_map.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("image"), props: ELEMENT_PROP_SCHEMAS.image.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("video"), props: ELEMENT_PROP_SCHEMAS.video.loose() }),
 ]);
@@ -629,6 +652,26 @@ export const sceneSchema = z
               });
             }
           }
+        }
+      }
+      if (el.type === "feature_map") {
+        const { values, focus } = el.props;
+        const width = values[0]?.length ?? 0;
+        for (const [r, row] of values.entries()) {
+          if (row.length !== width) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["elements", i, "props", "values", r],
+              message: `feature_map 每行长度必须一致（第 0 行 ${width} 列，第 ${r} 行 ${row.length} 列）`,
+            });
+          }
+        }
+        if (focus && (focus.row + focus.rows > values.length || focus.col + focus.cols > width)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["elements", i, "props", "focus"],
+            message: `feature_map 的 focus 窗口超出了网格（${values.length} 行 × ${width} 列）`,
+          });
         }
       }
     }

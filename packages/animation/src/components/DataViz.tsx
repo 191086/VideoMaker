@@ -279,3 +279,88 @@ export const Matrix: ElementComponent<"matrix"> = ({ element, state, tokens }) =
     </g>
   );
 };
+
+/**
+ * 特征图 / 权重矩阵组件（DSL type: `feature_map`，PRD §5.3.3~5.3.4）。
+ * 二维 0~1 网格按值深浅着色（强调色随项目配色切换），表达 Feature Map、Attention 权重、
+ * IoU / 置信度矩阵；focus 是高亮窗口（卷积核位置），track 驱动 "focus.row"/"focus.col"
+ * 即可让窗口在网格上滑动。
+ */
+export const FeatureMap: ElementComponent<"feature_map"> = ({ element, state, tokens }) => {
+  const { props } = element;
+  const rows = props.values.length;
+  const cols = Math.max(...props.values.map((row) => row.length), 1);
+  const gap = tokens.space.cellGap / 2;
+  const cell = Math.max(
+    0,
+    Math.min((props.width - gap * (cols - 1)) / cols, (props.height - gap * (rows - 1)) / rows),
+  );
+  const gridW = cell * cols + gap * (cols - 1);
+  const gridH = cell * rows + gap * (rows - 1);
+  const offsetX = (props.width - gridW) / 2;
+  const offsetY = (props.height - gridH) / 2;
+  const fill = props.fill ?? tokens.color.primary;
+  const showValues = props.showValues === true && cell >= tokens.type.cellMin * 1.4;
+  const valueFont = Math.max(tokens.type.cellMin, Math.min(tokens.type.caption, cell * 0.34));
+
+  const focus = props.focus;
+  const focusColor = props.focusColor ?? tokens.color.accent;
+
+  return (
+    <g opacity={0.35 + state.draw * 0.65}>
+      {props.values.map((row, r) =>
+        row.map((value, c) => (
+          <g key={`${r}-${c}`}>
+            <rect
+              x={offsetX + c * (cell + gap)}
+              y={offsetY + r * (cell + gap)}
+              width={cell}
+              height={cell}
+              rx={tokens.radius.box}
+              fill={fill}
+              // 深色背景上低值格子也要可辨：透明度有 0.12 的下限，其余按值线性加深。
+              fillOpacity={0.12 + 0.88 * clamp01(value)}
+              stroke={tokens.color.border}
+              strokeWidth={tokens.stroke.fine}
+            />
+            {showValues ? (
+              <text
+                x={offsetX + c * (cell + gap) + cell / 2}
+                y={offsetY + r * (cell + gap) + cell / 2 + valueFont * 0.35}
+                fontSize={valueFont}
+                fill={tokens.color.text}
+                fontFamily={tokens.font.sans}
+                textAnchor="middle"
+              >
+                {formatNumber(value)}
+              </text>
+            ) : null}
+          </g>
+        )),
+      )}
+      {focus ? (
+        <rect
+          x={offsetX + focus.col * (cell + gap) - tokens.stroke.medium}
+          y={offsetY + focus.row * (cell + gap) - tokens.stroke.medium}
+          width={focus.cols * (cell + gap) - gap + tokens.stroke.medium * 2}
+          height={focus.rows * (cell + gap) - gap + tokens.stroke.medium * 2}
+          rx={tokens.radius.box}
+          fill="none"
+          stroke={focusColor}
+          strokeWidth={tokens.stroke.medium}
+        />
+      ) : null}
+      {props.label ? (
+        <text
+          x={offsetX}
+          y={-tokens.space.labelMd}
+          fontSize={tokens.type.body}
+          fill={props.color ?? tokens.color.label}
+          fontFamily={tokens.font.sans}
+        >
+          {props.label}
+        </text>
+      ) : null}
+    </g>
+  );
+};

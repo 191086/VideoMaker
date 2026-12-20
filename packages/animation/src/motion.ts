@@ -141,7 +141,7 @@ export function applyMotionOverrides<E extends SceneElement>(
     .map((element) => {
       const patch = overrides.get(element.id);
       if (!patch || patch.size === 0) return element;
-      return { ...element, props: { ...element.props, ...Object.fromEntries(patch) } } as E;
+      return { ...element, props: applyPatch(element.props, patch) } as E;
     });
 }
 
@@ -157,4 +157,35 @@ function setValue(
     overrides.set(elementId, patch);
   }
   patch.set(prop, value);
+}
+
+/**
+ * 把 patch 应用到 props：键里的点表示嵌套路径（track 驱动 "focus.row" 滑动卷积核窗口）。
+ * 每帧为被触碰的嵌套对象建新对象，不被触碰的引用保持不变。
+ */
+function applyPatch(props: Record<string, unknown>, patch: Map<string, unknown>): Record<string, unknown> {
+  let result = props;
+  for (const [key, value] of patch) {
+    const path = key.split(".");
+    if (path.length === 1) {
+      if (result === props) result = { ...props };
+      result[path[0]] = value;
+      continue;
+    }
+    const [head, ...rest] = path;
+    const base = (result === props ? { ...props } : result) as Record<string, unknown>;
+    base[head] = deepSet(base[head], rest, value);
+    result = base;
+  }
+  return result;
+}
+
+function deepSet(value: unknown, path: string[], next: unknown): unknown {
+  if (path.length === 0) return next;
+  const source = typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+  const clone = { ...source };
+  clone[path[0]] = deepSet(clone[path[0]], path.slice(1), next);
+  return clone;
 }

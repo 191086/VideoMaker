@@ -895,7 +895,16 @@ _EXEMPT_OVERLAP = {
     "bar_chart",
     "line_chart",
 }
-_CONTAINER_TYPES = {"shape", "bounding_box", "image", "video", "bar_chart", "line_chart", "matrix"}
+_CONTAINER_TYPES = {
+    "shape",
+    "bounding_box",
+    "image",
+    "video",
+    "bar_chart",
+    "line_chart",
+    "matrix",
+    "feature_map",
+}
 
 
 def _box(element: dict[str, Any]) -> tuple[float, float, float, float]:

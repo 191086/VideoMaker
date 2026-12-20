@@ -42,7 +42,7 @@ SCRIPT_IMPORT_SYSTEM = (
     "key_message 一句话；duration 按旁白字数估算（每秒约 4 个汉字，6~15 秒）；"
     "components 从可用元素类型里挑；transition 第一个镜头用 fade，其余按内容选；\n"
     "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, "
-    "flowchart, bar_chart, line_chart, matrix, image。"
+    "flowchart, bar_chart, line_chart, matrix, feature_map, image。"
 )
 
 PLAN_OUTPUT = (
@@ -103,7 +103,7 @@ SCRIPT_SYSTEM = (
     "关键画面出现后留出静默的节拍，让观众看清。\n"
     "- 按策划拍：hook 决定开场（前 3 秒按它抛出问题或反直觉现象），core_points 与 outline 决定镜头的顺序与取舍，"
     "visual_suggestions 里提到的画面要用上；结尾 1 个镜头小结。\n"
-    "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, line_chart, matrix, image。\n"
+    "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, line_chart, matrix, feature_map, image。\n"
     "- 镜头总时长应接近 target_duration。payload 里若有 brief（创作要求）与 source（用户最初的输入），"
     "内容重点、表达方式以 brief 为准，事实、公式与代码以 source 为准。\n"
     "- 技术细节必须正确：公式、变量含义、计算顺序不能出错。"

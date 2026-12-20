@@ -204,6 +204,24 @@ class MatrixProps(BoxProps):
     )
 
 
+class FeatureMapFocus(_Base):
+    """feature_map 的高亮窗口（卷积核位置）：可被 track 经 focus.row / focus.col 驱动。"""
+
+    row: int = Field(ge=0)
+    col: int = Field(ge=0)
+    rows: int = Field(ge=1)
+    cols: int = Field(ge=1)
+
+
+class FeatureMapProps(BoxProps):
+    """特征图 / 权重矩阵（PRD §5.3.3~5.3.4）：0~1 网格按值深浅着色。"""
+
+    values: list[list[Annotated[float, Field(ge=0, le=1)]]] = Field(min_length=1)
+    focus: FeatureMapFocus | None = None
+    focus_color: ColorValue | None = Field(default=None, alias="focusColor")
+    show_values: bool | None = Field(default=None, alias="showValues")
+
+
 class ImageAnnotation(_Base):
     """图上的标注：位置与大小都按「图片实际显示的画面」的相对比例（0~1，左上角为原点）。"""
 
@@ -282,6 +300,7 @@ ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {
     "bar_chart": BarChartProps,
     "line_chart": LineChartProps,
     "matrix": MatrixProps,
+    "feature_map": FeatureMapProps,
     "image": ImageProps,
     "video": VideoProps,
 }
@@ -686,6 +705,30 @@ def _validate_cross(scene: SceneModel) -> list[SceneIssue]:
                                 f'流程图边引用了不存在的节点 "{edge.get(end_key)}"',
                             )
                         )
+        if el.type == "feature_map":
+            values = el.props.get("values") or []
+            width = len(values[0]) if values else 0
+            for r, row in enumerate(values):
+                if len(row) != width:
+                    issues.append(
+                        SceneIssue(
+                            f"elements[{i}].props.values[{r}]",
+                            "feature_map 每行长度必须一致"
+                            f"（第 0 行 {width} 列，第 {r} 行 {len(row)} 列）",
+                        )
+                    )
+            focus = el.props.get("focus")
+            if isinstance(focus, dict):
+                if (
+                    focus.get("row", 0) + focus.get("rows", 1) > len(values)
+                    or focus.get("col", 0) + focus.get("cols", 1) > width
+                ):
+                    issues.append(
+                        SceneIssue(
+                            f"elements[{i}].props.focus",
+                            f"feature_map 的 focus 窗口超出了网格（{len(values)} 行 × {width} 列）",
+                        )
+                    )
 
     for i, anim in enumerate(scene.animations):
         # camera 是场景级基元，target 固定 "camera"，不指向元素。
