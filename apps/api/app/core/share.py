@@ -3,8 +3,8 @@
 包的形态（version 1）：
 - project：创作元数据（策划 / 简报 / 样式 / 节拍 / 来源），不含运行时状态（id、状态、封面）；
 - shots：全部分镜的脚本字段 + 生成好的场景与字幕（导入后可直接预览与导出）；
-- assets：素材对象引用清单（key 不变——同一实例的导入直接命中对象存储；跨实例导入
-  会得到缺失清单，素材需要重新上传）；
+- assets：素材对象引用清单（导入时复制成新项目自己的对象并建 Asset 行——删除原项目
+  不会让导入断链；对象不在存储里的列进缺失清单，素材需要重新上传）；
 - template：自定义内容模板的完整定义（导入时重建，内置模板只带 key）。
 
 音频与配音产物不打包（导入后按旁白重新配音即可）；发布文案属于项目元数据一并带走。
@@ -98,18 +98,36 @@ def validate_package(package: Any) -> str:
     return str(package["kind"])
 
 
+def _is_number(value: Any) -> bool:
+    """数字（含 None 之外的 int/float）；bool 是 int 的子类，显式排除。"""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _validate_shot_item(item: Any, index: int) -> None:
     where = f"shots[{index}]"
     if not isinstance(item, dict):
         raise ValueError(f"{where} 必须是对象")
-    if not str(item.get("narration") or "").strip():
-        raise ValueError(f"{where}.narration 不能为空")
+    # 旁白允许为空（纯画面分镜是合法输入，ShotCreate 同口径），但必须是字符串。
+    narration = item.get("narration")
+    if narration is not None and not isinstance(narration, str):
+        raise ValueError(f"{where}.narration 必须是字符串")
+    title = item.get("title")
+    if title is not None and not isinstance(title, str):
+        raise ValueError(f"{where}.title 必须是字符串")
+    order_index = item.get("order_index")
+    if order_index is not None and (
+        isinstance(order_index, bool) or not isinstance(order_index, int)
+    ):
+        raise ValueError(f"{where}.order_index 必须是整数")
     duration = item.get("duration")
-    if duration is not None and not isinstance(duration, (int, float)):
+    if duration is not None and not _is_number(duration):
         raise ValueError(f"{where}.duration 必须是数字")
     transition = item.get("transition")
     if transition is not None and not isinstance(transition, str):
         raise ValueError(f"{where}.transition 必须是字符串")
+    components = item.get("components")
+    if components is not None and not isinstance(components, list):
+        raise ValueError(f"{where}.components 必须是数组")
     scene = item.get("scene")
     if scene is not None:
         # Scene DSL 校验（含布局物化与跨字段检查）：导入的场景必须可直接预览与导出。
@@ -141,7 +159,7 @@ def _validate_time_cues(cues: Any, where: str) -> None:
         if not isinstance(cue, dict):
             raise ValueError(f"{where}[{cue_index}] 必须是对象")
         start, end = cue.get("start"), cue.get("end")
-        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+        if not _is_number(start) or not _is_number(end):
             raise ValueError(f"{where}[{cue_index}].start/end 必须是数字")
         if not isinstance(cue.get("text"), str):
             raise ValueError(f"{where}[{cue_index}].text 必须是字符串")
@@ -155,6 +173,18 @@ def _validate_asset_item(item: Any, index: int) -> None:
         raise ValueError(f"{where}.key 必须是非空字符串")
     if item.get("kind") not in ("image", "video", "audio"):
         raise ValueError(f"{where}.kind 必须是 image / video / audio")
-    filename = item.get("filename")
-    if filename is not None and not isinstance(filename, str):
-        raise ValueError(f"{where}.filename 必须是字符串")
+    for field, kind in (
+        ("filename", "字符串"),
+        ("content_type", "字符串"),
+        ("aspect_ratio", "字符串"),
+        ("thumb_key", "字符串"),
+    ):
+        value = item.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{where}.{field} 必须是{kind}")
+    # 数值字段必须是数字：畸形值（dict / 字符串）在导入时会变成 DB DataError / TypeError，
+    # 这里统一拦成 400（审查二轮实测 size={} → TypeError、width="x" → DataError）。
+    for field in ("size", "width", "height", "duration"):
+        value = item.get(field)
+        if value is not None and not _is_number(value):
+            raise ValueError(f"{where}.{field} 必须是数字")

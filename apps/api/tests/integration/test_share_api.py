@@ -1,5 +1,6 @@
 """项目分享（PRD 第四阶段）：分享包导出 → 导入 → 新项目完整可用。"""
 
+import pytest
 from httpx import AsyncClient
 
 
@@ -213,3 +214,131 @@ async def test_import_copies_assets_and_rebinds_scene_references(
     assert deleted.status_code in (200, 204)
     assert (await client.get(f"/api/media/{old_key}")).status_code == 404
     assert (await client.get(f"/api/media/{new_key}")).status_code == 200
+
+
+async def test_share_roundtrip_allows_empty_narration_shots(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """纯画面分镜（旁白为空，ShotCreate 同口径）可以分享往返（回归：narration 强制非空）。"""
+    pid = storyboarded_project["id"]
+    created = await client.post(
+        f"/api/projects/{pid}/shots", json={"narration": "", "visual": "纯画面的镜头"}
+    )
+    assert created.status_code == 201, created.text
+    shot_id = created.json()["id"]
+    scene = (await client.get(f"/api/projects/{pid}")).json()
+    shot = next(s for s in scene["shots"] if s["id"] == shot_id)
+
+    exported = await client.get(f"/api/projects/{pid}/share")
+    assert exported.status_code == 200, exported.text
+    package = exported.json()
+
+    imported = await client.post("/api/projects/import", json=package)
+    assert imported.status_code == 200, imported.text
+    detail = (await client.get(f"/api/projects/{imported.json()['project_id']}")).json()
+    imported_shot = next(s for s in detail["shots"] if s["order_index"] == shot["order_index"])
+    assert imported_shot["narration"] == ""
+
+
+async def test_import_rejects_malformed_numeric_fields(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """畸形数值字段统一 400（回归：size={} → TypeError、width="x" → DB DataError）。"""
+    pid = storyboarded_project["id"]
+    package = (await client.get(f"/api/projects/{pid}/share")).json()
+
+    bad_size = {**package, "assets": [{"key": "assets/a.png", "kind": "image", "size": {}}]}
+    response = await client.post("/api/projects/import", json=bad_size)
+    assert response.status_code == 400
+    assert "assets[0].size 必须是数字" in response.json()["detail"]
+
+    bad_width = {**package, "assets": [{"key": "assets/a.png", "kind": "image", "width": "x"}]}
+    response = await client.post("/api/projects/import", json=bad_width)
+    assert response.status_code == 400
+    assert "assets[0].width 必须是数字" in response.json()["detail"]
+
+    bad_order = {**package, "shots": [{**package["shots"][0], "order_index": "one"}]}
+    response = await client.post("/api/projects/import", json=bad_order)
+    assert response.status_code == 400
+    assert "shots[0].order_index 必须是整数" in response.json()["detail"]
+
+    bad_bool = {**package, "assets": [{"key": "assets/a.png", "kind": "image", "size": True}]}
+    response = await client.post("/api/projects/import", json=bad_bool)
+    assert response.status_code == 400
+
+
+async def test_import_copies_thumbnails_and_rebinds_them(
+    client: AsyncClient, storyboarded_project: dict
+) -> None:
+    """缩略图对象一并复制并重绑定（回归：导入素材丢缩略图）。"""
+    from tests.conftest import fake_upload_bytes
+
+    pid = storyboarded_project["id"]
+    uploaded = await client.post(
+        f"/api/projects/{pid}/assets",
+        files={
+            "file": ("diagram.png", fake_upload_bytes("diagram.png"), "application/octet-stream")
+        },
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    assert uploaded.json()["thumb_url"], "上传侧应有缩略图（假实现）"
+
+    package = (await client.get(f"/api/projects/{pid}/share")).json()
+    assert package["assets"][0]["thumb_key"]
+    imported = await client.post("/api/projects/import", json=package)
+    assert imported.status_code == 200, imported.text
+    new_pid = imported.json()["project_id"]
+
+    new_assets = (await client.get(f"/api/projects/{new_pid}/assets")).json()
+    assert len(new_assets) == 1
+    thumb_url = new_assets[0]["thumb_url"]
+    assert thumb_url, "导入侧素材行应带缩略图"
+    response = await client.get(thumb_url)
+    assert response.status_code == 200
+
+
+async def test_import_compensates_partial_copy_failures(
+    client: AsyncClient, storyboarded_project: dict, monkeypatch
+) -> None:
+    """复制中途失败：已复制到导入项目名下的对象补偿删除，不留半份素材。
+
+    回归：审查探针实测 copies=2、deleted=[]（同步 copy 丢在事件循环里且失败不清理）。
+    """
+    from app.services import share as share_service
+    from tests.conftest import fake_upload_bytes
+
+    pid = storyboarded_project["id"]
+    uploaded = await client.post(
+        f"/api/projects/{pid}/assets",
+        files={
+            "file": ("diagram.png", fake_upload_bytes("diagram.png"), "application/octet-stream")
+        },
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    package = (await client.get(f"/api/projects/{pid}/share")).json()
+    # 两个素材条目引用同一个已登记的 key：第一次复制成功，第二次触发失败。
+    second = dict(package["assets"][0], filename="copy.png")
+    package = {**package, "assets": [package["assets"][0], second]}
+
+    storage = share_service.get_storage()
+    real_copy = storage.copy
+    calls = {"n": 0}
+
+    def flaky_copy(source, target):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("minio exploded")
+        return real_copy(source, target)
+
+    monkeypatch.setattr(storage, "copy", flaky_copy)
+
+    # ASGITransport 默认把服务端异常直接抛给客户端：异常向上传播前补偿删除已完成。
+    with pytest.raises(RuntimeError, match="minio exploded"):
+        await client.post("/api/projects/import", json=package)
+    assert calls["n"] >= 2
+
+    # 补偿删除：存储里 assets/ 下只剩原项目的对象，导入项目名下没有残留。
+    leftovers = [key for key in storage.objects if key.startswith("assets/")]
+    assert leftovers and all(key.startswith(f"assets/{pid}/") for key in leftovers), (
+        f"导入项目名下不应残留对象：{leftovers}"
+    )

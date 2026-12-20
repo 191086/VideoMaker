@@ -9,16 +9,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.assets import asset_key
+from app.core.assets import asset_key, thumb_key_for
 from app.core.share import build_package, validate_package
 from app.models import Asset, ContentTemplate, Project, Shot
 from app.services.projects import NotFoundError, _rebind_scene
 from app.services.storage import get_storage
+
+logger = logging.getLogger(__name__)
 
 # 按素材类别兜底的 content_type：分享包缺这个字段时导入行不至于为空。
 _KIND_CONTENT_TYPES = {
@@ -57,6 +61,7 @@ async def export_project_package(db: AsyncSession, project_id: str) -> dict:
     assets = [
         {
             "key": asset.key,
+            "thumb_key": asset.thumb_key,
             "kind": asset.kind,
             "filename": asset.name,
             "aspect_ratio": asset.aspect_ratio,
@@ -194,31 +199,66 @@ async def _import_assets(db: AsyncSession, project: Project, items: list) -> dic
 
     对象在存储里（同一实例或同存储）才复制：删除原项目会连带删它的素材对象，
     导入项目不能共享原 key。缺失的 key 不建行、场景引用原样保留（列进缺失清单）。
+    缩略图对象一并复制并重绑定（thumb_key 不带的话导入侧素材页签没有图）。
+    复制走线程池（MinIO 客户端是同步的，不阻塞事件循环）；任一对象复制失败时
+    补偿删除本次已复制成功的对象，不留半份素材。
     """
     storage = get_storage()
+    # 只复制登记在 Asset 表里的 key（任意项目登记过即可）：分享包可以携带任意字符串，
+    # 不能让它把存储里未登记的对象（成片、封面、配音产物）也顺手复制走。
+    known_asset_keys = set((await db.scalars(select(Asset.key))).all())
+    known_thumb_keys = set(
+        (await db.scalars(select(Asset.thumb_key).where(Asset.thumb_key.is_not(None)))).all()
+    )
     mapping: dict[str, str] = {}
-    for index, item in enumerate(items):
-        old_key = str(item.get("key") or "")
-        if not old_key or not storage.exists(old_key):
-            continue
-        filename = str(item.get("filename") or f"asset-{index}")
-        new_key = asset_key(project.id, uuid.uuid4().hex[:12], filename)
-        storage.copy(old_key, new_key)
-        mapping[old_key] = new_key
-        kind = item["kind"]
-        db.add(
-            Asset(
-                project_id=project.id,
-                kind=kind,
-                name=filename[:120],
-                key=new_key,
-                content_type=str(item.get("content_type") or _KIND_CONTENT_TYPES.get(kind, "")),
-                size=int(item.get("size") or 0),
-                width=item.get("width"),
-                height=item.get("height"),
-                duration=item.get("duration"),
+    copied_keys: list[str] = []
+    try:
+        for index, item in enumerate(items):
+            old_key = str(item.get("key") or "")
+            if (
+                not old_key
+                or old_key not in known_asset_keys
+                or not await asyncio.to_thread(storage.exists, old_key)
+            ):
+                continue
+            filename = str(item.get("filename") or f"asset-{index}")
+            new_key = asset_key(project.id, uuid.uuid4().hex[:12], filename)
+            await asyncio.to_thread(storage.copy, old_key, new_key)
+            copied_keys.append(new_key)
+            mapping[old_key] = new_key
+            thumb_key = item.get("thumb_key")
+            new_thumb_key = None
+            if (
+                thumb_key
+                and thumb_key in known_thumb_keys
+                and await asyncio.to_thread(storage.exists, thumb_key)
+            ):
+                new_thumb_key = thumb_key_for(new_key)
+                await asyncio.to_thread(storage.copy, thumb_key, new_thumb_key)
+                copied_keys.append(new_thumb_key)
+            kind = item["kind"]
+            db.add(
+                Asset(
+                    project_id=project.id,
+                    kind=kind,
+                    name=filename[:120],
+                    key=new_key,
+                    thumb_key=new_thumb_key,
+                    content_type=str(item.get("content_type") or _KIND_CONTENT_TYPES.get(kind, "")),
+                    size=int(item.get("size") or 0),
+                    width=item.get("width"),
+                    height=item.get("height"),
+                    duration=item.get("duration"),
+                )
             )
-        )
+    except BaseException:
+        # 补偿删除已复制到导入项目名下的对象（事件循环不被同步删除阻塞）。
+        for key in copied_keys:
+            try:
+                await asyncio.to_thread(storage.delete, key)
+            except Exception:  # noqa: BLE001 - 补偿删除尽力而为，原始异常向上抛
+                logger.warning("分享导入补偿删除对象 %s 失败", key, exc_info=True)
+        raise
     return mapping
 
 
