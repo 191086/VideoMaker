@@ -15,7 +15,6 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.core.config import get_settings
-
 from app.core.transitions import plan_transitions
 from app.db.session import SessionLocal
 from app.models import Asset
@@ -131,7 +130,9 @@ async def _export(db, job) -> tuple[str, Path]:
                 job.progress = round(min(0.95, job.progress + progress_span / parallel), 3)
                 await db.commit()
 
-        await asyncio.gather(*(render_one(shot, props, segment) for shot, props, segment in pending))
+        await asyncio.gather(
+            *(render_one(shot, props, segment) for shot, props, segment in pending)
+        )
 
     # 每镜的入场转场（脚本给在 Shot.transition、写进 scene.transition）在拼接时合成；
     # 片段长度 = 帧数 / 帧率，与 Remotion 合成的 durationInFrames 一致。

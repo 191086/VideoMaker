@@ -109,6 +109,7 @@ CONTENT_TEMPLATES: dict[str, ContentTemplateSpec] = {
     ),
 }
 
+
 def clamp_beat(value: float) -> float:
     """留白秒数钳在 0~3：负数没有意义，超过 3 秒的静默在短视频里是事故。"""
     return max(0.0, min(float(value), MAX_BEAT_SECONDS))

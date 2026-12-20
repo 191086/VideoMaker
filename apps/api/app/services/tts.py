@@ -131,7 +131,7 @@ class WordCue:
     end: float
     text: str
 
-    def offset(self, lead: float) -> "WordCue":
+    def offset(self, lead: float) -> WordCue:
         """叙事留白把语音整体后移：词级时间戳跟着平移，动画的 word 锚点仍对得上语音。"""
         return WordCue(start=self.start + lead, end=self.end + lead, text=self.text)
 

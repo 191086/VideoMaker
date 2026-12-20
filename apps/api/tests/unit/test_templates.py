@@ -1,5 +1,3 @@
-
-
 def test_every_template_declares_narration_beats() -> None:
     """叙事留白节拍（PRD §5.7.4）：每个内置模板都声明 lead_in / outro，且在 0~3 秒内。"""
     from app.core.templates import CONTENT_TEMPLATES, MAX_BEAT_SECONDS
