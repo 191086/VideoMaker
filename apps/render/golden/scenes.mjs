@@ -554,4 +554,104 @@ export const scenes = [
       ],
     }),
   },
+  {
+    // 折线图：自带坐标轴与图例，多条 series 依次画出；y 轴没给范围时按数据取整（这里是 0~1）。
+    name: "line_chart",
+    frame: 75,
+    scene: base("line_chart", {
+      elements: [
+        title("训练损失随轮次下降"),
+        {
+          id: "loss",
+          type: "line_chart",
+          props: {
+            x: 80, y: 400, width: 920, height: 620,
+            series: [
+              { name: "训练集", values: [0.92, 0.61, 0.44, 0.35, 0.3, 0.27] },
+              { name: "验证集", values: [0.95, 0.7, 0.58, 0.53, 0.51, 0.5] },
+            ],
+            labels: ["1", "2", "3", "4", "5", "6"],
+            xLabel: "epoch",
+            yLabel: "loss",
+            smooth: true,
+          },
+        },
+        {
+          id: "caption",
+          type: "text",
+          props: { x: 80, y: 1090, width: 920, height: 80, text: "验证集损失在后期回升：开始过拟合", fontSize: "body", align: "center", valign: "middle", color: "muted" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "loss", start: 0.4, end: 2.4, easing: "ease_in_out" },
+        { type: "fade_in", target: "caption", start: 2, end: 2.6, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
+    // 图上标注按图片实际显示的画面定位（16:9 的图放进 4:3 的框，标注仍对准色带与棋盘格）；
+    // 带 at 的标注到点才出现；cover 的画面比元素盒大，被裁进圆角框里（之前会溢出盖住旁边的内容）。
+    name: "image_annotations",
+    frame: 105,
+    scene: base("image_annotations", {
+      elements: [
+        title("图片标注与 cover 裁剪"),
+        {
+          id: "figure",
+          type: "image",
+          props: {
+            x: 80, y: 440, width: 600, height: 450, src: "media://fixtures/test.png", fit: "contain", radius: 8,
+            aspectRatio: 16 / 9, label: "contain · 16:9 放进 4:3 的框",
+            annotations: [
+              { x: 0.1, y: 0.2, width: 0.25, height: 0.6, text: "色带 1~2" },
+              { x: 0.88, y: 0.78, text: "棋盘格" },
+              { x: 0.5, y: 0.5, width: 0.12, text: "画面正中", at: 3 },
+            ],
+          },
+        },
+        {
+          id: "square",
+          type: "image",
+          props: { x: 740, y: 535, width: 260, height: 260, src: "media://fixtures/test.png", fit: "cover", radius: 8, aspectRatio: 16 / 9, label: "cover · 裁进方框" },
+        },
+        {
+          id: "caption",
+          type: "text",
+          props: { x: 80, y: 960, width: 920, height: 80, text: "标注按画面的比例定位，可以设定到第几秒出现", fontSize: "body", align: "center", valign: "middle", color: "muted" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "fade_in", target: "figure", start: 0.3, end: 0.9, easing: "ease_out" },
+        { type: "fade_in", target: "square", start: 0.6, end: 1.2, easing: "ease_out" },
+        { type: "fade_in", target: "caption", start: 1.2, end: 1.8, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
+    // 张量：叠成 3 层表现一个维度，形状标注在右括号旁边；绘制时由前向后逐层出现。
+    name: "tensor_stack",
+    frame: 90,
+    scene: base("tensor_stack", {
+      elements: [
+        title("权重张量 W"),
+        {
+          id: "tensor",
+          type: "matrix",
+          props: { x: 140, y: 520, width: 800, height: 400, values: [[0.9, 0.1], [0.2, 0.8]], stack: 3, shape: [3, 2, 2], label: "3 个 2×2 的矩阵叠在一起" },
+        },
+        {
+          id: "caption",
+          type: "text",
+          props: { x: 80, y: 1060, width: 920, height: 80, text: "stack 表现张量的一个维度，shape 标注各维大小", fontSize: "body", align: "center", valign: "middle", color: "muted" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "draw", target: "tensor", start: 0.4, end: 2.2, easing: "ease_out" },
+        { type: "fade_in", target: "caption", start: 2, end: 2.6, easing: "ease_out" },
+      ],
+    }),
+  },
 ];

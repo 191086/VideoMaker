@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ASSET_ACCEPT, ASSET_RULES, assetElement, assetKindOf, describeAsset, formatBytes, uploadProblem } from "./assets.ts";
+import { ASSET_ACCEPT, ASSET_RULES, assetAspectRatio, assetElement, assetKindOf, describeAsset, formatBytes, uploadProblem } from "./assets.ts";
 import type { Asset } from "./types.ts";
 
 const MiB = 1024 * 1024;
@@ -67,7 +67,8 @@ test("插入画布：安全区内水平居中，按原始宽高比缩放", () =>
   assert.deepEqual(wide, {
     id: "image_1a2b",
     type: "image",
-    props: { x: 60, y: 140, width: 960, height: 540, src: "media://assets/p1/t_图.png", fit: "contain" },
+    // 元素盒按 16:9 放置，同时带上图片自己的宽高比（图上标注按它定位）。
+    props: { x: 60, y: 140, width: 960, height: 540, src: "media://assets/p1/t_图.png", fit: "contain", aspectRatio: 1.7778 },
   });
   // 竖图：受高度上限限制，宽度按比例收窄，仍然水平居中。
   const tall = element(asset({ width: 480, height: 1600 }), CANVAS, [], 7);
@@ -77,9 +78,17 @@ test("插入画布：安全区内水平居中，按原始宽高比缩放", () =>
   const unknown = element(asset({ kind: "video", width: null, height: null }), CANVAS, [], 255);
   assert.equal(unknown.type, "video");
   assert.deepEqual([unknown.props.width, unknown.props.height], [960, 540]);
+  // 视频没有 aspectRatio 字段。
+  assert.equal("aspectRatio" in unknown.props, false);
   // id 不与现有元素冲突。
   const taken = element(asset({}), CANVAS, [{ id: "image_00ff", x: 0, y: 1500, width: 10, height: 10 }, { id: "image_00ff_1", x: 0, y: 1500, width: 10, height: 10 }], 255);
   assert.equal(taken.id, "image_00ff_2");
+  // 没有尺寸信息的图片不带 aspectRatio（当作铺满元素盒）。
+  const unsized = element(asset({ width: null, height: null }), CANVAS, [], 3);
+  assert.equal("aspectRatio" in unsized.props, false);
+  assert.equal(assetAspectRatio({ width: 640, height: 480 }), 1.3333);
+  assert.equal(assetAspectRatio({ width: null, height: 480 }), undefined);
+  assert.equal(assetAspectRatio({}), undefined);
   assert.throws(() => assetElement(asset({ kind: "audio", width: null, height: null }), CANVAS), /音频素材/);
 });
 

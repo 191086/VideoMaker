@@ -4,7 +4,7 @@ import { TextBox, Formula } from "./components/Text";
 import { Arrow } from "./components/Arrow";
 import { CoordinateSystem, FunctionCurve } from "./components/Charts";
 import { Flowchart } from "./components/Flowchart";
-import { BarChart, Matrix } from "./components/DataViz";
+import { BarChart, LineChart, Matrix } from "./components/DataViz";
 import { ImageElement } from "./components/Image";
 import { VideoElement } from "./components/Video";
 
@@ -18,6 +18,7 @@ registerElement("coordinate_system", CoordinateSystem);
 registerElement("function_curve", FunctionCurve);
 registerElement("flowchart", Flowchart);
 registerElement("bar_chart", BarChart);
+registerElement("line_chart", LineChart);
 registerElement("matrix", Matrix);
 registerElement("image", ImageElement);
 registerElement("video", VideoElement);

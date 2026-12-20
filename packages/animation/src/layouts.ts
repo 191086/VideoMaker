@@ -721,8 +721,8 @@ export interface LayoutIssue {
   message: string;
 }
 
-const EXEMPT_OVERLAP = new Set(["arrow", "function_curve", "coordinate_system", "flowchart", "bar_chart"]);
-const CONTAINER_TYPES = new Set(["shape", "bounding_box", "image", "video", "bar_chart", "matrix"]);
+const EXEMPT_OVERLAP = new Set(["arrow", "function_curve", "coordinate_system", "flowchart", "bar_chart", "line_chart"]);
+const CONTAINER_TYPES = new Set(["shape", "bounding_box", "image", "video", "bar_chart", "line_chart", "matrix"]);
 
 function elementBox(element: SceneElement): { x: number; y: number; width: number; height: number } {
   if (element.type === "arrow") {

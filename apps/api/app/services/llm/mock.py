@@ -436,8 +436,91 @@ def build_mock_scene(
     return builder(shot, factor)
 
 
+def _mock_line_chart(scene: dict) -> tuple[dict, dict, set[str]]:
+    """Mock 的「加一条折线图」：一组下降的损失曲线。
+
+    已有内容下方放得下就接在下方；放不下时折线图成为这一镜的主画面：保留标题，
+    其余元素撤掉（返回它们的 id，动画一并清掉），不叠在原有内容上。
+    """
+    tokens = design_tokens()
+    body = tokens["zones"]["body"]
+    left, top = float(body["x"]), float(body["y"])
+    width = float(body["width"])
+    bottom = top + float(body["height"])
+    others = [
+        element
+        for element in scene["elements"]
+        if element["id"] != "title"
+        and isinstance(element.get("props"), dict)
+        and "y" in element["props"]
+    ]
+    lowest = max(
+        (
+            float(element["props"]["y"]) + float(element["props"].get("height", 0))
+            for element in others
+        ),
+        default=top,
+    )
+    free = bottom - lowest - float(tokens["space"]["md"])
+    replaced: set[str] = set()
+    chart_top, chart_height = round(lowest + float(tokens["space"]["md"])), 420
+    if free < 300:
+        replaced = {element["id"] for element in scene["elements"] if element["id"] != "title"}
+        chart_top, chart_height = round(top), 620
+    elif free < 420:
+        chart_height = round(free)
+    element = {
+        "id": "line_chart",
+        "type": "line_chart",
+        "props": {
+            "x": round(left),
+            "y": chart_top,
+            "width": round(width),
+            "height": chart_height,
+            "series": [
+                {"name": "训练集", "values": [0.9, 0.62, 0.45, 0.36, 0.31]},
+                {"name": "验证集", "values": [0.95, 0.72, 0.6, 0.55, 0.53]},
+            ],
+            "labels": ["1", "2", "3", "4", "5"],
+            "xLabel": "epoch",
+            "yLabel": "loss",
+        },
+    }
+    end = min(2.4, max(1.2, float(scene.get("duration", 8)) * 0.4))
+    animation = {"type": "draw", "target": "line_chart", "start": 0.5, "end": round(end, 2)}
+    return element, animation, replaced
+
+
 def _mock_edit(scene: dict, instruction: str) -> dict:
     edited = copy.deepcopy(scene)
+    # 提到折线图的指令只动折线图：加一条（已有就不重复加），或者删掉。
+    line_removed = False
+    if "折线" in instruction:
+        charts = {
+            element["id"] for element in edited["elements"] if element["type"] == "line_chart"
+        }
+        if re.search(r"删除|去掉|移除", instruction) and charts:
+            line_removed = True
+            edited["elements"] = [
+                element for element in edited["elements"] if element["id"] not in charts
+            ]
+            edited["animations"] = [
+                a for a in edited.get("animations", []) if a.get("target") not in charts
+            ]
+        elif not charts:
+            chart, animation, replaced = _mock_line_chart(edited)
+            edited["elements"] = [
+                *(element for element in edited["elements"] if element["id"] not in replaced),
+                chart,
+            ]
+            edited["animations"] = [
+                *(
+                    animation_item
+                    for animation_item in edited.get("animations", [])
+                    if animation_item.get("target") not in replaced
+                ),
+                animation,
+            ]
     color_map = {
         "红": "#EF4444",
         "橙": "#F59E0B",
@@ -453,7 +536,7 @@ def _mock_edit(scene: dict, instruction: str) -> dict:
                 if element["type"] in ("text", "formula") and "title" in element["id"]:
                     element["props"]["color"] = hex_color
             break
-    if re.search(r"删除|去掉|移除", instruction):
+    if re.search(r"删除|去掉|移除", instruction) and not line_removed:
         target = next(
             (el for el in reversed(edited["elements"]) if el["id"] not in ("title",)), None
         )

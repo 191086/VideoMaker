@@ -839,8 +839,15 @@ def clamp_to_safe_area(scene: dict[str, Any]) -> dict[str, Any]:
 # 布局 lint
 # ---------------------------------------------------------------------------
 
-_EXEMPT_OVERLAP = {"arrow", "function_curve", "coordinate_system", "flowchart", "bar_chart"}
-_CONTAINER_TYPES = {"shape", "bounding_box", "image", "bar_chart", "matrix"}
+_EXEMPT_OVERLAP = {
+    "arrow",
+    "function_curve",
+    "coordinate_system",
+    "flowchart",
+    "bar_chart",
+    "line_chart",
+}
+_CONTAINER_TYPES = {"shape", "bounding_box", "image", "video", "bar_chart", "line_chart", "matrix"}
 
 
 def _box(element: dict[str, Any]) -> tuple[float, float, float, float]:

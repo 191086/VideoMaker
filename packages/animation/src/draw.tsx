@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 
 import { BASE_TOKENS } from "./theme";
 import { measureEm } from "./text-metrics";
+import { formatNumber, niceStep, tickValues } from "./scale";
 
 /**
  * 与场景无关的默认字体 / 行高，供没有传入令牌的工具函数兜底。
@@ -12,6 +13,8 @@ export const MATH_FONT = BASE_TOKENS.font.math;
 export const DEFAULT_LINE_HEIGHT = BASE_TOKENS.lineHeight.normal;
 
 export { measureEm } from "./text-metrics";
+// 刻度工具是纯函数（坐标系统与折线图共用），定义在 scale.ts 以便 node:test 直接加载。
+export { formatNumber, niceStep, tickValues } from "./scale";
 
 /** Canvas 2D 上下文惰性创建：仅在浏览器 / Remotion 渲染环境可用，SSR 时回退到估算。 */
 let measureCanvas: HTMLCanvasElement | null = null;
@@ -154,36 +157,6 @@ export function fitFontSize(
   const widest = Math.max(...lines.map((line) => measureTextWidth(line, baseSize, fontWeight, fontFamily)), 1);
   if (widest <= maxWidth) return baseSize;
   return Math.max(Math.round(baseSize * minScale), Math.floor((maxWidth / widest) * baseSize));
-}
-
-/** 数字格式化：整数不带小数，否则最多两位。 */
-export function formatNumber(value: number): string {
-  if (!Number.isFinite(value)) return "—";
-  if (Number.isInteger(value)) return String(value);
-  return String(Math.round(value * 100) / 100);
-}
-
-/** 「整」刻度步长：1 / 2 / 2.5 / 5 × 10ⁿ，使刻度数接近 targetCount。 */
-export function niceStep(range: number, targetCount: number): number {
-  if (!(range > 0) || targetCount <= 0) return 1;
-  const raw = range / targetCount;
-  const mag = 10 ** Math.floor(Math.log10(raw));
-  const norm = raw / mag;
-  const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
-  return nice * mag;
-}
-
-/** 在 [min, max] 内按 step 生成刻度值（浮点误差修正到 step 的小数位）。 */
-export function tickValues(min: number, max: number, step: number): number[] {
-  if (!(max > min) || !(step > 0)) return [min, max];
-  const decimals = Math.max(0, -Math.floor(Math.log10(step)));
-  const first = Math.ceil(min / step - 1e-9) * step;
-  const values: number[] = [];
-  for (let v = first; v <= max + step * 1e-6; v += step) {
-    values.push(Number(v.toFixed(decimals)));
-    if (values.length > 50) break;
-  }
-  return values;
 }
 
 /** Catmull-Rom 转三次贝塞尔，曲线经过所有给定点。 */

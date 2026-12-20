@@ -209,3 +209,154 @@ def test_flowchart_edge_must_reference_existing_node() -> None:
     result = validate_scene(scene)
     assert not result.success
     assert any(i.path == "elements[2].props.edges[0].to" for i in result.issues)
+
+
+def _line_chart(**overrides) -> dict:
+    props = {
+        "x": 80,
+        "y": 500,
+        "width": 920,
+        "height": 600,
+        "series": [
+            {"name": "训练集", "values": [0.9, 0.6, 0.4, 0.3]},
+            {"name": "验证集", "values": [1.0, 0.7, 0.5, 0.45]},
+        ],
+        "labels": ["第 1 轮", "第 2 轮", "第 3 轮", "第 4 轮"],
+    }
+    props.update(overrides)
+    return {"id": "loss", "type": "line_chart", "props": props}
+
+
+def test_line_chart_fills_defaults_and_reports_cross_check_paths() -> None:
+    scene = _scene()
+    scene["elements"].append(_line_chart())
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    props = result.scene["elements"][2]["props"]
+    assert props["showPoints"] is True
+    assert props["smooth"] is False
+    assert "yMin" not in props and "yMax" not in props
+
+    def only_issue(element: dict) -> tuple[str, str]:
+        scene["elements"][2] = element
+        failed = validate_scene(scene)
+        assert not failed.success
+        assert len(failed.issues) == 1, failed.issue_lines()
+        return (failed.issues[0].path, failed.issues[0].message)
+
+    # 与 TS 侧三条 refine 的路径、文案一致：回传给 LLM 修复时指到具体的字段。
+    assert only_issue(
+        _line_chart(labels=None, series=[{"values": [1, 2]}, {"values": [1, 2, 3]}])
+    ) == (
+        "elements[2].props.series",
+        "各条 series 的数值个数必须一致",
+    )
+    assert only_issue(_line_chart(labels=["a", "b"])) == (
+        "elements[2].props.labels",
+        "labels 的个数必须与每条 series 的数值个数一致",
+    )
+    assert only_issue(_line_chart(yMin=5, yMax=5)) == (
+        "elements[2].props.yMin",
+        "yMin 必须小于 yMax",
+    )
+    # 只给一端范围可以，另一端渲染时按数据取整。
+    scene["elements"][2] = _line_chart(yMin=0)
+    assert validate_scene(scene).success
+    # 结构约束：至少 2 个值、最多 6 条 series、yMax 必须为正。
+    for broken, path in (
+        (_line_chart(series=[{"values": [1]}]), "elements[2].props.series[0].values"),
+        (_line_chart(series=[{"values": [1, 2]}] * 7), "elements[2].props.series"),
+        (_line_chart(yMax=0), "elements[2].props.yMax"),
+    ):
+        scene["elements"][2] = broken
+        failed = validate_scene(scene)
+        assert any(i.path == path for i in failed.issues), (path, failed.issue_lines())
+
+
+def test_image_annotations_are_relative_to_the_picture() -> None:
+    def image(**overrides) -> dict:
+        props = {
+            "x": 640,
+            "y": 1250,
+            "width": 360,
+            "height": 220,
+            "src": "media://fixtures/figure.png",
+            "aspectRatio": 1.5,
+            "annotations": [
+                {"x": 0.5, "y": 0.5, "text": "关键区域", "at": 1.5},
+                {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4, "text": "边缘"},
+            ],
+        }
+        props.update(overrides)
+        return {"id": "figure", "type": "image", "props": props}
+
+    scene = _scene()
+    scene["elements"].append(image())
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    assert result.scene["elements"][2]["props"]["annotations"] == [
+        {"x": 0.5, "y": 0.5, "text": "关键区域", "at": 1.5},
+        {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4, "text": "边缘"},
+    ]
+    for broken, path in (
+        (
+            image(annotations=[{"x": 1.2, "y": 0.5, "text": "出界"}]),
+            "elements[2].props.annotations[0].x",
+        ),
+        (
+            image(annotations=[{"x": 0.5, "y": 0.5, "text": ""}]),
+            "elements[2].props.annotations[0].text",
+        ),
+        (
+            image(annotations=[{"x": 0.5, "y": 0.5, "text": "点", "at": -1}]),
+            "elements[2].props.annotations[0].at",
+        ),
+        (
+            image(annotations=[{"x": 0.5, "y": 0.5, "text": "点"}] * 13),
+            "elements[2].props.annotations",
+        ),
+        (image(aspectRatio=0), "elements[2].props.aspectRatio"),
+    ):
+        scene["elements"][2] = broken
+        failed = validate_scene(scene)
+        assert any(i.path == path for i in failed.issues), (path, failed.issue_lines())
+
+
+def test_tensor_stack_and_shape_without_touching_plain_matrices() -> None:
+    def matrix(**overrides) -> dict:
+        props = {"x": 600, "y": 1250, "width": 380, "height": 220, "values": [[1, 2], [3, 4]]}
+        props.update(overrides)
+        return {"id": "tensor", "type": "matrix", "props": props}
+
+    scene = _scene()
+    scene["elements"].append(matrix(stack=3, shape=[2, 2, 3]))
+    result = validate_scene(scene)
+    assert result.success, result.issue_lines()
+    assert result.scene["elements"][2]["props"] == {
+        "x": 600,
+        "y": 1250,
+        "width": 380,
+        "height": 220,
+        "values": [[1, 2], [3, 4]],
+        "stack": 3,
+        "shape": [2, 2, 3],
+    }
+    # 普通矩阵不会多出 stack / shape 键：历史场景的规范化输出保持原样。
+    scene["elements"][2] = matrix()
+    plain = validate_scene(scene)
+    assert plain.success, plain.issue_lines()
+    assert "stack" not in plain.scene["elements"][2]["props"]
+    assert "shape" not in plain.scene["elements"][2]["props"]
+    for broken, path in (
+        (matrix(stack=0), "elements[2].props.stack"),
+        (matrix(stack=7), "elements[2].props.stack"),
+        (matrix(shape=[2, 0]), "elements[2].props.shape[1]"),
+        (matrix(shape=[2] * 5), "elements[2].props.shape"),
+    ):
+        scene["elements"][2] = broken
+        failed = validate_scene(scene)
+        assert any(i.path == path for i in failed.issues), (path, failed.issue_lines())
+    # DSL 1.4 及更早的场景解析后归一化为当前版本。
+    upgraded = validate_scene(_scene(dsl_version="1.4"))
+    assert upgraded.success, upgraded.issue_lines()
+    assert upgraded.scene["dsl_version"] == DSL_VERSION == "1.5"

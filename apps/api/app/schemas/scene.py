@@ -32,7 +32,7 @@ from app.core.tokens import (
 )
 from app.schemas.issues import SceneIssue
 
-DSL_VERSION = "1.4"
+DSL_VERSION = "1.5"
 CANVAS_WIDTH = design_tokens()["canvas"]["width"]
 CANVAS_HEIGHT = design_tokens()["canvas"]["height"]
 
@@ -199,11 +199,51 @@ class BarChartProps(BoxProps):
 class MatrixProps(BoxProps):
     values: list[list[float]] = Field(min_length=1)
     bracket_color: ColorValue | None = Field(default=None, alias="bracketColor")
+    # 叠成几层来表现张量的一个维度：缺省 1（平面的矩阵），2~6 时后面的层只画轮廓。
+    stack: int | None = Field(default=None, ge=1, le=6)
+    # 各维大小的标注（如 [2, 3, 4]）；省略时不显示。
+    shape: list[Annotated[int, Field(gt=0)]] | None = Field(
+        default=None, min_length=1, max_length=4
+    )
+
+
+class ImageAnnotation(_Base):
+    """图上的标注：位置与大小都按「图片实际显示的画面」的相对比例（0~1，左上角为原点）。"""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    # 标注框的宽高；都省略时只画一个点标记。
+    width: float | None = Field(default=None, ge=0, le=1)
+    height: float | None = Field(default=None, ge=0, le=1)
+    text: str = Field(min_length=1)
+    # 场景的第几秒出现（秒）；省略时随图片一起出现。
+    at: float | None = Field(default=None, ge=0)
 
 
 class ImageProps(BoxProps):
     src: str = Field(min_length=1)
     fit: Literal["contain", "cover"] = "contain"
+    # 图片的宽高比（宽 / 高）。给出后图上标注按 fit 之后的实际画面定位；省略时当作图片铺满元素盒。
+    aspect_ratio: float | None = Field(default=None, gt=0, alias="aspectRatio")
+    annotations: list[ImageAnnotation] | None = Field(default=None, max_length=12)
+
+
+class LineSeries(_Base):
+    name: str | None = None
+    values: list[float] = Field(min_length=2)
+
+
+class LineChartProps(BoxProps):
+    """折线图：自带坐标轴的数据折线，可画多条 series；x 轴是等距的类目（不是数值坐标）。"""
+
+    series: list[LineSeries] = Field(min_length=1, max_length=6)
+    labels: list[str] | None = None
+    y_min: float | None = Field(default=None, alias="yMin")
+    y_max: float | None = Field(default=None, gt=0, alias="yMax")
+    x_label: str | None = Field(default=None, alias="xLabel")
+    y_label: str | None = Field(default=None, alias="yLabel")
+    show_points: bool = Field(default=True, alias="showPoints")
+    smooth: bool = Field(default=False, alias="smooth")
 
 
 class ManimSpec(_Base):
@@ -243,6 +283,7 @@ ELEMENT_PROP_MODELS: dict[str, type[BaseModel]] = {
     "function_curve": FunctionCurveProps,
     "flowchart": FlowchartProps,
     "bar_chart": BarChartProps,
+    "line_chart": LineChartProps,
     "matrix": MatrixProps,
     "image": ImageProps,
     "video": VideoProps,
@@ -492,8 +533,8 @@ class Element(_Base):
 
 
 class SceneModel(_Base):
-    # 兼容历史场景的 1.0 ~ 1.3；解析后统一归一化为当前版本。
-    dsl_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4"] = "1.4"
+    # 兼容历史场景的 1.0 ~ 1.4；解析后统一归一化为当前版本。
+    dsl_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"] = "1.5"
     scene_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     duration: float = Field(gt=0)
@@ -508,7 +549,7 @@ class SceneModel(_Base):
     @field_validator("dsl_version", mode="before")
     @classmethod
     def _normalize_version(cls, value: Any) -> Any:
-        """历史 1.0 ~ 1.3 场景在解析后统一归一化为当前版本。"""
+        """历史 1.0 ~ 1.4 场景在解析后统一归一化为当前版本。"""
         return DSL_VERSION if value in (None, "1.0", "1.1", "1.2", "1.3", "1.4") else value
 
 
@@ -545,6 +586,23 @@ def _issues_from_error(error: ValidationError, prefix: tuple[Any, ...] = ()) -> 
     return issues
 
 
+def _line_chart_issues(index: int, props: dict[str, Any]) -> list[SceneIssue]:
+    """折线图的交叉校验，与 TS 侧的三条 refine 等价（路径也一致）。"""
+    base = f"elements[{index}].props"
+    series = props.get("series", [])
+    count = len(series[0]["values"]) if series else 0
+    issues: list[SceneIssue] = []
+    if any(len(item["values"]) != count for item in series):
+        issues.append(SceneIssue(f"{base}.series", "各条 series 的数值个数必须一致"))
+    labels = props.get("labels")
+    if labels is not None and len(labels) != count:
+        issues.append(SceneIssue(f"{base}.labels", "labels 的个数必须与每条 series 的数值个数一致"))
+    y_min, y_max = props.get("yMin"), props.get("yMax")
+    if y_min is not None and y_max is not None and y_min >= y_max:
+        issues.append(SceneIssue(f"{base}.yMin", "yMin 必须小于 yMax"))
+    return issues
+
+
 def _validate_cross(scene: SceneModel) -> list[SceneIssue]:
     issues: list[SceneIssue] = []
     ids: set[str] = set()
@@ -552,6 +610,8 @@ def _validate_cross(scene: SceneModel) -> list[SceneIssue]:
         if el.id in ids:
             issues.append(SceneIssue(f"elements[{i}].id", f'元素 id 重复："{el.id}"'))
         ids.add(el.id)
+        if el.type == "line_chart":
+            issues.extend(_line_chart_issues(i, el.props))
         if el.type == "flowchart":
             node_ids = {
                 str(node.get("id")) for node in el.props.get("nodes", []) if isinstance(node, dict)

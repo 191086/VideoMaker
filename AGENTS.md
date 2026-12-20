@@ -41,10 +41,11 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 ### Scene DSL（前后端契约）
 
 - `packages/scene-dsl/src/schema.ts` 是唯一事实来源；修改它时必须同步 `apps/api/app/schemas/scene.py` 的 Python 校验模型，并提升 `DSL_VERSION`。
-- 新增元素组件需登记四处：`ELEMENT_PROP_SCHEMAS`、`elementSchema` 联合类型、`packages/animation` 的组件实现、`apps/api/app/schemas/scene.py`。
+- 新增元素组件需登记：`ELEMENT_PROP_SCHEMAS`、`elementSchema` 联合类型、`packages/animation` 的组件实现（`builtins.ts` 注册）、`apps/api/app/schemas/scene.py`，以及给 LLM 看的目录（`catalog.py` 的 `ELEMENT_CATALOG` / `BOX_PROPS` 与 `prompts.py` 里的元素列表）和布局 lint 的类型集合（`layouts.py` 与 `layouts.ts` 的 overlap 豁免 / 容器类型，两侧保持一致）。可选字段不要给 zod 默认值（Pydantic 侧写 `None` 并靠 `exclude_none` 丢掉），历史场景的规范化输出才不会多出键。
 - 时间字段单位统一为「秒」，fps 固定 30（`apps/render` 的 `FPS`），画布 1080×1920。
 - 校验入口 `parseScene()` / `validate_scene()`，失败返回 `[{ path, message }]`；该结构可直接回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
 - 颜色字段（`color` / `stroke` / `fill` / `bracketColor` / `canvas.background`）写设计令牌名或 `#RRGGBB`，`fontSize` 写字阶令牌名或像素值；其他写法（颜色单词、`rgb()`）校验不通过。
+- 图上标注（`image.annotations`）按图片实际显示的画面定位：`imageContentBox`（`packages/animation/src/image-fit.ts`）按 `fit` 与 `aspectRatio` 算出画面在元素盒里的位置，没给宽高比时当作铺满元素盒。工作台插入或更换图片时带上素材的宽高比（`assetAspectRatio`），否则有留白的图上标注对不准。`image` 的 cover 模式裁剪到元素盒（`clipPath`），contain 不加裁剪——去掉裁剪图片会溢出盖住旁边的内容。
 - 公式（`formula` 元素与布局原型的 `formula` 槽位）写 LaTeX 源码，由 KaTeX 排版；格式按内容自动识别，历史 Unicode 公式保持纯文本路径。识别与语法检查在 TS（`packages/animation/src/formula.ts`）与 Python（`apps/api/app/core/formula.py`）两侧必须等价，改一侧要同步另一侧。`katex.min.css` 在 `apps/web` 与 `apps/render` 各自引入；成片渲染等 KaTeX 字体与图片素材就绪后才挂载渲染器（`SceneComposition.tsx` 的 `useSceneAssetsReady`；Remotion 不会自动等 SVG `<image>`），不要去掉这层等待。
 
 ### 设计令牌（风格硬契约）
@@ -92,7 +93,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - 按目录分三层，标记由 `tests/conftest.py` 按目录自动打上：`unit/` 纯逻辑无 I/O；`integration/` 单个路由 → 服务层 → 测试库；`e2e/` 创作主流程（建项目 → 策划 → 脚本 → 分镜 → AI 优化）。新测试按此归位，不要在 `tests/` 根目录直接加文件。
 - `conftest.py` 强制 `LLM_PROVIDER=mock`，任何测试都不得调用真实 LLM / edge-tts / Remotion；这些外部环节由 `scripts/acceptance.py` 人工验收。
-- 前端纯逻辑放在不依赖 React 的模块里（如 `apps/web/src/lib/history-state.ts`、`packages/animation/src/*.ts`）并用 `node:test` 覆盖；测试文件以 `.test.ts` 结尾、用 `.ts` 扩展名导入，新文件要加进所在包的 `test` 脚本。
+- 前端纯逻辑放在不依赖 React 的模块里（如 `apps/web/src/lib/history-state.ts`、`packages/animation/src/*.ts`）并用 `node:test` 覆盖；测试文件以 `.test.ts` 结尾、用 `.ts` 扩展名导入，新文件要加进所在包的 `test` 脚本。`packages/animation` 里被测试直接加载的纯模块（`text-metrics.ts`、`scale.ts`、`image-fit.ts`）不要做运行时的相对导入：Node 不推断扩展名，而 `apps/render` 的 tsconfig 不接受带 `.ts` 扩展名的导入——组件与测试共用的工具函数并进同一个纯模块（刻度与折线图范围在 `scale.ts`），组件再从那里导入。
 - integration / e2e 使用独立测试库 `videomaker_test`（每次会话重建，测试间按事务回滚隔离），PG 不可达时自动跳过；需要写库的 fixture 用 `db`，走 HTTP 用 `client`。
 - API 侧数据库依赖只有 `app/api/deps.py` 的 `get_db` 一处，测试通过 `dependency_overrides` 整体替换；不要再新增第二个 `get_db`。
 

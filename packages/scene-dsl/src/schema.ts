@@ -20,7 +20,7 @@ import {
  * - 修改 Schema 时必须同步提升 DSL_VERSION，并保持向后兼容或提供迁移。
  * - 视觉值来自设计令牌（tokens.ts）：颜色字段写令牌名或 #RRGGBB，字号写令牌名或像素值。
  */
-export const DSL_VERSION = "1.4" as const;
+export const DSL_VERSION = "1.5" as const;
 
 const num = z.number();
 const positive = z.number().positive();
@@ -72,6 +72,9 @@ const textProps = baseProps.extend({ text: z.string().min(1) });
  */
 export const FORMULA_FORMATS = ["latex", "unicode"] as const;
 export type FormulaFormat = (typeof FORMULA_FORMATS)[number];
+
+/** 相对比例：0~1，用于图片标注这类按显示画面定位的坐标。 */
+const unit = z.number().min(0).max(1);
 
 /** 坐标范围（数据坐标系），用于坐标系、函数曲线等。 */
 const dataRange = {
@@ -156,6 +159,10 @@ export const ELEMENT_PROP_SCHEMAS = {
   matrix: baseProps.extend({
     values: z.array(z.array(num)).min(1),
     bracketColor: color.optional(),
+    /** 叠成几层来表现张量的一个维度：缺省 1（平面的矩阵），2~6 时后面的层只画轮廓。 */
+    stack: z.number().int().min(1).max(6).optional(),
+    /** 各维大小的标注（如 [2, 3, 4]）；省略时不显示。 */
+    shape: z.array(z.number().int().positive()).min(1).max(4).optional(),
   }),
   /**
    * 图片：`media://<对象 key>`（素材库上传的图片，由系统解析成预览地址或成片静态文件）或绝对 URL。
@@ -163,7 +170,57 @@ export const ELEMENT_PROP_SCHEMAS = {
   image: baseProps.extend({
     src: z.string().min(1),
     fit: z.enum(["contain", "cover"]).default("contain"),
+    /** 图片的宽高比（宽 / 高）。给出后图上标注按 fit 之后的实际画面定位；省略时当作图片铺满元素盒。 */
+    aspectRatio: z.number().positive().optional(),
+    /** 图上的标注：位置与大小都按「图片实际显示的画面」的相对比例（0~1，左上角为原点）。 */
+    annotations: z
+      .array(
+        z.object({
+          x: unit,
+          y: unit,
+          /** 标注框的宽高；都省略时只画一个点标记。 */
+          width: unit.optional(),
+          height: unit.optional(),
+          text: z.string().min(1),
+          /** 场景的第几秒出现（秒）；省略时随图片一起出现。 */
+          at: z.number().min(0).optional(),
+        }),
+      )
+      .max(12)
+      .optional(),
   }),
+  /** 折线图：自带坐标轴的数据折线，可画多条 series；x 轴是等距的类目（不是数值坐标）。 */
+  line_chart: baseProps
+    .extend({
+      /** 每条折线一组数值；各条的下标对应同一个 x 类目，长度必须一致。 */
+      series: z.array(z.object({ name: z.string().optional(), values: z.array(num).min(2) })).min(1).max(6),
+      /** x 轴的类目标签（与 values 的下标对应）；省略时标出第几个点。 */
+      labels: z.array(z.string()).optional(),
+      yMin: num.optional(),
+      yMax: z.number().positive().optional(),
+      xLabel: z.string().optional(),
+      yLabel: z.string().optional(),
+      showPoints: z.boolean().default(true),
+      smooth: z.boolean().default(false),
+    })
+    .check(
+      z.refine((props) => props.series.every((item) => item.values.length === props.series[0]!.values.length), {
+        message: "各条 series 的数值个数必须一致",
+        path: ["series"],
+      }),
+    )
+    .check(
+      z.refine((props) => !props.labels || props.labels.length === props.series[0]!.values.length, {
+        message: "labels 的个数必须与每条 series 的数值个数一致",
+        path: ["labels"],
+      }),
+    )
+    .check(
+      z.refine((props) => props.yMin === undefined || props.yMax === undefined || props.yMin < props.yMax, {
+        message: "yMin 必须小于 yMax",
+        path: ["yMin"],
+      }),
+    ),
   /**
    * 视频片段：Manim 数学动画片段，或媒体库 / 远程 URL 的视频（例如模型推理结果）。
    * src 写 `media://<对象 key>`（由系统解析成预览地址或成片静态文件）或绝对 URL；
@@ -199,6 +256,7 @@ export const elementSchema = z.discriminatedUnion("type", [
   z.object({ id: z.string().min(1), type: z.literal("function_curve"), props: ELEMENT_PROP_SCHEMAS.function_curve.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("flowchart"), props: ELEMENT_PROP_SCHEMAS.flowchart.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("bar_chart"), props: ELEMENT_PROP_SCHEMAS.bar_chart.loose() }),
+  z.object({ id: z.string().min(1), type: z.literal("line_chart"), props: ELEMENT_PROP_SCHEMAS.line_chart.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("matrix"), props: ELEMENT_PROP_SCHEMAS.matrix.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("image"), props: ELEMENT_PROP_SCHEMAS.image.loose() }),
   z.object({ id: z.string().min(1), type: z.literal("video"), props: ELEMENT_PROP_SCHEMAS.video.loose() }),
@@ -429,7 +487,7 @@ export const transitionSchema = z.object({
 export const sceneSchema = z
   .object({
     // 兼容历史场景的 1.0 / 1.1；解析后统一归一化为当前版本。
-    dsl_version: z.enum(["1.0", "1.1", "1.2", "1.3", "1.4"]).default(DSL_VERSION).transform(() => DSL_VERSION),
+    dsl_version: z.enum(["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"]).default(DSL_VERSION).transform(() => DSL_VERSION),
     scene_id: z.string().min(1),
     title: z.string().min(1),
     /** 场景时长（秒）。 */

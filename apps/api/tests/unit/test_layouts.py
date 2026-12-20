@@ -7,6 +7,7 @@ from app.core.tokens import (
 )
 from app.schemas.scene import validate_layout, validate_scene
 from app.services.layouts import clamp_to_safe_area, lint_layout, materialize_layout
+from app.services.llm.mock import _mock_edit, build_mock_scene
 from app.services.projects import _apply_locked_elements
 
 
@@ -625,3 +626,88 @@ def test_mock_scenes_pass_with_long_titles() -> None:
     )
     assert clip.success, clip.issues
     assert clip.scene["elements"][0]["props"]["fontSize"] == "subtitle"
+
+
+def _line_chart(scene: dict) -> dict:
+    return next(element for element in scene["elements"] if element["type"] == "line_chart")
+
+
+def test_mock_edit_adds_and_removes_a_line_chart() -> None:
+    """Mock 导演认得「加一条折线图」，新增的元素要过得了场景校验，且不叠在原有内容上。"""
+    # 正文区下方放得下：接在已有内容下面，高 420。
+    roomy = validate_scene(
+        {
+            "scene_id": "shot_1",
+            "title": "损失曲线",
+            "duration": 8,
+            "canvas": {"width": 1080, "height": 1920, "background": "#0E1116"},
+            "elements": [
+                {
+                    "id": "title",
+                    "type": "text",
+                    "props": {"x": 80, "y": 220, "width": 920, "height": 90, "text": "损失"},
+                },
+                {
+                    "id": "lead",
+                    "type": "text",
+                    "props": {"x": 80, "y": 400, "width": 920, "height": 80, "text": "随轮次下降"},
+                },
+            ],
+        }
+    ).scene
+    added = _mock_edit(roomy, "加一条折线图")
+    chart = _line_chart(added)
+    assert [element["id"] for element in added["elements"]] == ["title", "lead", "line_chart"]
+    assert (
+        chart["props"]["x"],
+        chart["props"]["y"],
+        chart["props"]["width"],
+        chart["props"]["height"],
+    ) == (
+        80,
+        504,
+        920,
+        420,
+    )
+    # 剩余空间不足 420 时压低高度（至少 300）。
+    snug = _mock_edit(
+        {
+            **roomy,
+            "elements": [
+                roomy["elements"][0],
+                {
+                    "id": "lead",
+                    "type": "text",
+                    "props": {"x": 80, "y": 1006, "width": 920, "height": 80, "text": "靠下"},
+                },
+            ],
+        },
+        "加一条折线图",
+    )
+    snug_chart = _line_chart(snug)
+    assert (snug_chart["props"]["y"], snug_chart["props"]["height"]) == (1110, 350)
+    assert validate_scene(snug).success, validate_scene(snug).issue_lines()
+
+    # 画面已经排满时（迭代流程占满正文区）：折线图成为主画面，只保留标题。
+    pipeline = build_mock_scene(
+        {"id": "shot_2", "title": "迭代流程", "narration": "每一轮迭代。", "duration": 10}, index=3
+    )
+    scene = validate_scene(pipeline).scene
+    replaced = _mock_edit(scene, "加一条折线图")
+    assert [element["id"] for element in replaced["elements"]] == ["title", "line_chart"]
+    assert {animation["target"] for animation in replaced["animations"]} == {"title", "line_chart"}
+    chart = _line_chart(replaced)
+    assert (chart["props"]["y"], chart["props"]["height"]) == (360, 620)
+    assert [item["name"] for item in chart["props"]["series"]] == ["训练集", "验证集"]
+    assert [a["end"] for a in replaced["animations"] if a["target"] == "line_chart"] == [2.4]
+    result = validate_scene(replaced)
+    assert result.success, result.issue_lines()
+
+    # 已有折线图时不重复加；「去掉折线图」只删折线图，别的元素不动。
+    assert [element["id"] for element in _mock_edit(replaced, "再加一条折线")["elements"]] == [
+        "title",
+        "line_chart",
+    ]
+    removed = _mock_edit(added, "去掉折线图")
+    assert [element["id"] for element in removed["elements"]] == ["title", "lead"]
+    assert "line_chart" not in {animation["target"] for animation in removed["animations"]}

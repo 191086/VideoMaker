@@ -39,16 +39,28 @@ ELEMENT_CATALOG: dict[str, dict] = {
         "props": "nodes:[{id,label,x,y,width,height}]、edges:[{from,to,label?}]、direction",
     },
     "bar_chart": {
-        "desc": "柱状图。",
+        "desc": "柱状图：类别之间的多少对比。",
         "props": "data:[number]、labels:[string]、yMax、fill",
     },
+    "line_chart": {
+        "desc": "折线图：自带坐标轴，表现随时间 / 轮次 / 参数变化的趋势（损失曲线、准确率、学习率），可叠多条 series 对比。x 轴是等距的类目，不是数值坐标。",
+        "props": (
+            "series:[{name?, values:[number]}](1~6 条，≥2 个值，各条个数一致)、labels:[string](类目，与数值个数一致)、"
+            "yMin、yMax(只给一个也可以，另一端按数据取整)、xLabel、yLabel、showPoints(默认 true)、smooth(默认 false)、"
+            "stroke(不填时各条 series 自动取不同强调色)、strokeWidth"
+        ),
+    },
     "matrix": {
-        "desc": "矩阵 / Tensor。",
-        "props": "values:[[number]]、label",
+        "desc": "矩阵 / Tensor：stack 把它叠成几层来表现张量的一个维度，shape 标注各维大小。",
+        "props": "values:[[number]]、stack(1~6，默认 1)、shape:[int](如 [2,3,4])、label、bracketColor",
     },
     "image": {
-        "desc": "图片：媒体库引用 media://key，或绝对 URL。",
-        "props": "src(必填)、fit(contain|cover)、label",
+        "desc": "图片：媒体库引用 media://key，或绝对 URL。可在图上加标注框 / 点标记与说明文字，并让它们随讲解逐条出现。",
+        "props": (
+            "src(必填)、fit(contain|cover)、aspectRatio(图片宽/高，图不是元素盒的比例时填上，标注才能对准)、"
+            "annotations:[{x, y, width?, height?, text, at?}]（最多 12 条；x,y 是相对图片画面的比例 0~1，"
+            "给 width/height 是标注框（左上角 + 宽高），不给是以该点为中心的标记；at 是出现的秒数）、label"
+        ),
     },
     "video": {
         "desc": "视频片段：Manim 数学动画，或媒体库 / 绝对 URL 的视频（例如模型推理结果）。视频在画面最底层，其它元素可以叠加在它上方。",
@@ -62,7 +74,7 @@ ANIMATION_CATALOG: dict[str, str] = {
     "fade_in": "淡入：{type:'fade_in', target, start, end}。start 之前元素不可见。",
     "fade_out": "淡出：{type:'fade_out', target, start, end}。",
     "highlight": "高亮：{type:'highlight', target, start, end}，在窗口内脉冲式加粗变亮。",
-    "draw": "线条绘制：{type:'draw', target, start, end}，适用于曲线、箭头、坐标轴、流程图、柱状图。",
+    "draw": "线条绘制：{type:'draw', target, start, end}，适用于曲线、箭头、坐标轴、流程图、柱状图、折线图（多条 series 依次画出）。",
     "text_change": "文本分段变化：{type:'text_change', target, start, end, steps:[{time,text}]}，只能作用于 text/formula。",
 }
 
@@ -102,7 +114,7 @@ LAYOUT_CATALOG: dict[str, dict[str, str]] = {
 
 BOX_PROPS = (
     "所有盒状元素（text/formula/bounding_box/shape/coordinate_system/function_curve/flowchart/"
-    "bar_chart/matrix/image/video）都有 x, y, width, height（画布像素，左上角），"
+    "bar_chart/line_chart/matrix/image/video）都有 x, y, width, height（画布像素，左上角），"
     "可选 stroke、fill、strokeWidth、opacity(0~1)、label、color。"
 )
 

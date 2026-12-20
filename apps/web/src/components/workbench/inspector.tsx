@@ -6,6 +6,7 @@ import {
   DESIGN_TOKENS,
   TYPE_TOKEN_NAMES,
   isColorToken,
+  type ElementOf,
   type LayoutArchetype,
   type LayoutDensity,
   type Scene,
@@ -13,15 +14,21 @@ import {
   type SceneLayout,
 } from "@videomaker/scene-dsl";
 import { isMediaRef, type SubtitleCue } from "@videomaker/animation";
-import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
+import { Alert, Button, Field, Input, NumberField, Select, Textarea, TextField } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { api } from "@/lib/api";
+import { assetAspectRatio } from "@/lib/assets";
 import type { HistoryEntry } from "@/lib/history";
 import { cn, relativeTime } from "@/lib/utils";
 import type { Asset, RefineIssue, RefineResult, SceneVersionSummary, Shot } from "@/lib/types";
 import { AssetPicker } from "./assets-panel";
+import { ImageAnnotationFields, LineChartFields, TensorFields } from "./data-editors";
 
 type Tab = "shot" | "element" | "layout" | "ai" | "subtitles" | "history";
+
+type LineChartProps = ElementOf<"line_chart">["props"];
+type MatrixProps = ElementOf<"matrix">["props"];
+type ImageProps = ElementOf<"image">["props"];
 
 export const TTS_VOICES = [
   { value: "xiaoxiao", label: "晓晓（女声，温和）" },
@@ -728,27 +735,6 @@ function TokenSlotsEditor({ slots, onChange }: { slots: TokenSlots; onChange: (s
 // 元素
 // ---------------------------------------------------------------------------
 
-function NumberField({ label, value, onChange, step = 1 }: { label: string; value: unknown; onChange: (v: number | undefined) => void; step?: number }) {
-  return (
-    <Field label={label}>
-      <Input
-        type="number"
-        step={step}
-        value={typeof value === "number" ? value : ""}
-        onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))}
-      />
-    </Field>
-  );
-}
-
-function TextField({ label, value, onChange }: { label: string; value: unknown; onChange: (v: string | undefined) => void }) {
-  return (
-    <Field label={label}>
-      <Input value={typeof value === "string" ? value : ""} onChange={(e) => onChange(e.target.value || undefined)} />
-    </Field>
-  );
-}
-
 /** 下拉里的「自定义」哨兵：表示当前值不是令牌（或要改成非令牌值）。 */
 const CUSTOM = "__custom__";
 const EMPTY = "";
@@ -1024,6 +1010,18 @@ function ElementEditor({
             </Field>
           ) : null}
           <TextField label="标注 label" value={props.label} onChange={(v) => setProp("label", v)} />
+          {element.type === "line_chart" ? (
+            <LineChartFields
+              props={props as unknown as LineChartProps}
+              onChangeProps={(next) => onChangeProps(next as unknown as Record<string, unknown>)}
+            />
+          ) : null}
+          {element.type === "matrix" ? (
+            <TensorFields
+              props={props as unknown as MatrixProps}
+              onChangeProps={(next) => onChangeProps(next as unknown as Record<string, unknown>)}
+            />
+          ) : null}
           {isMedia ? (
             <div className="col-span-2 rounded-lg border border-line bg-panel p-2 text-xs">
               <div className="mb-1 font-medium text-ink">来源</div>
@@ -1052,11 +1050,27 @@ function ElementEditor({
                   </div>
                 </>
               )}
+              {element.type === "image" ? (
+                <div className="mt-2">
+                  <ImageAnnotationFields
+                    props={props as unknown as ImageProps}
+                    onChangeProps={(next) => onChangeProps(next as unknown as Record<string, unknown>)}
+                    aspectRatioOfSource={assetAspectRatio(sourceAsset ?? {})}
+                  />
+                </div>
+              ) : null}
               {picking ? (
                 <AssetPicker
                   assets={assets}
                   kind={element.type === "video" ? "video" : "image"}
-                  onPick={(asset) => setProp("src", asset.src)}
+                  // 从素材库换图时带上素材的宽高比：图上标注才能对准新图的画面。
+                  onPick={(asset) =>
+                    onChangeProps({
+                      ...props,
+                      src: asset.src,
+                      ...(element.type === "image" && assetAspectRatio(asset) ? { aspectRatio: assetAspectRatio(asset) } : {}),
+                    })
+                  }
                   close={() => setPicking(false)}
                 />
               ) : null}

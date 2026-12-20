@@ -78,7 +78,21 @@ export function describeAsset(asset: Pick<Asset, "kind" | "width" | "height" | "
 export interface AssetElement {
   id: string;
   type: "image" | "video";
-  props: { x: number; y: number; width: number; height: number; src: string; fit: "contain" };
+  props: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    src: string;
+    fit: "contain";
+    /** 图片的宽高比（宽 / 高）：元素盒取整后与图片比例有出入，带上它图上标注才能对准画面。 */
+    aspectRatio?: number;
+  };
+}
+
+/** 素材的宽高比（宽 / 高），保留 4 位小数；没有尺寸信息时为 undefined。 */
+export function assetAspectRatio(asset: { width?: number | null; height?: number | null }): number | undefined {
+  return asset.width && asset.height ? Math.round((asset.width / asset.height) * 10000) / 10000 : undefined;
 }
 
 /**
@@ -200,5 +214,13 @@ export function assetElement(
   while (existing.some((box) => box.id === id)) id = `${asset.kind}_${short}_${attempt++}`;
 
   if (scale >= USEFUL_SCALE) placement = "full";
-  return { element: { id, type: asset.kind, props: { ...placed, src: asset.src, fit: "contain" } }, placement };
+  const aspectRatio = asset.kind === "image" ? assetAspectRatio(asset) : undefined;
+  return {
+    element: {
+      id,
+      type: asset.kind,
+      props: { ...placed, src: asset.src, fit: "contain", ...(aspectRatio ? { aspectRatio } : {}) },
+    },
+    placement,
+  };
 }
