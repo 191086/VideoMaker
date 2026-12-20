@@ -6,9 +6,16 @@
  *   pnpm --filter @videomaker/render visual:update     # 更新 baseline（仅限生成 baseline 的容器环境）
  *   pnpm --filter @videomaker/render visual -- --only=curve_full
  *
- * 说明：baseline 与字体渲染环境相关，只在 Docker（Linux）容器里生成与更新；
- * 其他环境硬要覆盖需加 --force。更新时会写 golden/baselines/provenance.json
- * 记录字体 / Chrome / Remotion 版本，baseline 变更必须连同 provenance 一起提交。
+ * 说明：
+ * - baseline 与字体渲染环境相关，只在 Docker（Linux）容器里生成与更新；
+ *   其他环境硬要覆盖需加 --force。
+ * - Chrome / Skia 的像素输出与 CPU 架构相关，baseline 按架构分目录存放
+ *   （golden/baselines/linux-amd64、golden/baselines/linux-arm64），
+ *   运行时按 platform + process.arch 自动选择。
+ * - 全量更新（无 --only）时会写 golden/baselines/<arch>/provenance.json，
+ *   记录字体 / Chrome / Remotion 版本；容器内无法解析 worktree 的 .git，
+ *   生成时请传 GIT_COMMIT=<生成时所在提交>（如 docker run -e GIT_COMMIT=...）。
+ *   baseline 变更必须连同 provenance 一起提交。
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -24,7 +31,9 @@ import { scenes } from "../golden/scenes.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const goldenDir = path.join(root, "golden");
-const baselineDir = path.join(goldenDir, "baselines");
+// Docker / Debian 的 amd64 在 Node 里叫 x64；统一成 linux-amd64 / linux-arm64
+const baselineId = `linux-${process.arch === "x64" ? "amd64" : process.arch}`;
+const baselineDir = path.join(goldenDir, "baselines", baselineId);
 const actualDir = path.join(goldenDir, "actual");
 const propsDir = path.join(goldenDir, "props");
 mkdirSync(baselineDir, { recursive: true });
@@ -62,11 +71,11 @@ function collectProvenance() {
     inContainer,
   };
 
-  provenance.gitSha = runQuiet("git", ["rev-parse", "HEAD"]);
+  provenance.gitSha = runQuiet("git", ["rev-parse", "HEAD"]) || process.env.GIT_COMMIT || null;
 
   const stix = runQuiet("fc-match", ["--format=%{family}|%{file}", "STIX Two Math"]);
   if (stix) provenance.fontStixTwoMath = stix;
-  const songti = runQuiet("fc-match", ["--format=%{family}|%{file}", "Songti SC"]);
+  const songti = runQuiet("fc-match", ["--format=%{family}|%{file}", "Songti SC:lang=zh-cn"]);
   if (songti) provenance.fontSongtiFallback = songti;
   const inter = runQuiet("fc-match", ["--format=%{family}|%{file}", "Inter"]);
   if (inter) provenance.fontInter = inter;
@@ -181,12 +190,12 @@ if (checked === 0) {
   process.exit(1);
 }
 
-if (update) {
+if (update && !only) {
   writeFileSync(
     path.join(baselineDir, "provenance.json"),
     JSON.stringify(collectProvenance(), null, 2) + "\n",
   );
-  console.log("  wrote baseline provenance: golden/baselines/provenance.json");
+  console.log(`  wrote baseline provenance: golden/baselines/${baselineId}/provenance.json`);
 }
 
 if (failed > 0) {
