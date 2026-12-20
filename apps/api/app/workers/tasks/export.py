@@ -14,6 +14,8 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
+
 from app.core.transitions import plan_transitions
 from app.db.session import SessionLocal
 from app.models import Asset
@@ -63,6 +65,7 @@ async def _export(db, job) -> tuple[str, Path]:
     tmp_audio = render_service.renders_root() / "tmp" / "audio"
     tmp_audio.mkdir(parents=True, exist_ok=True)
     segments = []
+    pending: list[tuple[object, dict, Path]] = []
 
     for index, shot in enumerate(shots, start=1):
         job.current_step = f"渲染分镜 {index}/{total}：{shot.title}"
@@ -106,8 +109,29 @@ async def _export(db, job) -> tuple[str, Path]:
         )
         segment = render_service.shots_cache_dir() / f"{digest}.mp4"
         if not segment.exists():
-            render_service.render_scene(props, segment)
+            pending.append((shot, props, segment))
         segments.append(segment)
+
+    # 渲染性能（PRD §12）：需要真正渲染的片段按有界并行跑（Remotion 每镜一个进程，
+    # 进程数由 render_parallel 限制，进程内部还有 render_concurrency 路分片）。静态资源
+    # 同步按文件 key 落盘（不同镜不同名、同名同内容），并行写没有冲突；AsyncSession
+    # 不进线程——进度汇报在 await 点回到事件循环再写库。
+    if pending:
+        parallel = max(1, min(get_settings().render_parallel, len(pending)))
+        semaphore = asyncio.Semaphore(parallel)
+        rendered = 0
+        progress_span = 0.95 * len(pending) / total
+
+        async def render_one(shot, props, segment):
+            nonlocal rendered
+            async with semaphore:
+                await asyncio.to_thread(render_service.render_scene, props, segment)
+                rendered += 1
+                job.current_step = f"渲染分镜 {rendered}/{len(pending)} 完成"
+                job.progress = round(min(0.95, job.progress + progress_span / parallel), 3)
+                await db.commit()
+
+        await asyncio.gather(*(render_one(shot, props, segment) for shot, props, segment in pending))
 
     # 每镜的入场转场（脚本给在 Shot.transition、写进 scene.transition）在拼接时合成；
     # 片段长度 = 帧数 / 帧率，与 Remotion 合成的 durationInFrames 一致。
