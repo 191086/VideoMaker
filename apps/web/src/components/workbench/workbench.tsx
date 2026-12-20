@@ -878,6 +878,13 @@ export function Workbench({ projectId }: { projectId: string }) {
           ) : null}
           <Button
             size="sm"
+            onClick={() => window.open(api.shareExportUrl(projectId), "_blank")}
+            title="导出项目分享包（JSON）：分镜、场景与模板一并带走，可在另一实例导入"
+          >
+            分享
+          </Button>
+          <Button
+            size="sm"
             onClick={reviewScript}
             loading={busy === "内容审核"}
             disabled={!!busy || shots.length === 0}

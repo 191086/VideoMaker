@@ -15,6 +15,7 @@ from app.api.metrics import router as metrics_router
 from app.api.papers import router as papers_router
 from app.api.projects import router as projects_router
 from app.api.render_jobs import router as render_jobs_router
+from app.api.share import router as share_router
 from app.api.shots import router as shots_router
 from app.api.templates import router as templates_router
 from app.core.config import get_settings
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
     application.include_router(templates_router)
     application.include_router(papers_router)
     application.include_router(components_router)
+    application.include_router(share_router)
     application.include_router(metrics_router)
 
     @application.exception_handler(NotFoundError)

@@ -151,6 +151,16 @@ export const api = {
   // 从一段输入里提取创作要求：explicit 是用户已经填好的字段，AI 不覆盖它们。
   extractBrief: (body: { kind: InputKind; content: string; explicit?: Partial<Brief> }) =>
     request<BriefExtraction>("/api/projects/extract-brief", json(body)),
+  // 项目分享（第四阶段）：导出分享包下载链接；导入把包文件读成 JSON 后 POST。
+  shareExportUrl: (id: string) => `${API_BASE}/api/projects/${id}/share`,
+  importSharePackage: async (file: File) => {
+    const text = await file.text();
+    const body = JSON.parse(text) as unknown;
+    return request<{ project_id: string; name: string; missing_assets: { filename?: string }[]; hint: string }>(
+      "/api/projects/import",
+      json(body),
+    );
+  },
   // 自然语言自定义组件（第四阶段）：LLM 生成登记代码 → 应用到工作区 → 契约检查。
   // 生成的组件在工作区（未提交），人工评审后随仓库提交。
   generateComponent: (instruction: string) =>
