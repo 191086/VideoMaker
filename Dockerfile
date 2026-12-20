@@ -34,7 +34,9 @@ RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.li
 # - ffmpeg：Remotion 渲染后的拼接 / 混音 / 字幕烧录
 # - cairo / pango / pkg-config / build-essential：pycairo、manimpango 在 Linux 上从源码构建
 # - libnss3 等：Remotion 的 Chrome Headless Shell 运行时依赖
-# - fonts-*：渲染与视觉回归所需字体（Inter / Noto CJK / STIX）
+# - fonts-*：渲染与视觉回归所需字体（Inter / Noto CJK / Liberation）
+#   注意不装 Debian 的 fonts-stix：那是 STIX 1.x（STIXGeneral），设计令牌
+#   font.math 要求的是 STIX Two Math，装了会被 fc-match 错误回落。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential pkg-config \
     ffmpeg \
@@ -45,9 +47,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgbm1 libasound2 libatspi2.0-0 \
     postgresql-client \
     ca-certificates curl git openssh-client \
-    fonts-inter fonts-noto-cjk fonts-liberation fonts-stix \
+    fonts-inter fonts-noto-cjk fonts-liberation \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
+
+# STIX Two Math 入库在 ops/fonts/（OFL，来源与版本见 ops/fonts/README.md），
+# 构建期不依赖外网下载；视觉 baseline 的公式字体由它决定。
+COPY ops/fonts/STIXTwoMath-Regular.ttf /usr/local/share/fonts/opentype/stix-two/
+RUN fc-cache -f /usr/local/share/fonts/opentype/stix-two
 
 # uv：Python 版本与虚拟环境管理（与 apps/api/.python-version 的 3.12 对齐）
 COPY --from=ghcr.io/astral-sh/uv:0.11.1 /uv /uvx /bin/
@@ -76,10 +83,14 @@ RUN pnpm install --frozen-lockfile
 COPY apps/api/pyproject.toml apps/api/uv.lock apps/api/
 RUN cd apps/api && uv sync --locked
 
-COPY . .
+COPY --chown=node:node . .
 
-RUN mkdir -p /app/renders /app/apps/web/.next \
-    && chown -R node:node /app /opt/pnpm /opt/uv
+# 命名卷首次挂载会继承镜像内目录的属主，而 deps 容器以 node 用户写
+# node_modules / .venv / pnpm store / uv cache，所以这几处必须保持 node 属主
+# （COPY --chown 只覆盖源码，覆盖不到镜像里 root 装出来的依赖目录）。
+RUN mkdir -p /app/renders /app/apps/web/.next /opt/pnpm/store /opt/uv/cache \
+    && chown -R node:node /app/node_modules /app/apps/api/.venv /opt/pnpm /opt/uv \
+    && chown node:node /app/renders /app/apps/web/.next
 
 USER node
 
