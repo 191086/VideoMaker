@@ -1019,3 +1019,64 @@ const trackDot = {
     }),
   });
 }
+
+// 梯度下降模板（PRD §5.4 / 阶段二验收版式）固化产物：track 同步注解与步数 + camera 推近再拉回。
+// 产物来自 app/core/scene_templates.py::build_gradient_descent_curve({}, 1080x1920, 8)。
+{
+  const name = "gradient_descent_full";
+  scenes.push({
+    name,
+    // t=4.0：迭代进行到一半——注解 θ 值在线性推进、camera 推近后的中段画面。
+    frame: 120,
+    scene: base(name, {
+      elements: [],
+      layout: {
+        archetype: "curve_annotation",
+        slots: {
+          title: "梯度下降：沿负梯度走向谷底",
+          chart: {
+            points: [
+          { x: -3.0, y: 9.0 },
+          { x: -2.75, y: 7.5625 },
+          { x: -2.5, y: 6.25 },
+          { x: -2.25, y: 5.0625 },
+          { x: -2.0, y: 4.0 },
+          { x: -1.75, y: 3.0625 },
+          { x: -1.5, y: 2.25 },
+          { x: -1.25, y: 1.5625 },
+          { x: -1.0, y: 1.0 },
+          { x: -0.75, y: 0.5625 },
+          { x: -0.5, y: 0.25 },
+          { x: -0.25, y: 0.0625 },
+          { x: 0.0, y: 0.0 },
+          { x: 0.25, y: 0.0625 },
+          { x: 0.5, y: 0.25 },
+          { x: 0.75, y: 0.5625 },
+          { x: 1.0, y: 1.0 },
+          { x: 1.25, y: 1.5625 },
+          { x: 1.5, y: 2.25 },
+          { x: 1.75, y: 3.0625 },
+          { x: 2.0, y: 4.0 },
+          { x: 2.25, y: 5.0625 },
+          { x: 2.5, y: 6.25 },
+          { x: 2.75, y: 7.5625 },
+          { x: 3.0, y: 9.0 }
+            ],
+            xMin: -3, xMax: 3, yMin: 0, yMax: 9, xLabel: "θ", yLabel: "J(θ)",
+          },
+          annotation: {"at": {"x": -0.004, "y": 0.0}, "text": "θ = -0.00"},
+          formula: "J(\\theta) = \\theta^{2},\\quad \\theta \\leftarrow \\theta - \\eta\\,\\nabla J(\\theta)",
+          caption: "学习率 η = 0.3，8 步走到谷底",
+        },
+      },
+      animations: [
+        {"type": "draw", "target": "curve", "start": 0.32, "end": 2.4},
+        {"type": "fade_in", "target": "formula", "start": 2.4, "end": 3.2},
+        {"type": "track", "target": "caption", "start": 2.4, "end": 6.24, "easing": "linear", "from": 1, "to": 8, "driven": [{"element": "caption", "prop": "text", "format": "θ 从 -2.4 出发，第 {t} 步（共 8 步）", "decimals": 0}]},
+        {"type": "track", "target": "annotation", "start": 2.4, "end": 6.24, "easing": "linear", "from": -2.4, "to": -0.003932160000000001, "driven": [{"element": "annotation", "prop": "text", "format": "θ = {t}", "decimals": 2}]},
+        {"type": "camera", "target": "camera", "start": 2.4, "end": 6.24, "easing": "ease_in_out", "view": {"x": 216.0, "y": 422.4, "width": 648.0, "height": 960.0}},
+        {"type": "camera", "target": "camera", "start": 6.24, "end": 7.68, "easing": "ease_in_out", "view": {"x": 0, "y": 0, "width": 1080.0, "height": 1920.0}},
+      ],
+    }),
+  });
+}

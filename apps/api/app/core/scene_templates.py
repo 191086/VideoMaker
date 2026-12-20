@@ -50,7 +50,12 @@ def _sample_curve(fn, x_min: float, x_max: float, count: int) -> list[dict]:
 
 
 def build_gradient_descent_curve(params: dict, canvas: dict | None, duration: float = 8.0) -> dict:
-    """梯度下降演示（PRD §5.4 动画模板库的第一项）：损失曲线 + 迭代步数驱动注解。"""
+    """梯度下降演示（PRD §5.4 动画模板库的第一项，阶段二验收版式）。
+
+    迭代步数 t 同时驱动注解的参数值（θ 线性近似轨迹）与字幕步数；镜头在迭代中段
+    推近曲线（camera 视窗按画布比例算，不需要物化后的像素几何），收尾拉回全景——
+    「公式中的参数值、曲线上的点与损失曲线同步变化 + 镜头跟随」由同一组动画承载。
+    """
     steps = max(3, min(int(params.get("steps") or 8), 20))
     lr = float(params.get("lr") or 0.3)
     start = float(params.get("start_x") or -2.4)
@@ -60,7 +65,17 @@ def build_gradient_descent_curve(params: dict, canvas: dict | None, duration: fl
     duration = max(duration, 4.0)
     draw_end = round(duration * 0.3, 2)
     walk_start = draw_end
-    walk_end = round(duration * 0.92, 2)
+    walk_end = round(duration * 0.78, 2)
+    pull_back = round(duration * 0.78, 2)
+    width = float(canvas.get("width") or 1080) if canvas else 1080.0
+    height = float(canvas.get("height") or 1920) if canvas else 1920.0
+    # 视窗按画布比例取曲线所在的主体区域：布局把图表放在正文区，中段放大到约一半画幅。
+    zoom_view = {
+        "x": round(width * 0.2, 1),
+        "y": round(height * 0.22, 1),
+        "width": round(width * 0.6, 1),
+        "height": round(height * 0.5, 1),
+    }
     return {
         "layout": {
             "archetype": "curve_annotation",
@@ -99,8 +114,10 @@ def build_gradient_descent_curve(params: dict, canvas: dict | None, duration: fl
                 "start": draw_end,
                 "end": round(duration * 0.4, 2),
             },
-            # 迭代步数驱动字幕步数（运动基元 track，PRD §5.3.8）。曲线上的点（marker）的像素
-            # 坐标在布局物化时才确定，模板无法预知——marker 沿曲线的运动留给原型的动画槽位。
+            # 迭代节拍（运动基元 track，PRD §5.3.8）：字幕数步数、注解显示当前 θ 值
+            # （θ 轨迹线性近似）——同一时间窗的两个参数各自线性推进，画面同步更新。
+            # 曲线上的点（marker）的像素坐标在布局物化时才确定，沿曲线的精确运动
+            # 留给原型的动画槽位。
             {
                 "type": "track",
                 "target": "caption",
@@ -113,10 +130,39 @@ def build_gradient_descent_curve(params: dict, canvas: dict | None, duration: fl
                     {
                         "element": "caption",
                         "prop": "text",
-                        "format": "第 {t} 步：θ 沿负梯度走向谷底",
+                        "format": f"θ 从 {start:g} 出发，第 {{t}} 步（共 {steps} 步）",
                         "decimals": 0,
                     },
                 ],
+            },
+            {
+                "type": "track",
+                "target": "annotation",
+                "start": walk_start,
+                "end": walk_end,
+                "easing": "linear",
+                "from": start,
+                "to": end,
+                "driven": [
+                    {"element": "annotation", "prop": "text", "format": "θ = {t}", "decimals": 2},
+                ],
+            },
+            # 镜头跟随：迭代中段推近曲线所在的主体区域，收尾拉回全景（camera 基元）。
+            {
+                "type": "camera",
+                "target": "camera",
+                "start": walk_start,
+                "end": walk_end,
+                "easing": "ease_in_out",
+                "view": zoom_view,
+            },
+            {
+                "type": "camera",
+                "target": "camera",
+                "start": pull_back,
+                "end": round(duration * 0.96, 2),
+                "easing": "ease_in_out",
+                "view": {"x": 0, "y": 0, "width": width, "height": height},
             },
         ],
     }
