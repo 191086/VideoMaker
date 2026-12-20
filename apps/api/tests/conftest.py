@@ -119,6 +119,7 @@ _STORAGE_MODULES = (
     "app.services.manim",
     "app.services.projects",
     "app.services.render",
+    "app.services.share",
     "app.workers.tasks.export",
 )
 

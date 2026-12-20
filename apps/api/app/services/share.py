@@ -1,9 +1,10 @@
 """项目分享服务（PRD 第四阶段）：从数据库组装分享包 / 把分享包写回成新项目。
 
 导出：项目元数据 + 全部分镜（含生成好的场景）+ 素材引用清单 + 自定义模板定义。
-导入：新 id 重建项目与分镜（场景直接可用），素材按对象 key 匹配——同一实例直接命中
-对象存储；缺失的素材列进缺失清单返回（跨实例分享时用户需要重新上传）。自定义模板
-在导入时重建（新 id，template_key 重映射）。
+导入：新 id 重建项目与分镜（场景经 DSL 校验并规范化后直接可用）。素材采取复制策略：
+对象在存储里就复制成导入项目自己的 key 并建 Asset 行（删除原项目不会让导入断链，
+与项目复制同一策略）；不在存储里的列进缺失清单返回（跨实例分享时用户需要重新上传）。
+自定义模板在导入时重建（新 id，template_key 重映射）。
 """
 
 from __future__ import annotations
@@ -13,11 +14,20 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.assets import asset_key
 from app.core.share import build_package, validate_package
 from app.models import Asset, ContentTemplate, Project, Shot
-from app.services.projects import NotFoundError
+from app.services.projects import NotFoundError, _rebind_scene
+from app.services.storage import get_storage
 
-# 导入时跳过的分镜字段：场景里的媒体引用按原 key 保留（同一实例直接命中）。
+# 按素材类别兜底的 content_type：分享包缺这个字段时导入行不至于为空。
+_KIND_CONTENT_TYPES = {
+    "image": "image/png",
+    "video": "video/mp4",
+    "audio": "audio/mpeg",
+}
+
+# 导入时缺素材的提示：场景里的引用按原 key 保留，缺失对象需要重新上传。
 _MISSING_ASSET_HINT = "跨实例导入时素材对象不在存储里，需要重新上传并替换场景引用"
 
 
@@ -132,13 +142,21 @@ async def import_project_package(db: AsyncSession, package: dict) -> dict:
     db.add(project)
     await db.flush()
 
-    known_asset_keys = set((await db.scalars(select(Asset.key))).all())
-    missing_assets: list[dict] = []
-    for item in package.get("assets") or []:
-        if item.get("key") not in known_asset_keys:
-            missing_assets.append(item)
+    asset_map = await _import_assets(db, project, package.get("assets") or [])
+    missing_assets: list[dict] = [
+        item for item in package.get("assets") or [] if item.get("key") not in asset_map
+    ]
+
+    from app.schemas.scene import validate_scene
 
     for index, shot_data in enumerate(package.get("shots") or []):
+        scene = shot_data.get("scene")
+        if scene is not None:
+            # validate_package 已校验过；这里再取一次是为了拿规范化后的场景
+            # （dsl_version 归一、props 稳定化、安全区钳制），存储形态与编辑保存一致。
+            validation = validate_scene(scene)
+            if validation.success:
+                scene = validation.scene
         shot = Shot(
             project_id=project.id,
             order_index=shot_data.get("order_index", index),
@@ -149,15 +167,18 @@ async def import_project_package(db: AsyncSession, package: dict) -> dict:
             transition=shot_data.get("transition") or "none",
             duration=float(shot_data.get("duration") or 0),
             components=shot_data.get("components"),
-            scene=shot_data.get("scene"),
             layout=shot_data.get("layout"),
             subtitles=shot_data.get("subtitles"),
             narration_cues=shot_data.get("narration_cues"),
             voice_style=shot_data.get("voice_style"),
             voice_rate=shot_data.get("voice_rate"),
-            dsl_status="ok" if shot_data.get("scene") else "none",
+            dsl_status="ok" if scene is not None else "none",
         )
         db.add(shot)
+        await db.flush()
+        if scene is not None:
+            # 场景的 scene_id / narration_ref 指向新分镜 id；素材引用换成导入项目自己的对象。
+            shot.scene = _rebind_scene(scene, shot.id, asset_map)
 
     from app.services.projects import refresh_project_duration
 
@@ -166,6 +187,39 @@ async def import_project_package(db: AsyncSession, package: dict) -> dict:
     await db.commit()
     await db.refresh(project)
     return {"project": project, "missing_assets": missing_assets, "hint": _MISSING_ASSET_HINT}
+
+
+async def _import_assets(db: AsyncSession, project: Project, items: list) -> dict[str, str]:
+    """把分享包的素材复制成导入项目自己的对象并建 Asset 行，返回 旧 key → 新 key。
+
+    对象在存储里（同一实例或同存储）才复制：删除原项目会连带删它的素材对象，
+    导入项目不能共享原 key。缺失的 key 不建行、场景引用原样保留（列进缺失清单）。
+    """
+    storage = get_storage()
+    mapping: dict[str, str] = {}
+    for index, item in enumerate(items):
+        old_key = str(item.get("key") or "")
+        if not old_key or not storage.exists(old_key):
+            continue
+        filename = str(item.get("filename") or f"asset-{index}")
+        new_key = asset_key(project.id, uuid.uuid4().hex[:12], filename)
+        storage.copy(old_key, new_key)
+        mapping[old_key] = new_key
+        kind = item["kind"]
+        db.add(
+            Asset(
+                project_id=project.id,
+                kind=kind,
+                name=filename[:120],
+                key=new_key,
+                content_type=str(item.get("content_type") or _KIND_CONTENT_TYPES.get(kind, "")),
+                size=int(item.get("size") or 0),
+                width=item.get("width"),
+                height=item.get("height"),
+                duration=item.get("duration"),
+            )
+        )
+    return mapping
 
 
 async def _rebuild_custom_template(db: AsyncSession, template: dict | None) -> str | None:
