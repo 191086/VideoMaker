@@ -10,6 +10,7 @@ import type { Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Icon } from "@/components/icon";
 import { iconButton } from "@/components/ui";
+import { Timeline } from "./timeline";
 
 interface ScenePlayerProps {
   shot: Shot | null;
@@ -29,6 +30,8 @@ interface PlayerProps extends ScenePlayerProps {
   /** null = 适应窗口；其余是相对适应尺寸的倍率。 */
   zoom: number | null;
   onZoom: Dispatch<SetStateAction<number | null>>;
+  tracksOpen: boolean;
+  onToggleTracks: () => void;
 }
 
 const FALLBACK_SCENE = sampleScene;
@@ -50,6 +53,8 @@ export function ScenePlayer(props: ScenePlayerProps) {
   const guides = guidesOverride ?? settings.safeArea;
   // null = 适应窗口（100%）；其余倍率都相对适应尺寸。同样放在外层：切分镜时保留用户放大的状态。
   const [zoom, setZoom] = useState<number | null>(null);
+  // 时间轴的轨道可以收起，给画布让出空间；切分镜时保留。
+  const [tracksOpen, setTracksOpen] = useState(true);
   // 以分镜 id 作为 key 重挂载，切换分镜时时间轴自然归零。
   return (
     <PlayerInner
@@ -59,6 +64,8 @@ export function ScenePlayer(props: ScenePlayerProps) {
       onToggleGuides={() => setGuidesOverride(!guides)}
       zoom={zoom}
       onZoom={setZoom}
+      tracksOpen={tracksOpen}
+      onToggleTracks={() => setTracksOpen((open) => !open)}
     />
   );
 }
@@ -90,7 +97,7 @@ function syncAudioTime(audio: HTMLAudioElement, time: number) {
   audio.currentTime = Math.min(time, Math.max(audio.duration - 0.01, 0));
 }
 
-function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom }: PlayerProps) {
+function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
   const scene = shot?.scene ?? FALLBACK_SCENE;
   const duration = shot?.scene ? shot.scene.duration : 0;
   // 画布缩放：先量出预览区能给出多大，再按倍率撑开画布；超过预览区的部分靠滚动平移。
@@ -270,18 +277,7 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
         >
           <Icon name={playing ? "pause" : "play"} />
         </button>
-        <input
-          type="range"
-          min={0}
-          max={Math.max(duration, 0.01)}
-          step={0.01}
-          value={Math.min(time, duration)}
-          onChange={(e) => seek(Number(e.target.value))}
-          disabled={!shot}
-          className="min-h-11 min-w-0 flex-1 accent-accent"
-          aria-label="时间轴"
-        />
-        <span className="w-32 whitespace-nowrap text-right font-mono text-sm text-muted">
+        <span className="ml-auto w-32 whitespace-nowrap text-right font-mono text-sm text-muted">
           {time.toFixed(2)}s / {duration.toFixed(2)}s
         </span>
         {/* 画布缩放：100% 是适应窗口；点百分比回到适应窗口，Ctrl / ⌘ + 滚轮也可以缩放。 */}
@@ -317,6 +313,17 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
         </div>
         <button
           type="button"
+          onClick={onToggleTracks}
+          className={cn(iconButton, "border border-line bg-panel hover:bg-hover")}
+          disabled={!shot?.scene}
+          aria-pressed={tracksOpen}
+          aria-label={tracksOpen ? "收起时间轴轨道" : "展开时间轴轨道"}
+          title={tracksOpen ? "收起时间轴轨道，给画布让出空间" : "展开时间轴轨道"}
+        >
+          <Icon name={tracksOpen ? "panel-close" : "panel-open"} />
+        </button>
+        <button
+          type="button"
           onClick={onToggleGuides}
           className={cn(iconButton, "border border-line bg-panel hover:bg-hover", guides && "border-accent/50 text-accent-ink")}
           aria-pressed={guides}
@@ -326,6 +333,17 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
           <Icon name="frame" />
         </button>
       </div>
+      {/* 多轨时间轴：刻度、场景 / 动画 / 旁白 / 字幕 / 音乐轨道与播放头，拖动即定位。 */}
+      {shot?.scene ? (
+        <Timeline
+          shot={shot}
+          time={time}
+          selectedElementId={selectedElementId}
+          onSeek={seek}
+          onSelectElement={(id) => onSelectElement(id)}
+          tracksOpen={tracksOpen}
+        />
+      ) : null}
       {/* 配音随主时间轴播放（见上方联动逻辑），原生 audio 控件不再单独露出。 */}
       {shot?.has_audio ? <audio ref={audioRef} preload="auto" className="hidden" aria-label="分镜旁白" /> : null}
     </div>
