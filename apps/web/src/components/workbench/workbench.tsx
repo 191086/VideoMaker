@@ -31,7 +31,7 @@ import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
 import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
 import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
-import type { Asset, Project, ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
+import type { Asset, Project, ProjectDetail, RefineResult, RenderJob, Shot, SubtitleStyleData } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
@@ -158,6 +158,8 @@ export function Workbench({ projectId }: { projectId: string }) {
   const applyDetail = useCallback(
     (detail: ProjectDetail, selectShotId?: string | null) => {
       setProject(detail);
+      // 字幕样式合并的基线跟着服务器走（排队中的请求完成后在这里同步）。
+      subtitleStyleRef.current = detail.subtitle_style ?? {};
       history.reset(detail.shots);
       markSynced(detail.shots);
       setSceneIssues([]);
@@ -674,6 +676,30 @@ export function Workbench({ projectId }: { projectId: string }) {
     [],
   );
 
+  // 字幕样式是项目级设置（PRD §5.7.2）：改完立刻反映到预览（成片在导出时从项目读取）。
+  // 样式编辑器的每次改动只带被改的字段，这里排队合并到项目上已保存的值：
+  // 连续快速改多个字段时，每个请求都基于服务器最新值，不会互相覆盖（patch 为空对象 = 整体恢复默认）。
+  const subtitleStyleRef = useRef<SubtitleStyleData>({});
+  // 同一时间只发一个字幕样式请求：上一次保存完成后才合并下一次的改动。
+  const subtitleStyleChain = useRef<Promise<unknown>>(Promise.resolve());
+  const patchSubtitleStyle = useCallback(
+    (patch: SubtitleStyleData) => {
+      if (!projectId) return;
+      subtitleStyleChain.current = subtitleStyleChain.current
+        .then(async () => {
+          const base = Object.keys(patch).length === 0 ? {} : subtitleStyleRef.current;
+          const saved = await api.updateProject(projectId, { subtitle_style: { ...base, ...patch } });
+          subtitleStyleRef.current = saved.subtitle_style ?? {};
+          mergeProject(saved);
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ApiError) setError(describeError(error));
+          else throw error;
+        });
+    },
+    [mergeProject, projectId],
+  );
+
   const generatePlan = () =>
     run("生成策划", async () => {
       mergeProject(await api.generatePlan(projectId));
@@ -978,6 +1004,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           <ScenePlayer
             shot={selectedShot}
             canvas={projectCanvas}
+            subtitleStyle={project?.subtitle_style ?? undefined}
             selectedElementId={selectedElementId}
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
             onDragStartElement={setSelectedElementId}
@@ -990,6 +1017,8 @@ export function Workbench({ projectId }: { projectId: string }) {
           <Inspector
             shot={selectedShot}
             assets={assets ?? []}
+            subtitleStyle={project?.subtitle_style ?? null}
+            onChangeSubtitleStyle={patchSubtitleStyle}
             selectedElementId={selectedElementId}
             sceneIssues={sceneIssues}
             sceneIssuesBlocking={sceneIssuesBlocking}

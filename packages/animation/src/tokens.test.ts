@@ -220,6 +220,7 @@ test("渲染代码不出现脱离令牌的硬编码视觉值", () => {
     "text-metrics.ts",
     "scale.ts",
     "image-fit.ts",
+    "subtitle-style.ts",
   ];
   for (const file of files) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");

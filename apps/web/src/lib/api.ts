@@ -100,7 +100,9 @@ export const api = {
     request<Project>("/api/projects", { ...json(body), method: "POST" }),
   updateProject: (
     id: string,
-    body: Partial<Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "plan" | "brief" | "origins">>,
+    body: Partial<
+      Pick<Project, "name" | "topic" | "audience" | "description" | "style_preset" | "subtitle_style" | "plan" | "brief" | "origins">
+    >,
   ) => request<Project>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
   // 从一段输入里提取创作要求：explicit 是用户已经填好的字段，AI 不覆盖它们。
   extractBrief: (body: { kind: InputKind; content: string; explicit?: Partial<Brief> }) =>

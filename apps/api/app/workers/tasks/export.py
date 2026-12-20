@@ -69,12 +69,14 @@ async def _export(db, job) -> tuple[str, Path]:
             "audioSrc": audio_src,
             "subtitles": subtitles,
             "narrationCues": shot.narration_cues or [],
+            "subtitleStyle": project.subtitle_style or None,
         }
         digest = _content_hash(
             {
                 "scene": shot.scene,
                 "subtitles": subtitles,
                 "audio": hashlib.sha1(audio_bytes).hexdigest(),
+                "subtitleStyle": project.subtitle_style,
                 "pipeline": render_service.RENDER_PIPELINE_VERSION,
             }
         )

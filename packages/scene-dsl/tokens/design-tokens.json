@@ -123,7 +123,8 @@
 
   "font": {
     "sans": "Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    "math": "'STIX Two Math', 'Times New Roman', 'Songti SC', serif"
+    "math": "'STIX Two Math', 'Times New Roman', 'Songti SC', serif",
+    "serif": "'Noto Serif SC', 'Songti SC', 'Times New Roman', serif"
   },
 
   "type": {

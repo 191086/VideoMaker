@@ -9,6 +9,7 @@ import {
   mediaKeyOf,
   sceneUsesLatex,
   type SubtitleCue,
+  type SubtitleStyle,
   type VideoRenderer,
   type WordCue,
 } from "@videomaker/animation";
@@ -26,6 +27,8 @@ export type SceneCompositionProps = {
   subtitles?: SubtitleCue[];
   /** edge-tts 词级时间戳，供后续动画锚点使用。 */
   narrationCues?: WordCue[];
+  /** 项目级字幕样式（PRD §5.7.2）；缺省与原有渲染一致。 */
+  subtitleStyle?: SubtitleStyle;
 };
 
 /**
@@ -129,7 +132,13 @@ function useSceneAssetsReady(scene: Scene, root: RefObject<HTMLDivElement | null
  * 单个分镜的 Remotion 合成。
  * 与 web 画布预览使用同一个 SceneRenderer 与字幕层，仅时间来源不同：这里由 Remotion 帧号换算。
  */
-export const SceneComposition: FC<SceneCompositionProps> = ({ scene: rawScene, audioSrc, subtitles, narrationCues }) => {
+export const SceneComposition: FC<SceneCompositionProps> = ({
+  scene: rawScene,
+  audioSrc,
+  subtitles,
+  narrationCues,
+  subtitleStyle,
+}) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   // 先规范化场景：补齐 Schema 默认值（fit、startAt 等）。Root 的 calculateMetadata 已经校验过，
@@ -151,6 +160,7 @@ export const SceneComposition: FC<SceneCompositionProps> = ({ scene: rawScene, a
           height="100%"
           subtitles={subtitles}
           narrationCues={narrationCues}
+          subtitleStyle={subtitleStyle}
           videoRenderer={videoRenderer}
           resolveMediaSrc={resolveMediaSrc}
         />

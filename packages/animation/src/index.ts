@@ -6,6 +6,8 @@ export { translateElement, resizeElement, resizeFromCorner, RESIZE_CURSORS } fro
 export type { Point, ElementBox, Corner } from "./edit";
 export { SubtitleLayer, activeCue } from "./subtitles";
 export type { SubtitleCue, WordCue } from "./subtitles";
+export { highlightSegments, anyHit } from "./subtitle-style";
+export type { SubtitleStyle, HighlightSpan } from "./subtitle-style";
 export { registerElement, getElementComponent, listElementComponents, elementBounds } from "./registry";
 export type { ElementComponent, ElementComponentProps } from "./registry";
 export { expandLayout, resolveSceneForRender, clampToSafeArea, validateLayout } from "./layouts";

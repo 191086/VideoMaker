@@ -1,5 +1,8 @@
 import type { Scene, SceneLayout, StylePreset } from "@videomaker/scene-dsl";
-import type { SubtitleCue } from "@videomaker/animation";
+import type { SubtitleCue, SubtitleStyle } from "@videomaker/animation";
+
+/** 项目级字幕样式（PRD §5.7.2）：全部可选，缺省与没有样式时的渲染一致；颜色是令牌名或 #RRGGBB。 */
+export type SubtitleStyleData = SubtitleStyle;
 
 /** 与 apps/api/app/schemas/api.py 的响应结构保持一致（snake_case）。 */
 
@@ -142,6 +145,8 @@ export interface Project {
   /** 创作要求；老项目没有。 */
   brief: Brief | null;
   origins: Record<BriefField, FieldOrigin> | null;
+  /** 项目级字幕样式（PRD §5.7.2）；没有设置过时为 null，渲染走缺省值。 */
+  subtitle_style: SubtitleStyleData | null;
   duration: number;
   aspect_ratio: string;
   /** 封面图的相对地址（相对 API 根），经 api.mediaUrl 解析；没有封面时为 null。 */

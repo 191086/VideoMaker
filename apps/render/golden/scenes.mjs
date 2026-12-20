@@ -678,6 +678,32 @@ export const scenes = [
     }),
   },
   {
+    // 字幕样式（PRD §5.7.2）：顶部位置、宋体系、描边、金色文字、关键词高亮与升起入场；
+    // 缺省样式与不传样式时渲染完全一致（见 subtitle_portrait）。
+    name: "subtitle_styled",
+    frame: 150,
+    subtitles: [{ start: 0, end: 8, text: "每一步都沿着负梯度方向更新参数" }],
+    subtitleStyle: {
+      position: "top",
+      font: "serif",
+      color: "#FFE082",
+      size: 36,
+      strokeColor: "black",
+      strokeWidth: 4,
+      highlightWords: ["负梯度"],
+      highlightColor: "accent",
+      animation: "rise",
+    },
+    scene: base("subtitle_styled", {
+      elements: [],
+      layout: {
+        archetype: "hero_statement",
+        slots: { kicker: "核心结论", headline: "梯度下降的本质，是沿损失曲面往低处走" },
+      },
+      animations: [],
+    }),
+  },
+  {
     // 横屏 hero：标题区在顶部、核心结论居中；字幕贴近底边，块宽比竖屏窄（不与画面同宽）。
     name: "landscape_hero",
     frame: 150,

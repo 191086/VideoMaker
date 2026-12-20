@@ -6,6 +6,7 @@ import { resolveAnimationAnchors } from "./anchors";
 import { resolveSceneForRender } from "./layouts";
 import { resolveElementState } from "./state";
 import { SubtitleLayer, type SubtitleCue, type WordCue } from "./subtitles";
+import type { SubtitleStyle } from "./subtitle-style";
 import { resolveTokens } from "./theme";
 import { resolveSceneTokens } from "./tokens";
 import {
@@ -31,6 +32,8 @@ export interface SceneRendererProps {
   subtitles?: SubtitleCue[];
   /** 可选：edge-tts 词级时间戳，供后续动画锚点使用（当前仅透传）。 */
   narrationCues?: WordCue[];
+  /** 项目级字幕样式（PRD §5.7.2）；缺省与原有渲染一致。 */
+  subtitleStyle?: SubtitleStyle;
   /** 可选（仅编辑器使用）：当前选中元素 id，绘制选框。 */
   selectedElementId?: string;
   /** 可选（仅编辑器使用）：点击元素回调。 */
@@ -118,6 +121,7 @@ export function SceneRenderer({
   className,
   subtitles,
   narrationCues,
+  subtitleStyle,
   selectedElementId,
   onElementClick,
   onElementDragStart,
@@ -403,7 +407,16 @@ export function SceneRenderer({
           </g>
         );
       })}
-      {subtitles ? <SubtitleLayer cues={subtitles} time={time} width={canvas.width} height={canvas.height} tokens={tokens} /> : null}
+      {subtitles ? (
+        <SubtitleLayer
+          cues={subtitles}
+          time={time}
+          width={canvas.width}
+          height={canvas.height}
+          tokens={tokens}
+          style={subtitleStyle}
+        />
+      ) : null}
     </svg>
   );
 

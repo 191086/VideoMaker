@@ -340,6 +340,10 @@ async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
     # 用户编辑过的策划与 LLM 生成的走同一个规范化入口：丢掉空项、截断超长内容。
     if changes.get("plan") is not None:
         changes["plan"] = normalize_plan(changes["plan"])
+    # 字幕样式：规范化后整体存储（丢掉未设的字段）。model_dump 已把嵌套模型转成 dict，
+    # 所以从原始请求对象上取模型；显式传 null 时仍是 None → 整体清空，恢复缺省渲染。
+    if data.subtitle_style is not None:
+        changes["subtitle_style"] = data.subtitle_style.to_storage()
     # 创作要求：主题 / 受众同步到列上，其余与来源一起存进 brief。
     if changes.get("brief") is not None:
         # 输出比例决定全片画布（安全区、分区与布局原型都按画幅排版）：已经有生成好的场景后不能再改，
@@ -504,6 +508,7 @@ async def duplicate_project(db, project_id: str) -> Project:
         plan=copy.deepcopy(source.plan),
         llm_provider=source.llm_provider,
         style_preset=copy.deepcopy(source.style_preset),
+        subtitle_style=copy.deepcopy(source.subtitle_style),
         settings=copy.deepcopy(source.settings),
         cover_key=source.cover_key,
         duration=source.duration,

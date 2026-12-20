@@ -29,6 +29,7 @@ from app.core.plan import (
     PlanSection,
     normalize_plan,
 )
+from app.core.tokens import is_color_value
 from app.schemas.scene import ANIMATION_TYPES, ELEMENT_TYPES, TransitionType
 
 
@@ -164,6 +165,7 @@ class ProjectUpdate(BaseModel):
     audience: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=2000)
     style_preset: dict | None = None
+    subtitle_style: SubtitleStyleIn | None = None
     plan: PlanIn | None = None
     brief: BriefIn | None = None
     origins: BriefOrigins | None = None
@@ -245,6 +247,7 @@ class ProjectOut(_ORM):
     brief: dict | None
     """创作要求各字段的来源：explicit（用户给出或改过）/ inferred（AI 推断或系统缺省）。"""
     origins: dict | None
+    subtitle_style: dict | None
     duration: float
     aspect_ratio: str
     cover_url: str | None
@@ -332,6 +335,48 @@ class ShotsMergeRequest(BaseModel):
 
 class AIEditRequest(BaseModel):
     instruction: str = Field(min_length=1, max_length=2000)
+
+
+class SubtitleStyleIn(BaseModel):
+    """项目级字幕样式（PRD §5.7.2）。全部可选：缺省值与没有样式时的渲染完全一致。
+
+    颜色写设计令牌名或 #RRGGBB；存储形态用 camelCase，渲染端（packages/animation）直接消费。
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    position: Literal["bottom", "top"] | None = None
+    font: Literal["sans", "serif"] | None = None
+    color: str | None = Field(default=None, max_length=64)
+    size: int | None = Field(default=None, ge=16, le=96)
+    strokeColor: str | None = Field(default=None, max_length=64)
+    strokeWidth: float | None = Field(default=None, ge=0, le=8)
+    highlightColor: str | None = Field(default=None, max_length=64)
+    highlightWords: list[str] | None = None
+    animation: Literal["none", "fade", "rise"] | None = None
+
+    @field_validator("color", "strokeColor", "highlightColor")
+    @classmethod
+    def _check_color(cls, value: str | None) -> str | None:
+        if value is not None and not is_color_value(value):
+            raise ValueError(f"颜色要写设计令牌名或 #RRGGBB，不认识：{value}")
+        return value
+
+    @field_validator("highlightWords")
+    @classmethod
+    def _check_words(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        words: list[str] = []
+        for raw in value:
+            word = str(raw).strip()[:20]
+            if word and word not in words:
+                words.append(word)
+        return words[:12]
+
+    def to_storage(self) -> dict:
+        """存储形态：丢掉未设的字段，历史数据不会多出键。"""
+        return self.model_dump(exclude_none=True)
 
 
 class TTSRequest(BaseModel):

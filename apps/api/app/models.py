@@ -44,6 +44,8 @@ class Project(Base):
     source_content: Mapped[str | None] = mapped_column(Text, nullable=True)
     """创作要求（PRD §5.2.1）：主题、受众、时长、内容重点、表达方式、输出比例，以及各字段的来源。"""
     brief: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    subtitle_style: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """项目级字幕样式（PRD §5.7.2）：位置 / 字体 / 颜色 / 字号 / 描边 / 关键词高亮 / 动画。"""
     """封面图的对象存储 key：导出成功后自动取成片首帧，也可以手动指定。"""
     cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     """全部分镜时长之和（秒），分镜变化时由服务层同步；列表与卡片展示用。"""

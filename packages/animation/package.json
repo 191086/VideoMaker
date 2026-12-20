@@ -10,7 +10,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/anchors.test.ts src/edit.test.ts src/formula.test.ts src/text-metrics.test.ts src/charts.test.ts src/tokens.test.ts src/transitions.test.ts src/video.test.ts"
+    "test": "node --experimental-strip-types --test src/anchors.test.ts src/edit.test.ts src/formula.test.ts src/text-metrics.test.ts src/charts.test.ts src/subtitle-style.test.ts src/tokens.test.ts src/transitions.test.ts src/video.test.ts"
   },
   "dependencies": {
     "@videomaker/scene-dsl": "workspace:*",

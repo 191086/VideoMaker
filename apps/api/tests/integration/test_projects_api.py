@@ -868,3 +868,36 @@ async def test_duplicate_project_clones_shots_scenes_and_history(
 
     missing = await client.post("/api/projects/nope/duplicate")
     assert missing.status_code == 404
+
+
+async def test_subtitle_style_is_project_level_and_copied_with_the_project(
+    client: AsyncClient, project: dict
+) -> None:
+    """字幕样式（PRD §5.7.2）存在项目上：PATCH 规范化存储，复制项目一并带上。"""
+    response = await client.patch(
+        f"/api/projects/{project['id']}",
+        json={
+            "subtitle_style": {
+                "position": "top",
+                "color": "warm",
+                "highlightWords": ["梯度", " 梯度 ", ""],
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    # 高亮词去重去空；未设的字段不出现在存储形态里。
+    assert response.json()["subtitle_style"] == {
+        "position": "top",
+        "color": "warm",
+        "highlightWords": ["梯度"],
+    }
+
+    duplicate = await client.post(f"/api/projects/{project['id']}/duplicate")
+    assert duplicate.status_code == 201, duplicate.text
+    assert duplicate.json()["subtitle_style"] == response.json()["subtitle_style"]
+
+    invalid = await client.patch(
+        f"/api/projects/{project['id']}", json={"subtitle_style": {"color": "黄色"}}
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["body", "subtitle_style", "color"]

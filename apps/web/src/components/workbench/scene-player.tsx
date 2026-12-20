@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, resolveTokens, sampleScene, sceneUsesLatex, type ElementBox, type Point } from "@videomaker/animation";
+import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, resolveTokens, sampleScene, sceneUsesLatex, type ElementBox, type Point, type SubtitleStyle } from "@videomaker/animation";
 import { DESIGN_TOKENS } from "@videomaker/scene-dsl";
 import { API_BASE, api } from "@/lib/api";
 import { useSettings } from "@/lib/settings";
@@ -16,6 +16,8 @@ interface ScenePlayerProps {
   shot: Shot | null;
   /** 项目的画布（由输出比例决定）：没有选中分镜时，预览框按它的大小占位。 */
   canvas?: { width: number; height: number };
+  /** 项目级字幕样式（PRD §5.7.2）；不传走缺省渲染。 */
+  subtitleStyle?: SubtitleStyle;
   selectedElementId: string | null;
   onSelectElement: (id: string) => void;
   /** 拖动开始（位移已超过阈值）：用于让宿主选中被拖元素。 */
@@ -124,7 +126,7 @@ function syncAudioTime(audio: HTMLAudioElement, time: number) {
   audio.currentTime = Math.min(time, Math.max(audio.duration - 0.01, 0));
 }
 
-function PlayerInner({ shot, canvas, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
+function PlayerInner({ shot, canvas, subtitleStyle, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
   // 没有选中分镜时用示例场景占位；画布换成项目的（横屏项目的占位框也是横的）。
   const fallback = useMemo(
     () => (canvas ? { ...FALLBACK_SCENE, canvas: { ...canvas, background: FALLBACK_SCENE.canvas.background } } : FALLBACK_SCENE),
@@ -279,6 +281,7 @@ function PlayerInner({ shot, canvas, selectedElementId, onSelectElement, onDragS
                   className="shadow-2xl"
                   subtitles={shot.subtitles ?? undefined}
                   narrationCues={shot.narration_cues ?? undefined}
+                  subtitleStyle={subtitleStyle}
                   resolveMediaSrc={resolveMediaSrc}
                   selectedElementId={selectedElementId ?? undefined}
                   onElementClick={onSelectElement}

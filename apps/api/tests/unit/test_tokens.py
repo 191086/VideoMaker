@@ -295,3 +295,45 @@ def test_every_palette_is_selectable(palette: str) -> None:
     assert tokens["palette"] == palette
     expected = design_tokens()["palettes"][palette]["colors"]["accent"]
     assert tokens["color"]["accent"] == expected
+
+
+def test_subtitle_style_schema_normalizes_and_rejects_bad_values() -> None:
+    """字幕样式（PRD §5.7.2）：缺省与不传一致；颜色必须是令牌名或 #RRGGBB；高亮词去重限量。"""
+    from app.schemas.api import SubtitleStyleIn
+
+    # 空样式 = 全缺省，存储形态是空对象（渲染端走与没有样式完全一致的路径）。
+    assert SubtitleStyleIn().to_storage() == {}
+    styled = SubtitleStyleIn(
+        position="top",
+        font="serif",
+        color="warm",
+        size=36,
+        strokeColor="#000000",
+        strokeWidth=4,
+        highlightColor="accent",
+        highlightWords=[" 梯度 ", "学习率", "梯度", "", "x" * 40],
+        animation="rise",
+    )
+    assert styled.to_storage() == {
+        "position": "top",
+        "font": "serif",
+        "color": "warm",
+        "size": 36,
+        "strokeColor": "#000000",
+        "strokeWidth": 4,
+        "highlightColor": "accent",
+        "highlightWords": ["梯度", "学习率", "x" * 20],
+        "animation": "rise",
+    }
+    # 超量的话题不报错，截断到 12 个（与创作要求规范化同一口径：丢掉空项、截断超长内容）。
+    clamped = SubtitleStyleIn(highlightWords=[f"词{i}" for i in range(13)])
+    assert len(clamped.to_storage()["highlightWords"]) == 12
+
+    with pytest.raises(ValueError):
+        SubtitleStyleIn(color="黄色")
+    with pytest.raises(ValueError):
+        SubtitleStyleIn(strokeColor="rgb(0,0,0)")
+    with pytest.raises(ValueError):
+        SubtitleStyleIn(position="middle")
+    with pytest.raises(ValueError):
+        SubtitleStyleIn(size=8)

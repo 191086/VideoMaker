@@ -16,6 +16,7 @@ import {
 import { isMediaRef, type SubtitleCue } from "@videomaker/animation";
 import { Alert, Button, Field, Input, NumberField, Select, Textarea, TextField } from "@/components/ui";
 import type { TTSOptions } from "@/lib/api";
+import type { SubtitleStyleData } from "@/lib/types";
 import { Icon } from "@/components/icon";
 import { api } from "@/lib/api";
 import { assetAspectRatio } from "@/lib/assets";
@@ -84,6 +85,9 @@ interface InspectorProps {
   onChangeElementOrder: (elementId: string, action: LayerAction) => void;
   onChangeAnimations: (animations: unknown[]) => void;
   onChangeSubtitles: (cues: SubtitleCue[]) => void;
+  /** 项目级字幕样式与它的修改（PRD §5.7.2）：改的是整个项目，预览与成片即时生效。 */
+  subtitleStyle?: SubtitleStyleData | null;
+  onChangeSubtitleStyle?: (patch: SubtitleStyleData) => void;
   onAiEdit: (instruction: string) => Promise<void>;
   /** 视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。失败时抛错，由调用方提示。 */
   onAiRefine: () => Promise<RefineResult | null>;
@@ -235,7 +239,14 @@ export function Inspector(props: InspectorProps) {
         {tab === "ai" ? (
           <AiTab key={shot.id} shot={shot} onAiEdit={props.onAiEdit} onAiRefine={props.onAiRefine} busy={props.busy} />
         ) : null}
-        {tab === "subtitles" ? <SubtitlesTab shot={shot} onChangeSubtitles={props.onChangeSubtitles} /> : null}
+        {tab === "subtitles" ? (
+          <SubtitlesTab
+            shot={shot}
+            onChangeSubtitles={props.onChangeSubtitles}
+            style={props.subtitleStyle ?? null}
+            onChangeStyle={props.onChangeSubtitleStyle}
+          />
+        ) : null}
         {tab === "history" ? (
           <HistoryTab
             key={shot.id}
@@ -1469,11 +1480,130 @@ function HistoryTab({
   );
 }
 
-function SubtitlesTab({ shot, onChangeSubtitles }: { shot: Shot; onChangeSubtitles: (cues: SubtitleCue[]) => void }) {
+/** 字幕样式的颜色输入：本地草稿，失焦才提交（输入过程中间态往往不是合法颜色）。 */
+function StyleColorInput({ label, value, onSubmit }: { label: string; value: string | null | undefined; onSubmit: (text: string) => void }) {
+  const [draft, setDraft] = useState(value ?? "");
+  const [prev, setPrev] = useState(value);
+  if (prev !== value) {
+    setPrev(value);
+    setDraft(value ?? "");
+  }
+  return (
+    <label className="block text-xs text-muted">
+      <span className="mb-1 block">{label}</span>
+      <Input
+        value={draft}
+        placeholder="令牌名或 #RRGGBB"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          const text = draft.trim();
+          if (text !== (value ?? "")) onSubmit(text);
+        }}
+      />
+    </label>
+  );
+}
+
+/**
+ * 字幕样式（项目级）：位置 / 字体 / 颜色 / 字号 / 描边 / 关键词高亮 / 动画（PRD §5.7.2）。
+ * onChange 只传被改动的字段（undefined / null 表示恢复该字段的缺省值），宿主负责与项目上
+ * 已保存的值合并——连续快速改多个字段时，每个请求都基于服务器最新值，不会互相覆盖。
+ */
+function SubtitleStyleFields({ style, onChange }: { style: SubtitleStyleData; onChange: (patch: SubtitleStyleData) => void }) {
+  return (
+    <div className="rounded-lg border border-line bg-background p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-xs font-medium text-muted">字幕样式</span>
+        <button
+          type="button"
+          className="rounded px-2 py-1 text-xs text-accent-ink hover:bg-selected"
+          onClick={() => onChange({})}
+        >
+          恢复默认
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="位置" hint="顶部贴安全区上缘，会与镜头标题同区：适合没有标题的画面">
+          <Select value={style.position ?? "bottom"} onChange={(e) => onChange({ position: e.target.value === "top" ? "top" : undefined })}>
+            <option value="bottom">底部（默认）</option>
+            <option value="top">顶部</option>
+          </Select>
+        </Field>
+        <Field label="字体">
+          <Select value={style.font ?? "sans"} onChange={(e) => onChange({ font: e.target.value === "serif" ? "serif" : undefined })}>
+            <option value="sans">黑体系（默认）</option>
+            <option value="serif">宋体系</option>
+          </Select>
+        </Field>
+        <StyleColorInput label="文字颜色" value={style.color} onSubmit={(text) => onChange({ color: text || undefined })} />
+        <Field label="字号（px）">
+          <Input
+            type="number"
+            min={16}
+            max={96}
+            value={style.size ?? ""}
+            placeholder="默认 40"
+            onChange={(e) => onChange({ size: e.target.value === "" ? undefined : Math.max(16, Math.min(96, Number(e.target.value) || 40)) })}
+          />
+        </Field>
+        <StyleColorInput label="描边颜色" value={style.strokeColor} onSubmit={(text) => onChange({ strokeColor: text || null })} />
+        <Field label="描边宽度（px）">
+          <Input
+            type="number"
+            min={0}
+            max={8}
+            step={0.5}
+            value={style.strokeWidth ?? ""}
+            placeholder="默认 3"
+            onChange={(e) => onChange({ strokeWidth: e.target.value === "" ? undefined : Math.max(0, Math.min(8, Number(e.target.value) || 3)) })}
+          />
+        </Field>
+        <StyleColorInput label="高亮颜色" value={style.highlightColor} onSubmit={(text) => onChange({ highlightColor: text || undefined })} />
+        <Field label="动画">
+          <Select
+            value={style.animation ?? "none"}
+            onChange={(e) => onChange({ animation: e.target.value === "none" ? undefined : (e.target.value as "fade" | "rise") })}
+          >
+            <option value="none">无（默认）</option>
+            <option value="fade">淡入</option>
+            <option value="rise">升起</option>
+          </Select>
+        </Field>
+      </div>
+      <Field label="高亮关键词" hint="逗号分隔；出现在字幕里就整词染色，最多 12 个">
+        <Input
+          value={(style.highlightWords ?? []).join("，")}
+          placeholder="例如：梯度，学习率"
+          onChange={(e) =>
+            onChange({
+              highlightWords: e.target.value
+                .split(/[,，]/)
+                .map((word) => word.trim())
+                .filter(Boolean),
+            })
+          }
+        />
+      </Field>
+    </div>
+  );
+}
+
+function SubtitlesTab({
+  shot,
+  onChangeSubtitles,
+  style,
+  onChangeStyle,
+}: {
+  shot: Shot;
+  onChangeSubtitles: (cues: SubtitleCue[]) => void;
+  style: SubtitleStyleData | null;
+  onChangeStyle?: (patch: SubtitleStyleData) => void;
+}) {
   const cues = shot.subtitles ?? [];
   const update = (index: number, patch: Partial<SubtitleCue>) => onChangeSubtitles(cues.map((c, i) => (i === index ? { ...c, ...patch } : c)));
   return (
     <>
+      {onChangeStyle ? <SubtitleStyleFields style={style ?? {}} onChange={onChangeStyle} /> : null}
       <p className="text-xs text-muted">
         配音时自动按旁白切分；可以单独修改文字和时间。{shot.has_audio ? "" : "（尚未配音，暂无字幕）"}
       </p>
