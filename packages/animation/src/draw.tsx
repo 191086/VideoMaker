@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
 import { BASE_TOKENS } from "./theme";
+import { measureEm } from "./text-metrics";
 
 /**
  * 与场景无关的默认字体 / 行高，供没有传入令牌的工具函数兜底。
@@ -10,8 +11,7 @@ export const SANS_FONT = BASE_TOKENS.font.sans;
 export const MATH_FONT = BASE_TOKENS.font.math;
 export const DEFAULT_LINE_HEIGHT = BASE_TOKENS.lineHeight.normal;
 
-const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/;
-const WIDE_SYMBOL = /[\u2190-\u21ff\u2200-\u22ff\u27f0-\u27ff]/;
+export { measureEm } from "./text-metrics";
 
 /** Canvas 2D 上下文惰性创建：仅在浏览器 / Remotion 渲染环境可用，SSR 时回退到估算。 */
 let measureCanvas: HTMLCanvasElement | null = null;
@@ -46,18 +46,6 @@ export function measureTextWidth(
   const width = measureContext.measureText(text).width;
   measureCache.set(key, width);
   return width;
-}
-
-/** 粗略估算文本宽度（em 倍数）：CJK/全角约 1em，数学符号约 0.8em，其余约 0.55em。 */
-export function measureEm(text: string): number {
-  let em = 0;
-  for (const ch of text) {
-    if (ch === " ") em += 0.3;
-    else if (CJK.test(ch)) em += 1;
-    else if (WIDE_SYMBOL.test(ch)) em += 0.8;
-    else em += 0.55;
-  }
-  return em;
 }
 
 /**

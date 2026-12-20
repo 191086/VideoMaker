@@ -157,6 +157,7 @@ test("渲染代码不出现脱离令牌的硬编码视觉值", () => {
     ...readdirSync(new URL("components/", import.meta.url)).map((name) => `components/${name}`),
     "subtitles.tsx",
     "layouts.ts",
+    "text-metrics.ts",
   ];
   for (const file of files) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");

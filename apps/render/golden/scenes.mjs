@@ -92,6 +92,24 @@ export const scenes = [
     }),
   },
   {
+    // 标题放不进标题区时的适配：22 个字在 title 字号下折成两行、超出 130px 的标题区，
+    // 于是退到 subtitle 两行，盒子长到 112 并在标题区内居中（与服务端 fit_title 的取值一致）。
+    name: "layout_long_title",
+    frame: 150,
+    scene: base("layout_long_title", {
+      elements: [],
+      layout: {
+        archetype: "curve_annotation",
+        slots: {
+          title: "从零开始讲解广义优势估计的数学推导与计算过程",
+          chart: { points: curvePoints, xMin: -5, xMax: 5, yMin: 0, yMax: 16 },
+          annotation: { at: { x: 0, y: 0.4 }, text: "最小值附近" },
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
     name: "pipeline_full",
     frame: 150,
     scene: base("pipeline_full", {

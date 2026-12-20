@@ -524,3 +524,104 @@ def test_apply_locked_elements_preserves_locked_elements_and_animations() -> Non
     # 锁定元素的动画必须来自旧场景。
     title_anim = next(a for a in merged["animations"] if a["target"] == "title")
     assert title_anim == {"type": "fade_in", "target": "title", "start": 0, "end": 1}
+
+
+def test_layout_title_fits_the_title_zone() -> None:
+    """标题区只有 130px 高：放不下的标题退到小一档的字阶、盒子长高；极长的按容量截断。
+
+    回归：此前标题盒子固定 90px 高，稍长的标题折成两行就被布局检查判为「文本高度超过容器」，
+    模型产出的场景白白重试。取值与 TS 侧 fitTitle 逐项对齐（apps/web 的预览走那一份）。
+    """
+    slots_by_archetype = {
+        "curve_annotation": _curve_layout()["slots"],
+        "bar_comparison": {
+            "title": "优化器怎么选",
+            "chart": {"data": [3.2, 1.4], "labels": ["a", "b"]},
+            "annotation": {"index": 0, "text": "最快"},
+        },
+        "pipeline": {
+            "title": "迭代流程",
+            "steps": [{"label": "计算梯度"}, {"label": "更新参数"}],
+        },
+        "token_attention": {
+            "title": "注意力",
+            "tokens": [{"text": "a"}, {"text": "b"}],
+        },
+    }
+
+    def title_of(archetype: str, text: str) -> dict:
+        layout = {"archetype": archetype, "slots": {**slots_by_archetype[archetype], "title": text}}
+        result = validate_scene(_scene(layout), lint=True)
+        assert result.success, (archetype, text, result.issue_lines())
+        return result.scene["elements"][0]["props"]
+
+    # 短标题：几何与之前完全一样。
+    short = title_of("curve_annotation", "梯度下降")
+    assert (short["y"], short["height"], short["fontSize"]) == (220, 90, "title")
+
+    # 18 个字在 title 字号下折成两行放不下：退到 subtitle，一行放得下，几何不变。
+    medium = title_of("curve_annotation", "想象你站在山坡上，蒙着眼（改过标题）")
+    assert (medium["y"], medium["height"], medium["fontSize"]) == (220, 90, "subtitle")
+
+    # 22 个字在 subtitle 下折成两行：盒子长到 112，在标题区内居中，不压到从 360 开始的内容区。
+    long_title = "从零开始讲解广义优势估计的数学推导与计算过程"
+    two_lines = title_of("curve_annotation", long_title)
+    assert (two_lines["y"], two_lines["height"], two_lines["fontSize"]) == (209, 112, "subtitle")
+    assert two_lines["y"] + two_lines["height"] <= 330
+
+    # 每个原型都过得了带布局检查的校验。
+    for archetype in slots_by_archetype:
+        assert title_of(archetype, long_title)["fontSize"] == "subtitle", archetype
+
+    # 极长的标题退到最小一档后按容量截断，加省略号。
+    huge = title_of("curve_annotation", "很长的标题" * 30)
+    assert huge["fontSize"] == "body"
+    assert huge["text"].endswith("…")
+    assert len(huge["text"]) < len("很长的标题" * 30)
+
+
+def test_mock_scenes_pass_with_long_titles() -> None:
+    """Mock 导演给每一镜的场景都要过得了校验，标题长一点也不例外（没有 key 也能走通全流程）。"""
+    import asyncio
+
+    from app.services.director import Director
+    from app.services.llm.mock import MockLLMClient
+
+    director = Director(MockLLMClient())
+    normal = {"palette": "emerald", "fontScale": 1, "motion": "normal"}
+    large = {**normal, "fontScale": 1.2}
+    long_title = "想象你站在山坡上，蒙着眼（改过标题）"
+    for index in range(9):
+        for preset in (normal, large):
+            result = asyncio.run(
+                director.scene(
+                    shot_id=f"shot_{index}",
+                    shot_title=long_title,
+                    narration="一段旁白。",
+                    visual="",
+                    duration=8,
+                    index=index,
+                    total=9,
+                    topic="梯度下降",
+                    style=preset,
+                )
+            )
+            assert result.success, (index, preset, result.issues)
+
+    # 带 Manim 片段的场景（标题是直接写死的元素，不走布局原型）同样按项目的字号缩放适配。
+    clip = asyncio.run(
+        director.scene(
+            shot_id="shot_clip",
+            shot_title=long_title,
+            narration="一段旁白。",
+            visual="",
+            duration=8,
+            components=["video"],
+            index=0,
+            total=1,
+            topic="梯度下降",
+            style=large,
+        )
+    )
+    assert clip.success, clip.issues
+    assert clip.scene["elements"][0]["props"]["fontSize"] == "subtitle"

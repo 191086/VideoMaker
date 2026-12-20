@@ -111,18 +111,65 @@ def _draw(tokens: dict[str, Any], target: str, start: float, duration: str) -> d
     }
 
 
+# 标题在标题区放不下时依次退让的字阶：从「镜头标题」逐级变小，最小到正文字号。
+_TITLE_FALLBACKS = ("title", "subtitle", "callout", "body")
+# 单行标题的盒子高度（标题区里上下留白之后的高度）。
+_TITLE_MIN_HEIGHT = 90
+
+
+def fit_title(text_value: str, tokens: dict[str, Any]) -> tuple[str, str, int]:
+    """让标题放得进标题区，返回 (文字, 字阶令牌名, 盒子高度)。
+
+    标题区只有 130px 高：「title」字号一行放得下约 16 个字，更长的标题折成两行就超出了，
+    布局检查会判「文本高度超过容器」，稍长一点的标题就要白白重试。放不下时逐级换小一档的
+    字阶（仍是可读的字号以上），盒子随行数长高；极长的标题退到最小一档后按容量截断。
+    与前端 fitTitle 等价：行数按略窄的宽度估，两侧的文本度量有出入，留 5% 余量免得差一行。
+    """
+    zone = tokens["zones"]["title"]
+    zone_height = float(zone["height"])
+    line_height = tokens["lineHeight"]["normal"]
+    usable = float(zone["width"]) * 0.95
+
+    def lines_of(value: str, size: float) -> int:
+        return max(1, math.ceil(measure_em(value) * size / usable))
+
+    def box_height(needed: float) -> int:
+        return min(int(zone_height), max(_TITLE_MIN_HEIGHT, math.ceil(needed) + 8))
+
+    for name in _TITLE_FALLBACKS:
+        size = float(tokens["type"][name])
+        needed = lines_of(text_value, size) * size * line_height
+        if needed <= zone_height:
+            return text_value, name, box_height(needed)
+
+    # 最小一档也放不下：按这一档在标题区里的容量截断，留一个字给省略号。
+    size = float(tokens["type"][_TITLE_FALLBACKS[-1]])
+    max_lines = max(1, math.floor(zone_height / (size * line_height)))
+    budget = usable * max_lines - size
+    kept, used = "", 0.0
+    for char in text_value:
+        width = measure_em(char) * size
+        if used + width > budget:
+            break
+        kept += char
+        used += width
+    return kept.rstrip() + "…", _TITLE_FALLBACKS[-1], box_height(max_lines * size * line_height)
+
+
 def _title(text_value: str, tokens: dict[str, Any]) -> dict[str, Any]:
     """镜头标题。hero_statement 没有标题槽位，用场景标题；其余原型的标题来自 slots.title。"""
     zone = tokens["zones"]["title"]
+    text_value, font_size, height = fit_title(text_value, tokens)
     return _text(
         "title",
         {
             "x": zone["x"],
-            "y": 220,
+            # 在标题区内垂直居中：单行时仍是 y=220、高 90。
+            "y": _round2(zone["y"] + (zone["height"] - height) / 2),
             "width": zone["width"],
-            "height": 90,
+            "height": height,
             "text": text_value,
-            "fontSize": "title",
+            "fontSize": font_size,
             "fontWeight": tokens["weight"]["strong"],
             "align": "center",
             "valign": "middle",

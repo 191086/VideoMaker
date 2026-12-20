@@ -10,6 +10,7 @@ import type {
 } from "@videomaker/scene-dsl";
 import { layoutElementIds } from "@videomaker/scene-dsl";
 import { measureTextWidth, rectBorderPoint, splitLines } from "./draw";
+import { fitTitle } from "./text-metrics";
 import { latexPlainText, resolveFormulaFormat } from "./formula";
 import { BASE_TOKENS, resolveTokens } from "./theme";
 import { resolveSceneTokens, type DesignTokens } from "./tokens";
@@ -92,13 +93,16 @@ const MARKER = 24;
  * 其余原型的标题来自 slots.title（LLM 为该画面选的标题）。
  */
 function titleElement(textValue: string, tokens: DesignTokens): SceneElement {
+  const fit = fitTitle(textValue, tokens);
+  const zone = tokens.zones.title;
   return text("title", {
-    x: tokens.zones.title.x,
-    y: 220,
-    width: tokens.zones.title.width,
-    height: 90,
-    text: textValue,
-    fontSize: "title",
+    x: zone.x,
+    // 在标题区内垂直居中：单行时仍是 y=220、高 90。
+    y: round2(zone.y + (zone.height - fit.height) / 2),
+    width: zone.width,
+    height: fit.height,
+    text: fit.text,
+    fontSize: fit.fontSize,
     fontWeight: tokens.weight.strong,
     align: "center",
     valign: "middle",

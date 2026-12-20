@@ -10,7 +10,8 @@ import re
 from collections.abc import Sequence
 
 from app.core.brief import guess_duration_seconds
-from app.core.tokens import design_tokens
+from app.core.tokens import design_tokens, resolve_tokens
+from app.services.layouts import fit_title
 
 # 画布尺寸取自设计令牌；背景用令牌名，渲染时按项目配色解析。
 CANVAS = {**design_tokens()["canvas"], "background": "background"}
@@ -321,8 +322,11 @@ def _layout_token(shot: dict, factor: float) -> dict:
     }
 
 
-def _scene_manim(shot: dict, factor: float) -> dict:
+def _scene_manim(shot: dict, factor: float, style: dict | None = None) -> dict:
     """Manim 模板片段：video 元素带 manim，由服务端渲染后回填 src（不需要自己找视频地址）。"""
+    # 标题与布局原型同一套放得下的规则：长标题退到小一档的字阶，盒子随之长高。
+    # 按项目的样式预设解析字号（字号缩放后放不放得下要另算）。
+    title_text, title_size, title_height = fit_title(shot["title"], resolve_tokens(style))
     return {
         "scene_id": shot["id"],
         "title": shot["title"],
@@ -336,9 +340,9 @@ def _scene_manim(shot: dict, factor: float) -> dict:
                     "x": 80,
                     "y": 220,
                     "width": 920,
-                    "height": 90,
-                    "text": shot["title"],
-                    "fontSize": "title",
+                    "height": title_height,
+                    "text": title_text,
+                    "fontSize": title_size,
                     "fontWeight": "bold",
                     "align": "center",
                     "valign": "middle",
@@ -421,11 +425,13 @@ def _scene_manim(shot: dict, factor: float) -> dict:
     }
 
 
-def build_mock_scene(shot: dict, index: int, components: Sequence[str] = ()) -> dict:
+def build_mock_scene(
+    shot: dict, index: int, components: Sequence[str] = (), style: dict | None = None
+) -> dict:
     """分镜提示用到 video / manim 时给出 Manim 模板片段；否则按分镜序号在五个布局原型之间轮换。"""
     factor = max(0.3, float(shot["duration"]) / 10.0)
     if any(component in ("video", "manim") for component in components):
-        return _scene_manim(shot, factor)
+        return _scene_manim(shot, factor, style)
     builder = (_layout_hero, _layout_curve, _layout_bar, _layout_pipeline, _layout_token)[index % 5]
     return builder(shot, factor)
 
@@ -785,6 +791,7 @@ class MockLLMClient:
                 shot,
                 int(payload.get("index", 0)),
                 [str(c) for c in payload.get("components_hint") or []],
+                payload.get("style"),
             )
 
         if task == "edit":
