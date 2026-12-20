@@ -144,7 +144,7 @@ apps/api（Python，独立；通过 HTTP/JSON 与 web 交互，通过文件/CLI 
 | MinIO | `MINIO_IMAGE`（默认国内可达镜像缓存） | API `:9000`，控制台 `:9001`，`minioadmin / minioadmin` | 数据卷 `miniodata` |
 | FFmpeg / Cairo / Pango | 开发镜像内 apt（FFmpeg 5.1.9） | — | 随镜像构建 |
 | 字体 | 镜像内 apt（Inter / Noto CJK / Liberation）+ 入库的 `ops/fonts/STIXTwoMath-Regular.ttf` | — | STIX Two Math 来源与版本见 `ops/fonts/README.md`；视觉 baseline 绑定这套字体 |
-| Remotion Chrome Headless Shell | `deps-browser` 服务预下载（`setup` 时装入命名卷，3 次重试） | — | 下载失败不阻塞 api / web / worker；恢复后 `docker compose run --rm deps-browser` 补装 |
+| Remotion Chrome Headless Shell | `deps-browser` 服务预下载（`setup` 时装入 bind mount 的 `apps/render/node_modules/.remotion`，3 次尝试） | — | 下载失败不阻塞 api / web / worker；恢复后 `docker compose run --rm deps-browser` 补装 |
 
 一键脚本：
 

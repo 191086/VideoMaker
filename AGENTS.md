@@ -23,8 +23,6 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 | 命令 | 用途 |
 |---|---|
-| `scripts/services.sh exec pnpm dev` | web :3000 + api :8000 并行启动 |
-| `scripts/services.sh exec pnpm worker` | Celery worker（导出任务：Remotion 渲染 + FFmpeg 拼接） |
 | `scripts/services.sh exec pnpm typecheck` / `pnpm lint` / `pnpm build` | 全 workspace 类型检查 / lint / 构建 |
 | `scripts/services.sh exec pnpm --filter @videomaker/api test` | 后端 pytest 全量（`uv run pytest -q`：unit + integration + e2e） |
 | `scripts/services.sh exec pnpm --filter @videomaker/api test:unit` / `test:integration` / `test:e2e` | 只跑某一层（`uv run pytest -q -m <layer>`） |

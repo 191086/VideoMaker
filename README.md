@@ -128,7 +128,7 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 
 **旁白对齐**：edge-tts 以 `WordBoundary` 合成，词级时间戳写入 `Shot.narration_cues`；字幕按真实语音边界聚合，动画可用 `at: "word:梯度"`（可带 `+0.3` 偏移）把窗口锚定到真实语音时间。
 
-**视觉回归**：`scripts/services.sh exec pnpm --filter @videomaker/render visual` 渲染 13 个 golden scene（布局原型 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败。baseline 与 Linux 字体环境绑定：`visual:update` 只允许在开发容器内执行（容器外需 `--force`），更新时自动写入 `golden/baselines/provenance.json` 记录字体 / Chrome / Remotion 版本，随 baseline 一起提交。
+**视觉回归**：`scripts/services.sh exec pnpm --filter @videomaker/render visual` 渲染 13 个 golden scene（布局原型 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败。baseline 与 Linux 字体 / CPU 架构环境绑定，按架构分目录（`golden/baselines/linux-amd64`、`linux-arm64`）：`visual:update` 只允许在开发容器内执行（容器外需 `--force`），全量更新时自动写 `provenance.json` 记录字体 / Chrome / Remotion 版本，随 baseline 一起提交。
 
 可用元素：`text` `formula` `bounding_box` `shape` `arrow` `coordinate_system` `function_curve` `flowchart` `bar_chart` `matrix` `image`；动画：`move` `scale` `fade_in` `fade_out` `highlight` `draw` `text_change`。
 
