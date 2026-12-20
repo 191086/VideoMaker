@@ -23,17 +23,17 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 | 命令 | 用途 |
 |---|---|
-| `pnpm dev` | web :3000 + api :8000 并行启动 |
-| `pnpm worker` | Celery worker（导出任务：Remotion 渲染 + FFmpeg 拼接） |
-| `pnpm typecheck` / `pnpm lint` / `pnpm build` | 全 workspace 类型检查 / lint / 构建 |
-| `pnpm --filter @videomaker/api test` | 后端 pytest 全量（`uv run pytest -q`：unit + integration + e2e） |
-| `pnpm --filter @videomaker/api test:unit` / `test:integration` / `test:e2e` | 只跑某一层（`uv run pytest -q -m <layer>`） |
-| `pnpm --filter @videomaker/api check` | ruff check + ruff format --check + `import app.main` 冒烟（含 migrations） |
-| `pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
-| `pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
-| `pnpm render:studio` | Remotion Studio 预览合成 |
-| `pnpm --filter @videomaker/animation test` | 前端纯逻辑测试（node test）：动画锚点、设计令牌解析、渲染代码无硬编码视觉值 |
-| `pnpm --filter @videomaker/render visual` | 视觉回归：golden scene 渲染后与 baseline 做像素对比（`visual:update` 更新 baseline） |
+| `scripts/services.sh exec pnpm dev` | web :3000 + api :8000 并行启动 |
+| `scripts/services.sh exec pnpm worker` | Celery worker（导出任务：Remotion 渲染 + FFmpeg 拼接） |
+| `scripts/services.sh exec pnpm typecheck` / `pnpm lint` / `pnpm build` | 全 workspace 类型检查 / lint / 构建 |
+| `scripts/services.sh exec pnpm --filter @videomaker/api test` | 后端 pytest 全量（`uv run pytest -q`：unit + integration + e2e） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api test:unit` / `test:integration` / `test:e2e` | 只跑某一层（`uv run pytest -q -m <layer>`） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api check` | ruff check + ruff format --check + `import app.main` 冒烟（含 migrations） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
+| `scripts/services.sh exec pnpm render:studio` | Remotion Studio 预览合成 |
+| `scripts/services.sh exec pnpm --filter @videomaker/animation test` | 前端纯逻辑测试（node test）：动画锚点、设计令牌解析、渲染代码无硬编码视觉值 |
+| `scripts/services.sh exec pnpm --filter @videomaker/render visual` | 视觉回归：golden scene 渲染后与 baseline 做像素对比（`visual:update` 仅限开发容器内，更新后随 provenance.json 一起提交） |
 | `scripts/services.sh start / stop / status` | 启动 / 停止 / 查看本地环境（PG / Redis / MinIO / API / Web / Worker） |
 
 后端命令也可在容器内 `cd apps/api && uv run ...` 执行。LLM 连通性冒烟：`scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.llm_smoke"`；第一阶段验收全流程：`scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"`（真实 LLM，约 5 分钟）。
@@ -90,6 +90,6 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 以下命令都在开发容器内执行（`scripts/services.sh exec ...`）。
 
-1. TS 侧改动：`pnpm typecheck && pnpm lint`。
-2. Python 侧改动：`pnpm --filter @videomaker/api test && pnpm --filter @videomaker/api check`。
-3. 改了设计令牌、Scene DSL、动画组件、布局原型或渲染管线：`pnpm --filter @videomaker/render visual` 确认 golden 对比结果——纯重构应与 baseline 像素一致，有意的视觉变化才用 `visual:update` 更新 baseline 并说明原因；必要时 `pnpm render:studio` 目视确认或跑 `uv run python -m scripts.acceptance` 验收全流程。
+1. TS 侧改动：`scripts/services.sh exec pnpm typecheck && scripts/services.sh exec pnpm lint`。
+2. Python 侧改动：`scripts/services.sh exec pnpm --filter @videomaker/api test && scripts/services.sh exec pnpm --filter @videomaker/api check`。
+3. 改了设计令牌、Scene DSL、动画组件、布局原型或渲染管线：`scripts/services.sh exec pnpm --filter @videomaker/render visual` 确认 golden 对比结果——纯重构应与 baseline 像素一致，有意的视觉变化才用 `visual:update` 更新 baseline（仅限开发容器内，连同生成的 provenance.json 一起提交）并说明原因；必要时 `scripts/services.sh exec pnpm render:studio` 目视确认或跑 `scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"` 验收全流程。

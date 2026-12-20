@@ -35,10 +35,12 @@ scripts/services.sh start
 
 ### Docker 环境说明
 
-- 一个镜像覆盖全部工具链：Node 22 + pnpm 10、Python 3.12（uv）、FFmpeg、Cairo / Pango；Remotion 的 Chrome Headless Shell 在 `setup` 时由 `deps` 服务预下载。
+- 一个镜像覆盖全部工具链：Node 22 + pnpm 10、Python 3.12（uv）、FFmpeg、Cairo / Pango；依赖安装拆成三个一次性服务：`deps-node` / `deps-python`（必需）与 `deps-browser`（Remotion Chrome Headless Shell，带 3 次重试）。
+- Chrome 下载源（remotion.media）偶发不可达：失败只影响需要浏览器的环节（导出 MP4、Remotion Studio、AI 优化静帧），不阻塞 api / web / worker 启动；网络恢复后执行 `docker compose run --rm deps-browser` 补装。
 - 源码以 bind mount 挂载到 `/app`，`uvicorn --reload` 与 `next dev` 直接热重载；`node_modules`、`.venv`、`.next` 用命名卷隔离，避免宿主机与容器平台的二进制混用。
-- 数据库 / 对象存储数据在命名卷 `pgdata` / `miniodata` 中，`scripts/services.sh stop` 保留数据，`reset` 才会清空。
-- 端口：Web `3000`、API `8000`、PostgreSQL `5432`、Redis `6379`、MinIO `9000`（控制台 `9001`）、Remotion Studio `3002`（可选 profile）。
+- 数据库 / 对象存储数据在命名卷 `pgdata` / `miniodata` 中，`scripts/services.sh stop` 保留数据，`reset` 才会清空（`reset` 只作用于当前 compose 项目，需确认，`--yes` 跳过）。
+- 端口默认：Web `3000`、API `8000`、PostgreSQL `5432`、Redis `6379`、MinIO `9000`（控制台 `9001`）、Remotion Studio `3002`（可选 profile）。全部可用环境变量覆盖：`WEB_PORT` / `API_PORT` / `POSTGRES_PORT` / `REDIS_PORT` / `MINIO_PORT` / `MINIO_CONSOLE_PORT` / `STUDIO_PORT`。
+- **多 worktree 并行**：compose 项目名默认取仓库目录名，不同 worktree 天然隔离；并行跑多套时再配合端口覆盖（或直接设 `COMPOSE_PROJECT_NAME`），`status` / `reset` 不会串到其他 project。
 - `apps/api/.env` 只用于 LLM / TTS 等个人配置；PG / Redis / MinIO 的容器内地址由 compose 注入。
 
 ### 配置 LLM
@@ -94,8 +96,7 @@ scripts/services.sh exec sh -c "cd apps/api && uv run ruff check app tests migra
 | `scripts/services.sh start` / `stop` / `restart` | 启动 / 停止 / 重启开发环境（PG / Redis / MinIO / API / Web / Worker） |
 | `scripts/services.sh status` / `logs` | 查看容器与健康状态 / 跟踪日志 |
 | `scripts/services.sh shell` / `exec <命令>` | 进入容器 shell / 在容器内执行命令 |
-| `scripts/services.sh reset` | 删除容器与数据卷（清空数据库与 MinIO，谨慎） |
-| `scripts/services.sh exec pnpm dev` / `pnpm worker` | 容器内单独启动 web + api / Celery worker（compose 默认已启动） |
+| `scripts/services.sh reset` | 删除容器与数据卷（清空数据库与 MinIO，谨慎；先确认项目名，`--yes` 跳过确认） |
 | `scripts/services.sh exec pnpm build` / `pnpm typecheck` / `pnpm lint` | 构建、类型检查、lint |
 | `scripts/services.sh exec sh -c "cd apps/api && uv run pytest -q"` | 后端测试（unit / integration / e2e，后两层需要 PG）；`-m unit` 只跑单元测试 |
 | `scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"` | 第一阶段验收全流程（真实 LLM） |
@@ -127,7 +128,7 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 
 **旁白对齐**：edge-tts 以 `WordBoundary` 合成，词级时间戳写入 `Shot.narration_cues`；字幕按真实语音边界聚合，动画可用 `at: "word:梯度"`（可带 `+0.3` 偏移）把窗口锚定到真实语音时间。
 
-**视觉回归**：`pnpm --filter @videomaker/render visual` 渲染 13 个 golden scene（布局原型 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败；`visual:update` 更新 baseline。
+**视觉回归**：`scripts/services.sh exec pnpm --filter @videomaker/render visual` 渲染 13 个 golden scene（布局原型 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败。baseline 与 Linux 字体环境绑定：`visual:update` 只允许在开发容器内执行（容器外需 `--force`），更新时自动写入 `golden/baselines/provenance.json` 记录字体 / Chrome / Remotion 版本，随 baseline 一起提交。
 
 可用元素：`text` `formula` `bounding_box` `shape` `arrow` `coordinate_system` `function_curve` `flowchart` `bar_chart` `matrix` `image`；动画：`move` `scale` `fade_in` `fade_out` `highlight` `draw` `text_change`。
 

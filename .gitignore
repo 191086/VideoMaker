@@ -24,7 +24,6 @@ __pycache__/
 .ruff_cache/
 
 # local runtime data (Docker volumes / renders)
-.minio-data/
 renders/
 
 # misc

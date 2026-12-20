@@ -56,7 +56,7 @@ flowchart TB
 
 | 层级 | 选型 | 版本基线（本机已验证） | 说明 |
 |---|---|---|---|
-| 运行时 | Node.js | 26.7.0 | `engines.node >= 22` |
+| 运行时 | Node.js | 22.24.0（开发镜像 `node:22-bookworm-slim`） | `engines.node >= 22` |
 | 包管理 | pnpm workspaces | 10.32.0 | 单仓多包；`workspace:*` 协议互引 |
 | 语言 | TypeScript | 5.9 | `strict`，包以 TS 源码分发，由消费方转译 |
 | 前端框架 | Next.js（App Router，SPA 模式） | 16.5.2 | `cacheComponents: false`；页面全部为 client component，不依赖 SSR/SSG |
@@ -68,10 +68,10 @@ flowchart TB
 | DSL 校验 | zod | 4.6.7 | Scene DSL Schema 与 TS 类型单一来源 |
 | 视频合成 | Remotion | 4.0.550 | 组合 `Scene`，`calculateMetadata` 从 DSL 推导尺寸/时长 |
 | 数学动画 | Manim CE | 0.22.1 | 产物作为素材嵌入场景，不维护第二套动画实现 |
-| 视频处理 | FFmpeg | 7.1（Debian bookworm，镜像内 apt） | 编码、混音、字幕烧录 |
+| 视频处理 | FFmpeg | 5.1.9（Debian bookworm，镜像内 apt） | 编码、混音、字幕烧录 |
 | 矢量渲染依赖 | Cairo / Pango | 1.16 / 1.50（Debian bookworm，镜像内 apt） | Manim / pycairo 运行时依赖 |
 | 后端语言 | Python | 3.12（uv 管理） | `apps/api/.python-version` |
-| Python 工具链 | uv | 0.7.4 | 依赖与虚拟环境；`uv.lock` 锁定 |
+| Python 工具链 | uv | 0.11.1（镜像 `ghcr.io/astral-sh/uv:0.11.1`） | 依赖与虚拟环境；`uv.lock` 锁定 |
 | Web 框架 | FastAPI | 0.168.1 | Uvicorn 0.58 提供 ASGI |
 | 配置 | pydantic-settings | 2.16.4 | 环境变量优先，其次 `.env` |
 | ORM | SQLAlchemy 2（async）+ psycopg 3 | 2.1.10 / 3.3.10 | API 侧 async engine；Celery 任务内另建 sync engine |
@@ -79,7 +79,7 @@ flowchart TB
 | 任务队列 | Celery（Redis 作 broker + backend） | 5.7.0 | 长耗时渲染任务、重试、路由 |
 | 缓存 / 队列 | Redis | 8（Docker 镜像 `redis:8`） | 任务状态与缓存 |
 | 数据库 | PostgreSQL | 17（Docker 镜像 `postgres:17`） | 结构化数据 |
-| 对象存储 | MinIO（S3 兼容） | Docker 镜像（可用 `MINIO_IMAGE` 覆盖） | 图片、音频、视频；生产切 S3 |
+| 对象存储 | MinIO（S3 兼容） | Docker 镜像（digest pinned；可用 `MINIO_IMAGE` 覆盖） | 图片、音频、视频；生产切 S3。MinIO 已从 Docker Hub 撤下公开镜像，默认用国内缓存快照（仅 amd64，arm64 走模拟） |
 | 开发环境 | Docker Compose | Compose v2 | 一个镜像覆盖 Node 22 + pnpm 10 + Python 3.12 + uv + FFmpeg + Cairo/Pango；源码 bind mount，依赖与数据用命名卷 |
 | LLM 调用 | httpx → OpenAI 兼容接口（GLM） | 0.29.0 | 异步 HTTP；`LLM_API_KEY` 为空时自动回退到 Mock 导演；带图片的评审请求走 `LLM_VISION_MODEL`（缺省同主模型） |
 | 配音 | edge-tts | ≥7.0 | 免费、中文自然、pip 直装、无需 key；后续可换付费 TTS |
@@ -142,25 +142,26 @@ apps/api（Python，独立；通过 HTTP/JSON 与 web 交互，通过文件/CLI 
 | PostgreSQL 17 | `postgres:17-bookworm` | `localhost:5432`，用户 `videomaker` / 密码 `videomaker`，库 `videomaker` | 数据卷 `pgdata` |
 | Redis 8 | `redis:8` | `localhost:6379` | 容器 |
 | MinIO | `MINIO_IMAGE`（默认国内可达镜像缓存） | API `:9000`，控制台 `:9001`，`minioadmin / minioadmin` | 数据卷 `miniodata` |
-| FFmpeg / Cairo / Pango | 开发镜像内 apt | — | 随镜像构建 |
-| Remotion Chrome Headless Shell | `deps` 服务预下载（`setup` 时装入 bind mount） | — | compose 首次启动时装入 |
+| FFmpeg / Cairo / Pango | 开发镜像内 apt（FFmpeg 5.1.9） | — | 随镜像构建 |
+| 字体 | 镜像内 apt（Inter / Noto CJK / Liberation）+ 入库的 `ops/fonts/STIXTwoMath-Regular.ttf` | — | STIX Two Math 来源与版本见 `ops/fonts/README.md`；视觉 baseline 绑定这套字体 |
+| Remotion Chrome Headless Shell | `deps-browser` 服务预下载（`setup` 时装入命名卷，3 次重试） | — | 下载失败不阻塞 api / web / worker；恢复后 `docker compose run --rm deps-browser` 补装 |
 
 一键脚本：
 
 ```bash
-scripts/services.sh setup    # 构建镜像并把 Node / Python 依赖装进命名卷
+scripts/services.sh setup    # 构建镜像并把 Node / Python / Chrome 依赖装进命名卷
 scripts/services.sh start    # 启动 PG / Redis / MinIO / API / Web / Worker
-scripts/services.sh status   # 查看容器与健康状态
+scripts/services.sh status   # 查看容器与健康状态（解析 /api/health 的 status，degraded 不算就绪）
 scripts/services.sh stop     # 停止容器（保留数据卷）
-scripts/services.sh reset    # 删除容器与数据卷（清空数据库 / MinIO / 依赖）
+scripts/services.sh reset    # 删除当前项目的容器与数据卷（先确认项目名，--yes 跳过）
 ```
 
-应用端口：web `:3000`，API `:8000`（Swagger：`http://localhost:8000/docs`），Remotion Studio `:3002`（`docker compose --profile studio up -d studio`）。
+应用端口：web `:3000`，API `:8000`（Swagger：`http://localhost:8000/docs`），Remotion Studio `:3002`（`docker compose --profile studio up -d studio`）。compose 项目名默认取仓库目录名，端口全部可用环境变量覆盖（`WEB_PORT` / `API_PORT` / `POSTGRES_PORT` / `REDIS_PORT` / `MINIO_PORT` / `MINIO_CONSOLE_PORT` / `STUDIO_PORT`），多 worktree 并行互不串扰。
 
 设计要点：
 
-- 源码目录以 bind mount 挂到 `/app`，`uvicorn --reload` 与 `next dev` 直接热重载。
-- `node_modules`、`apps/api/.venv`、`apps/web/.next` 用命名卷隔离，避免宿主机与 Linux 容器的原生二进制混用；首次由 `deps` 服务安装。
+- 源码目录以 bind mount 挂到 `/app`，`uvicorn --reload` 与 `next dev` 直接热重载。`shell` / `exec` 每次会顺带快速重放 `deps-node` / `deps-python`（已装好时是幂等的秒级空跑），Chrome 的 `deps-browser` 不在这条路径上。
+- `node_modules`、`apps/api/.venv`、`apps/web/.next` 用命名卷隔离，避免宿主机与 Linux 容器的原生二进制混用；首次由 `deps-node` / `deps-python` 服务安装。
 - API 容器启动时自动执行 `uv run alembic upgrade head`；测试库 `videomaker_test` 由 `tests/conftest.py` 自动创建。
 - `apps/api/.env` 只承载 LLM / TTS 等个人配置；PG / Redis / MinIO 的容器内地址由 compose 注入，宿主机访问统一走 `localhost` 映射端口。
 

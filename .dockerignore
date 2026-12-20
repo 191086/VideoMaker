@@ -17,9 +17,17 @@ apps/api/.venv
 **/dist
 **/*.tsbuildinfo
 renders
+.minio-data
 apps/render/build
 apps/render/golden/actual
 apps/render/golden/props
+
+# Remotion 渲染期间临时写入的音频（保留 .gitkeep 以维持目录）
+apps/render/public/audio/*
+!apps/render/public/audio/.gitkeep
+
+# 根目录 AGENTS.md 之外的 agent 规则文件（apps/web/AGENTS.md 由 Next dev 生成）
+apps/web/AGENTS.md
 
 # 本地环境变量与密钥
 .env
