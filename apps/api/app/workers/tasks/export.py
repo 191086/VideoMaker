@@ -171,6 +171,11 @@ async def _export(db, job) -> tuple[str, Path]:
             render_service.mix_music(final_local, music_local, plan, with_music)
             with_music.replace(final_local)
 
+    # 统一响度（PRD 第三阶段）：EBU R128 -16 LUFS，有 BGM 与没有 BGM 的成片同一响度。
+    job.current_step = "统一响度"
+    await db.commit()
+    await asyncio.to_thread(render_service.normalize_loudness, final_local)
+
     key = f"renders/{project.id}/{job.id}.mp4"
     get_storage().put_file(key, final_local, content_type="video/mp4")
     return key, final_local

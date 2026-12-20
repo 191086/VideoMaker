@@ -601,6 +601,45 @@ def probe_video(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
+def normalize_loudness(video: Path) -> float:
+    """统一响度（PRD 第三阶段）：EBU R128 的单通 loudnorm，目标 -16 LUFS（短视频平台标准）。
+
+    视频流 copy 只重编码音频；返回归一化后的时长。有 BGM 与没有 BGM 的成片从此同一响度，
+    多镜拼接的音量差也被拉平。
+    """
+    settings = get_settings()
+    normalized = video.with_name(video.stem + ".loudnorm.mp4")
+    result = subprocess.run(
+        [
+            settings.ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(video.resolve()),
+            "-af",
+            "loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "+faststart",
+            str(normalized.resolve()),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    if result.returncode != 0 or not normalized.exists() or normalized.stat().st_size == 0:
+        tail = (result.stderr or result.stdout)[-1200:]
+        raise RenderError(f"统一响度失败：\n{tail}")
+    normalized.replace(video)
+    return probe_media_duration(video)
+
+
 def run_video_qc(path: Path) -> dict:
     """对成片跑质量探测（黑帧 / 静音 / 规格），返回 core.video_qc.summarize_qc 的结果。
 
