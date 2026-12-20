@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.core.transitions import plan_transitions
 from app.db.session import SessionLocal
 from app.models import Asset
+from app.services import metrics as metrics_service
 from app.services import projects as svc
 from app.services import render as render_service
 from app.services.render import RenderError
@@ -174,6 +175,12 @@ async def _run(job_id: str) -> None:
         job.finished_at = datetime.now(UTC)
         project = await svc.get_project(db, job.project_id)
         project.status = "exported"
+        await metrics_service.record(
+            db,
+            project_id=project.id,
+            kind="export_succeeded",
+            value=render_service.probe_media_duration(final_local),
+        )
         # 成片首帧作为项目封面；失败只记日志，不影响已经成功的导出。
         try:
             cover = render_service.extract_cover(final_local, final_local.with_suffix(".cover.jpg"))

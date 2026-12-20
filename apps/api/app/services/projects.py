@@ -45,6 +45,7 @@ from app.schemas.scene import (
     validate_scene,
 )
 from app.services import manim as manim_service
+from app.services import metrics as metrics_service
 from app.services import render as render_service
 from app.services import tts as tts_service
 from app.services.director import (
@@ -956,6 +957,7 @@ async def generate_plan(
     project.llm_provider = director.provider
     if project.status == "draft":
         project.status = "planned"
+    await metrics_service.record(db, project_id=project.id, kind="plan_generated")
     await db.commit()
     await db.refresh(project)
     return project
@@ -1006,6 +1008,9 @@ async def generate_script(db, project_id: str) -> Project:
     project.plan = plan
     project.llm_provider = director.provider
     project.status = "scripted"
+    await metrics_service.record(
+        db, project_id=project.id, kind="script_generated", value=len(shots)
+    )
     await db.flush()
     await refresh_project_duration(db, project.id)
     await db.commit()
@@ -1053,6 +1058,14 @@ async def _store_generated_scene(db, shot: Shot, result, *, note: str | None = N
         shot.dsl_status = "ok"
         shot.dsl_errors = media_warnings or None
         record_scene_version(db, shot, source="ai", note=note)
+        # 质量指标（PRD §12）：value 记这次生成用了几次尝试（1 = 一次通过）。
+        await metrics_service.record(
+            db,
+            project_id=shot.project_id,
+            kind="scene_generated",
+            shot_id=shot.id,
+            value=result.attempts,
+        )
     else:
         shot.dsl_status = "ok" if shot.scene else "error"
         shot.dsl_errors = [issue.as_dict() for issue in result.issues]
@@ -1091,6 +1104,12 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
     project.llm_provider = director.provider
     if all(shot.dsl_status == "ok" for shot in project.shots):
         project.status = "storyboarded"
+    await metrics_service.record(
+        db,
+        project_id=project.id,
+        kind="storyboard_generated",
+        value=sum(1 for shot in project.shots if shot.dsl_status == "ok"),
+    )
     await db.commit()
     await db.refresh(project)
     return project
@@ -1128,6 +1147,7 @@ async def generate_tts(
             continue
         await synthesize_shot(shot, voice=voice, style=style, rate=rate)
         await db.commit()
+    await metrics_service.record(db, project_id=project.id, kind="tts_generated")
     # 配音可能把分镜拉长到不短于音频：项目总时长跟着更新。
     await refresh_project_duration(db, project.id)
     await db.commit()
@@ -1490,6 +1510,9 @@ async def ai_edit_scene(db, shot_id: str, instruction: str) -> tuple[Shot, list[
     # AI 原样返回时不多出一条空历史；场景变了才记版本，并带上这次的指令作为说明。
     if shot.scene != scene_before or shot.layout != layout_before:
         record_scene_version(db, shot, source="ai_edit", note=instruction.strip()[:200])
+        await metrics_service.record(
+            db, project_id=shot.project_id, kind="ai_edit_succeeded", shot_id=shot.id
+        )
     await db.commit()
     await db.refresh(shot)
     return shot, []

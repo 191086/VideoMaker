@@ -180,6 +180,21 @@ class Asset(Base):
         return f"/api/media/{self.thumb_key}" if self.thumb_key else None
 
 
+class MetricEvent(Base):
+    """质量指标埋点（PRD §12）：关键流程的计数与取值，聚合出创作完成率等指标。"""
+
+    __tablename__ = "metric_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    shot_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ContentTemplate(Base):
     """用户另存的自定义内容模板（PRD §6）：修改过的项目结构沉淀成可复用资产。"""
 

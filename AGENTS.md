@@ -80,6 +80,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 单独渲染镜头（PRD §5.8.2 场景预览）：`render_shot_clip` 按内容哈希（场景 + 字幕 + 配音 + 管线版本）缓存到 `renders/shots/`，`POST /api/shots/{id}/render` 命中缓存秒回、`GET /api/shots/{id}/clip` 用 FileResponse 流出；同步接口（单镜几秒到几十秒），与 AI 优化同一直航模式。真实渲染由 scripts/acceptance.py 验收。
 - 安全区预设（PRD §7.3）是预览参考线的平台遮挡参考，不进成片也不改渲染：`web/src/lib/safe-areas.ts::SAFE_AREA_PRESETS` 是单一事实来源（抖音 / 视频号 / 哔哩哔哩 / 自定义，竖屏与横屏各一组比例，自定义可覆盖字段并钳 0~1、保证 top < bottom），工作区设置选择预设或自定义四条边（sessionStorage，会话级），`ScenePlayer` 的参考线按 `guideRect` 画。
 - 发布辅助（PRD §5.8.5）：`core/publish.py` 是平台规格（douyin / bilibili / wechat-channels / auto）与极限词表的单一事实来源，`spec_check` 按成片实际探测（时长 / 分辨率 / 码率）算问题清单；文案存 `Project.publish_copy`（迁移 `b8d2f4a6c0e8`，AI 生成走 `Director.publish_copy`，极限词只提醒不替换；PATCH 可编辑，标签去 # 去重）。封面：`POST /{id}/cover` 从最后一次成片任意帧取图（`extract_cover`），标题叠加 `overlay_cover_title` 用 drawtext + 中文字体探测（`find_cjk_font`，配置 `cover_font_path`；探测不到降级为不加标题）。发布动作由用户手动完成，系统只产出素材。
+- 质量指标（PRD §12）：埋点在 `services/metrics.py`（KINDS 白名单，业务成功落库后 record），聚合 `collect` 出创作完成率 / DSL 一次通过率（scene_generated 的 value = 修复尝试次数）/ 重新生成率 / 布局复用率等；`GET /api/metrics` 只读。新增可聚合指标时先在 KINDS 与 collect 里成对登记。指标是运营数据，第一阶段无 UI。
 - 场景之间的转场只发生在导出拼接这一步：分镜片段本身不带转场（按内容哈希缓存），`concat_videos` 按 `scene.transition` 用 FFmpeg xfade / acrossfade 合成（滤镜图在 `app/core/transitions.py`，纯逻辑、可单测；转场时长不超过相邻两镜各自长度的一半）。预览只演「入场」这一半（`packages/animation` 的 `SceneEntrance`，叠在黑底上），方向必须与 xfade 的实际方向一致：fade 淡入、slide 从右侧滑入、wipe 从右侧揭开并向左移动；改了其中一侧要用真实渲染核对另一侧。
 
 ### 素材库
