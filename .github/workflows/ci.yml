@@ -140,7 +140,9 @@ jobs:
   visual-regen-amd64:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 冷缓存时镜像构建（apt + pnpm + uv sync 装 torch）可能超过半小时：
+    # 与 PR 的 visual-check 并行触发还会互相抢 gha 缓存，给足余量。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
