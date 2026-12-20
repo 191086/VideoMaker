@@ -684,6 +684,62 @@ def _mock_imported_shots(script: str) -> list[dict]:
     return shots
 
 
+def _mock_generated_component(payload: dict) -> dict:
+    """组件生成的确定性版本：固定产出「注意力权重条」组件（结构完整，供编排测试）。"""
+    existing = payload.get("existing") or []
+    key = "attention_bars" if "attention_bars" not in existing else "attention_bars_v2"
+    return {
+        "key": key,
+        "label": "注意力权重条",
+        "desc": "token 对之间的注意力权重条形图",
+        "props_ts": (
+            f"  {key}: baseProps.extend({{\n"
+            "    weights: z.array(z.number().min(0).max(1)).min(2).optional(),\n"
+            "    label: z.string().optional(),\n"
+            "  }),"
+        ),
+        "python_props": (
+            "class AttentionBarsProps(BoxProps):\n"
+            '    """注意力权重条（mock 生成）。"""\n'
+            "\n"
+            "    weights: list[float] | None = Field(default=None, min_length=2)\n"
+            "    label: str | None = None"
+        ),
+        "component_tsx": "\n".join(
+            [
+                'import type { ElementComponent } from "../registry";',
+                "",
+                'export const AttentionBars: ElementComponent<"' + key + '"> = ({',
+                "  element,",
+                "  state,",
+                "  tokens,",
+                "}) => {",
+                "  const { props } = element;",
+                "  const weights = (props as { weights?: number[] }).weights ?? [0.3, 0.8];",
+                "  const barWidth = props.width / weights.length;",
+                "  return (",
+                "    <g opacity={0.35 + Math.min(Math.max(state.draw, 0), 1) * 0.65}>",
+                "      {weights.map((value, index) => (",
+                "        <rect",
+                "          key={index}",
+                "          x={index * barWidth + tokens.space.xs}",
+                "          y={props.height * (1 - value)}",
+                "          width={barWidth - tokens.space.xs * 2}",
+                "          height={props.height * value}",
+                "          fill={tokens.color.accent}",
+                "          opacity={0.2 + 0.8 * value}",
+                "          rx={tokens.radius.box}",
+                "        />",
+                "      ))}",
+                "    </g>",
+                "  );",
+                "};",
+            ]
+        ),
+        "catalog_props": "weights:[0~1]、label",
+    }
+
+
 def _mock_review(shots: list) -> dict:
     """技术内容审核的确定性版本（PRD §5.2.5）：按内容探测 + 恒定建议，覆盖三档分级。
 
@@ -1003,6 +1059,9 @@ class MockLLMClient:
                 ),
                 "hashtags": ["机器学习", "深度学习", "算法", topic[:12], "人工智能"],
             }
+
+        if task == "generate_component":
+            return _mock_generated_component(payload)
 
         if task == "review":
             return _mock_review(payload.get("shots") or [])

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import get_args
@@ -368,6 +369,42 @@ class Director:
         if not title:
             raise LLMParseError("发布文案缺少有效的 title")
         return {"title": title, "description": description, "hashtags": hashtags}
+
+    async def generate_component(self, *, instruction: str, existing: list[str]) -> dict:
+        """按自然语言描述生成新动画组件的登记代码（PRD 第四阶段）。
+
+        existing 是现有的元素类型清单：生成的 key 不能与它们重复。产出的代码文本由
+        services.harvest 应用到仓库（scaffold 锚点插入 + 文件写入），应用后走门禁。
+        """
+        payload = {"instruction": instruction[:2000], "existing": existing[:20]}
+        raw = await self.llm.complete_json(
+            task="generate_component",
+            system=prompts.COMPONENT_SYSTEM,
+            payload=payload,
+            temperature=0.3,
+        )
+        key = str(raw.get("key") or "").strip()
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", key):
+            raise LLMParseError(f"生成的组件 key 不合法：{key!r}")
+        for required in (
+            "label",
+            "desc",
+            "props_ts",
+            "python_props",
+            "component_tsx",
+            "catalog_props",
+        ):
+            if not str(raw.get(required) or "").strip():
+                raise LLMParseError(f"生成的组件缺少 {required}")
+        return {
+            "key": key,
+            "label": str(raw["label"]).strip()[:40],
+            "desc": str(raw["desc"]).strip()[:300],
+            "props_ts": str(raw["props_ts"]),
+            "python_props": str(raw["python_props"]),
+            "component_tsx": str(raw["component_tsx"]),
+            "catalog_props": str(raw["catalog_props"])[:600],
+        }
 
     async def review_script(self, *, topic: str, shots: list[dict]) -> list[ReviewIssue]:
         """技术内容审核（PRD §5.2.5）：检查脚本，输出 error / warning / suggestion 分级问题。

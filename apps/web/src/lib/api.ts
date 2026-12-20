@@ -151,6 +151,17 @@ export const api = {
   // 从一段输入里提取创作要求：explicit 是用户已经填好的字段，AI 不覆盖它们。
   extractBrief: (body: { kind: InputKind; content: string; explicit?: Partial<Brief> }) =>
     request<BriefExtraction>("/api/projects/extract-brief", json(body)),
+  // 自然语言自定义组件（第四阶段）：LLM 生成登记代码 → 应用到工作区 → 契约检查。
+  // 生成的组件在工作区（未提交），人工评审后随仓库提交。
+  generateComponent: (instruction: string) =>
+    request<{
+      key: string;
+      label: string;
+      steps: string[];
+      audit_pass: boolean;
+      audit?: string;
+      attempts: number;
+    }>("/api/components/generate", json({ instruction })),
   // 论文 PDF 解析（第三阶段）：上传 → Docling 提取正文 → 导演提取核心技术点进简报。不落库。
   extractPaper: (file: File) => {
     const form = new FormData();

@@ -45,7 +45,7 @@ SCRIPT_IMPORT_SYSTEM = (
     "key_message 一句话；duration 按旁白字数估算（每秒约 4 个汉字，6~15 秒）；"
     "components 从可用元素类型里挑；transition 第一个镜头用 fade，其余按内容选；\n"
     "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, "
-    "flowchart, bar_chart, line_chart, matrix, feature_map, code, image, video。"
+    "flowchart, bar_chart, line_chart, matrix, feature_map, code, attention_bars, image, video。"
 )
 
 PLAN_OUTPUT = (
@@ -109,7 +109,7 @@ SCRIPT_SYSTEM = (
     "关键画面出现后留出静默的节拍，让观众看清。\n"
     "- 按策划拍：hook 决定开场（前 3 秒按它抛出问题或反直觉现象），core_points 与 outline 决定镜头的顺序与取舍，"
     "visual_suggestions 里提到的画面要用上；结尾 1 个镜头小结。\n"
-    "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, line_chart, matrix, feature_map, code, image, video。\n"
+    "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, line_chart, matrix, feature_map, code, attention_bars, image, video。\n"
     "- payload.narrative（叙事节拍模板，第三阶段）存在时，镜头的顺序与内容必须对齐节拍序列："
     "每个镜头对应一个节拍的叙事功能（例如谜题型先抛反直觉谜题、再揭晓反转），"
     "旁白的写法符合该节拍的张力安排；不要增删节拍。\n"
@@ -257,4 +257,31 @@ CRITIQUE_SYSTEM = (
     "- 画面没有明显问题时给高分并输出空 issues，不要为了凑数而挑毛病。\n\n"
     "可用元素与属性（建议不得超出其能力，例如 matrix 只能整体设置描边与填充，不能按单元格着色）：\n"
     + dsl_reference()
+)
+
+COMPONENT_SYSTEM = (
+    "你是「VideoMaker」的动画组件工程师。任务：按用户的自然语言描述，设计一个新的场景元素"
+    "组件（PRD 第四阶段：用户不编写代码即可创建自定义动画组件），产出可直接落库的登记代码。\n"
+    '输出结构：{"key": string, "label": string, "desc": string, "props_ts": string, '
+    '"python_props": string, "component_tsx": string, "catalog_props": string}\n'
+    "各字段要求：\n"
+    "- key：组件类型名，小写 snake_case（如 attention_map、conv_window），不与现有元素重名；\n"
+    "- label / desc：一句话中文名与给 LLM 目录看的用途说明；\n"
+    "- props_ts：TypeScript 的 zod props 定义片段，形如 baseProps.extend({ ... })，字段全部可选或带合法缺省，"
+    "可选字段不要给 zod 默认值；颜色写设计令牌名或 #RRGGBB、字号写令牌名或像素数；注释说明各字段；\n"
+    "- python_props：Pydantic 的 props 类定义片段，形如 class XxxProps(BoxProps):，字段与 props_ts 一一对应，"
+    "camelCase 字段用 Field(alias=...)；\n"
+    "- component_tsx：完整的组件实现文件（TypeScript + React + SVG），必须满足组件契约：\n"
+    "  · 是 time 的纯函数：相同输入得到相同画面——不用随机数、不用当前时间、不访问外部状态与网络；\n"
+    "  · 只消费 tokens prop 的设计令牌（颜色 / 字号 / 间距 / 描边），绝不硬编码色值或字号；\n"
+    "  · SSR 安全；实现里的动画状态只用 state（x/y/scale/opacity/draw/text）与 props；\n"
+    '  · 组件签名 export const Xxx: ElementComponent<"key"> = ({ element, state, tokens }) => {...}；\n'
+    "  · props.width / props.height 是元素盒，所有内容画在盒内（局部坐标系，原点在左上角）。\n"
+    "- catalog_props：给 LLM 目录的 props 说明（字段名与取值范围，逗号分隔）。\n"
+    "要求：\n"
+    "- 组件要能表达用户描述的算法概念（参考同类内置组件：feature_map 的值深浅、pipeline 的节点流、"
+    "token_attention 的权重连线）；画面克制、层级清晰；\n"
+    "- 代码里不要 import React 本体（工程已配 JSX 运行时），只需要 registry 的类型与 tokens；\n"
+    "- 不要引入任何第三方依赖。\n"
+    "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
 )

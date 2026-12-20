@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.api import health_router
 from app.api.assets import router as assets_router
+from app.api.components import router as components_router
 from app.api.manim import router as manim_router
 from app.api.media import router as media_router
 from app.api.metrics import router as metrics_router
@@ -58,6 +59,7 @@ def create_app() -> FastAPI:
     application.include_router(assets_router)
     application.include_router(templates_router)
     application.include_router(papers_router)
+    application.include_router(components_router)
     application.include_router(metrics_router)
 
     @application.exception_handler(NotFoundError)

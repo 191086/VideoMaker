@@ -37,6 +37,7 @@ import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "
 import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
 import { AssetsPanel, type AssetUpload } from "./assets-panel";
+import { ComponentDialog } from "./component-dialog";
 import { MusicDialog } from "./music-dialog";
 import { ExportChecksDialog } from "./export-checks-dialog";
 import { ReviewDialog } from "./review-dialog";
@@ -128,6 +129,7 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [error, setError] = useState<string | null>(null);
   // 中性提示（如「已另存为模板」）：与错误分开，避免成功的消息顶着红色。
   const [notice, setNotice] = useState<string | null>(null);
+  const [componentOpen, setComponentOpen] = useState(false);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [sceneIssues, setSceneIssues] = useState<SceneIssue[]>([]);
@@ -927,6 +929,17 @@ export function Workbench({ projectId }: { projectId: string }) {
         />
       ) : null}
 
+      {componentOpen ? (
+        <ComponentDialog
+          close={() => setComponentOpen(false)}
+          onSaved={(message) => {
+            setNotice(message);
+            setComponentOpen(false);
+          }}
+          onSaveError={(message) => setError(String(message))}
+        />
+      ) : null}
+
       {musicOpen && project ? (
         <MusicDialog
           project={project}
@@ -1098,6 +1111,10 @@ export function Workbench({ projectId }: { projectId: string }) {
                   disabled={!!busy}
                 />
               ) : sidebarTab === "assets" ? (
+                <div className="flex min-h-0 flex-col gap-2">
+                <Button size="sm" onClick={() => setComponentOpen(true)}>
+                  AI 生成组件
+                </Button>
                 <AssetsPanel
                   assets={assets ?? []}
                   loading={assets === null}
@@ -1110,6 +1127,7 @@ export function Workbench({ projectId }: { projectId: string }) {
                   onDelete={(asset) => void deleteAsset(asset)}
                   disabled={!!busy}
                 />
+                </div>
               ) : sidebarTab === "publish" ? (
                 <PublishPanel project={project} onError={(message) => setError(String(message))} />
               ) : (
