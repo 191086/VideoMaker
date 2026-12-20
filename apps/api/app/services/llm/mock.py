@@ -10,6 +10,7 @@ import re
 from collections.abc import Sequence
 
 from app.core.brief import guess_duration_seconds
+from app.core.scene_templates import scene_template_by_key
 from app.core.tokens import design_tokens, resolve_tokens
 from app.services.layouts import title_element
 
@@ -934,6 +935,22 @@ class MockLLMClient:
 
         if task == "scene":
             shot = dict(payload["shot"])
+            # 组合优先（PRD §5.4）：命中场景模板时按模板骨架输出（与真实 LLM 的套用同源可测）。
+            hint = payload.get("template_hint") or {}
+            template = scene_template_by_key(str(hint.get("key") or ""))
+            if template is not None:
+                canvas = payload.get("canvas")
+                piece = template.build({}, canvas, float(shot.get("duration") or 8.0))
+                scene = {
+                    "scene_id": shot["id"],
+                    "title": shot["title"],
+                    "duration": float(payload.get("shot_duration") or shot.get("duration") or 8.0),
+                    "narration_ref": shot["id"],
+                    **piece,
+                }
+                if canvas:
+                    scene["canvas"] = dict(canvas)
+                return scene
             return build_mock_scene(
                 shot,
                 int(payload.get("index", 0)),

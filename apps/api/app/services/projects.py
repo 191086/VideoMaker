@@ -30,6 +30,7 @@ from app.core.plan import apply_transition, normalize_plan
 from app.core.publish import banned_word_hits
 from app.core.review import ReviewIssue, has_errors
 from app.core.review import counts as review_counts
+from app.core.scene_templates import match_template, template_hint_payload
 from app.models import Asset, ContentTemplate, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
     BriefExtractRequest,
@@ -1074,7 +1075,27 @@ def _project_canvas(project: Project) -> dict:
 
 
 def _scene_payload(project: Project, shot: Shot, *, index: int, total: int) -> dict:
-    """生成一个镜头的场景时交给导演的信息：脚本字段，以及它在全片里的位置。"""
+    """生成一个镜头的场景时交给导演的信息：脚本字段、它在全片里的位置，与组合优先检索。
+
+    检索（PRD §5.4）：命中场景模板时带 template_hint——导演优先按模板骨架套用，
+    参数按本镜头内容替换；没命中就走组件 / 原型组合路径。脚本点名要 Manim 片段
+    （components 带 video / manim）时不套模板：视频片段是模板表达不了的具体形态。
+    """
+    components = shot.components or []
+    wants_video = any(item in ("video", "manim") for item in components)
+    template = (
+        match_template(
+            {
+                "title": shot.title,
+                "narration": shot.narration,
+                "visual": shot.visual,
+                "key_message": shot.key_message,
+                "components": components,
+            }
+        )
+        if not wants_video
+        else None
+    )
     return dict(
         shot_id=shot.id,
         shot_title=shot.title,
@@ -1088,6 +1109,7 @@ def _scene_payload(project: Project, shot: Shot, *, index: int, total: int) -> d
         topic=project.topic,
         style=project.style_preset,
         canvas=_project_canvas(project),
+        template_hint=template_hint_payload(template) if template else None,
     )
 
 

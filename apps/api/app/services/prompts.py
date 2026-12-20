@@ -152,6 +152,7 @@ SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），
 硬性规则：
 1. canvas 的 width / height 照抄 payload.canvas，background 填 "background"（设计令牌名）——全片统一深色背景，不要使用其他颜色或渐变。
 2. 优先使用 layout 原型：输出 {archetype, slots}，只填内容，不要输出任何坐标、字号、位置或尺寸。几何由渲染器计算，模型不需要也不应该猜坐标。
+   组合优先（PRD §5.4）：payload.template_hint 存在时优先按该场景模板套用——按 hint 里描述的骨架（layout 原型 + 动画清单）组织画面，参数按本镜头内容替换（曲线点、公式、注解文本、迭代步数等以 hint.params_help 为范围）；只有模板骨架确实表达不了这个镜头的内容时才改用其它原型。不要因为有了模板就忽略 narration 的侧重点：模板给的是结构，讲什么仍由分镜内容决定。
    可用原型：
    - hero_statement：一句核心结论 / 反直觉事实。slots: kicker?(可选), headline(必填), sub?(可选)。
    - curve_annotation：函数曲线 + 一个关键数据点的注释。slots: title, chart:{points:[{x,y}], xMin,xMax,yMin,yMax, xLabel?,yLabel?}, annotation:{at:{x,y}, text}, formula?, caption?。

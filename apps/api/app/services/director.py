@@ -403,8 +403,13 @@ class Director:
         components: list[str] | None = None,
         style: dict | None = None,
         canvas: dict | None = None,
+        template_hint: dict | None = None,
     ) -> SceneGenResult:
-        """生成分镜场景。canvas 是项目的画布（输出比例），决定安全区、分区与布局原型的几何。"""
+        """生成分镜场景。canvas 是项目的画布（输出比例），决定安全区、分区与布局原型的几何。
+
+        template_hint 是组合优先检索命中的场景模板说明（PRD §5.4）：存在时导演优先按
+        模板骨架（layout 原型 + 动画清单）组织画面，参数按本镜头内容替换。
+        """
         shot = {
             "id": shot_id,
             "title": shot_title,
@@ -426,6 +431,8 @@ class Director:
             "canvas": scene_canvas(canvas),
             "frame_guide": frame_guide(canvas),
         }
+        if template_hint:
+            payload["template_hint"] = template_hint
         return await self._generate_with_repair(
             task="scene",
             system=prompts.SCENE_SYSTEM,

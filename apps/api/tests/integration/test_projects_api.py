@@ -566,6 +566,35 @@ async def test_storyboard_blocked_by_review_errors_until_confirmed(
     assert all(shot_["dsl_status"] == "ok" for shot_ in confirmed.json()["shots"])
 
 
+async def test_storyboard_applies_matched_scene_template(
+    client: AsyncClient, project: dict
+) -> None:
+    """组合优先（PRD §5.4）：镜头命中场景模板时按模板骨架生成（Mock 与真实 LLM 同源）。"""
+    base = f"/api/projects/{project['id']}"
+    await client.post(f"{base}/plan")
+    scripted = (await client.post(f"{base}/script")).json()
+    # 默认脚本里讲「梯度下降 / 学习率」的镜头命中 gradient_descent_curve 模板。
+    shot = scripted["shots"][1]
+    patched = await client.patch(
+        f"/api/shots/{shot['id']}",
+        json={
+            "title": "损失曲线上的迭代",
+            "key_message": "梯度下降沿损失曲线迭代更新参数，学习率决定步长",
+        },
+    )
+    assert patched.status_code == 200, patched.text
+
+    boarded = (await client.post(f"{base}/storyboard")).json()
+    target = next(item for item in boarded["shots"] if item["id"] == shot["id"])
+    scene = target["scene"]
+    # 模板骨架是 curve_annotation 原型；动画里有 track 驱动的步数字幕。
+    assert any(element["id"] == "caption" for element in scene.get("elements", [])), (
+        "模板的 caption 槽位物化成元素"
+    )
+    kinds = {anim["type"] for anim in scene.get("animations", [])}
+    assert "track" in kinds
+
+
 async def test_storyboard_skips_review_on_regenerate(
     client: AsyncClient, storyboarded_project: dict
 ) -> None:
