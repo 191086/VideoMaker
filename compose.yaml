@@ -1,4 +1,5 @@
-name: videomaker
+# 项目名默认取目录名，多 worktree 并行互不串扰；需要固定名时设置 COMPOSE_PROJECT_NAME。
+# 宿主机端口全部可用环境变量覆盖（也写在项目根目录的 .env 里），并行跑多套环境时不冲突。
 
 # 应用容器共用的配置：源码以 bind mount 挂载（热重载），
 # node_modules / .venv / .next 用命名卷隔离，避免宿主机与容器的平台二进制混用。
@@ -11,7 +12,7 @@ x-dev-common: &dev-common
     MINIO_ENDPOINT: minio:9000
     MINIO_ACCESS_KEY: minioadmin
     MINIO_SECRET_KEY: minioadmin
-    CORS_ORIGINS: '["http://localhost:3000"]'
+    CORS_ORIGINS: '["http://localhost:${WEB_PORT:-3000}"]'
     TEST_DATABASE_URL: postgresql+psycopg://videomaker:videomaker@postgres:5432/videomaker_test
   env_file:
     - path: apps/api/.env
@@ -30,7 +31,7 @@ services:
       POSTGRES_PASSWORD: videomaker
       POSTGRES_DB: videomaker
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -42,7 +43,7 @@ services:
   redis:
     image: public.ecr.aws/docker/library/redis:8
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -50,16 +51,17 @@ services:
       retries: 30
 
   minio:
-    # Docker Hub 上的 minio/minio 已停止公开分发；默认使用国内可达的镜像缓存。
-    # 可用 MINIO_IMAGE 覆盖为自建 / 其他可用的 MinIO 镜像。
-    image: ${MINIO_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/minio/minio:latest}
+    # MinIO 已从 Docker Hub 撤下全部公开镜像（2025-04），官方不再发布社区容器。
+    # 这里用国内可达缓存快照并 pin digest（RELEASE.2024-10-13T13-34-11Z，仅 amd64，
+    # arm64 主机走 QEMU 模拟，仅本地开发可接受）。有自建 / 多架构镜像时用 MINIO_IMAGE 覆盖。
+    image: ${MINIO_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/minio/minio@sha256:40aedd240d410e335941e74dee2c11d64b84c3e131d4db835ad71ad192655232}
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - miniodata:/data
     healthcheck:
@@ -70,11 +72,44 @@ services:
 
   # 一次性依赖安装：源码是 bind mount，node_modules / .venv 是空命名卷，
   # 首次启动需要把依赖装进卷；之后 pnpm / uv 都会秒过。
-  # Chrome Headless Shell 也在此预下载（落在 bind mount 的 node_modules 内，
-  # 镜像内预装会被 bind mount 遮蔽，且宿主机缓存可在 reset 后复用）。
-  deps:
+  #
+  # 拆成 node / python / browser 三个 one-shot：浏览器下载源（remotion.media）
+  # 偶发 TLS 中断，失败只影响需要 Chrome 的环节（导出 / Remotion Studio /
+  # AI 优化静帧），不阻塞 api / web / worker 启动；api/web/worker 只依赖
+  # deps-node 与 deps-python。网络恢复后补装：docker compose run --rm deps-browser
+  deps-node:
     <<: *dev-common
-    command: sh -c "pnpm install --frozen-lockfile && pnpm --filter @videomaker/render exec remotion browser ensure && cd apps/api && uv sync --locked"
+    command: pnpm install --frozen-lockfile
+    restart: "no"
+
+  deps-python:
+    <<: *dev-common
+    working_dir: /app/apps/api
+    command: uv sync --locked
+    restart: "no"
+    depends_on:
+      deps-node:
+        condition: service_completed_successfully
+
+  deps-browser:
+    <<: *dev-common
+    depends_on:
+      deps-node:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -c
+      - |
+        i=0
+        while [ "$$i" -lt 3 ]; do
+          pnpm --filter @videomaker/render exec remotion browser ensure && exit 0
+          i=$$((i + 1))
+          echo "Chrome Headless Shell 下载失败，重试第 $$i/3 次..."
+          sleep 5
+        done
+        echo "Chrome Headless Shell 下载失败（remotion.media 偶发不可达）。"
+        echo "不阻塞 api / web / worker；需要浏览器的环节（导出 / Studio / AI 优化）请稍后执行：docker compose run --rm deps-browser"
+        exit 1
     restart: "no"
 
   api:
@@ -84,7 +119,7 @@ services:
       sh -c "uv run alembic upgrade head &&
       uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -92,16 +127,18 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-      deps:
+      deps-node:
+        condition: service_completed_successfully
+      deps-python:
         condition: service_completed_successfully
 
   web:
     <<: *dev-common
     command: pnpm dev:web --hostname 0.0.0.0
     ports:
-      - "3000:3000"
+      - "${WEB_PORT:-3000}:3000"
     depends_on:
-      deps:
+      deps-node:
         condition: service_completed_successfully
 
   worker:
@@ -115,7 +152,9 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-      deps:
+      deps-node:
+        condition: service_completed_successfully
+      deps-python:
         condition: service_completed_successfully
 
   # 常驻工具容器：docker compose exec dev bash / pnpm test / pytest ...
@@ -129,7 +168,9 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-      deps:
+      deps-node:
+        condition: service_completed_successfully
+      deps-python:
         condition: service_completed_successfully
 
   # 可选：Remotion Studio，`docker compose --profile studio up -d studio`
@@ -138,10 +179,12 @@ services:
     working_dir: /app/apps/render
     command: pnpm exec remotion studio src/index.ts --host 0.0.0.0 --port 3002
     ports:
-      - "3002:3002"
+      - "${STUDIO_PORT:-3002}:3002"
     profiles: ["studio"]
     depends_on:
-      deps:
+      deps-node:
+        condition: service_completed_successfully
+      deps-browser:
         condition: service_completed_successfully
 
 volumes:
