@@ -179,6 +179,7 @@ class _FakeStorage:
         self.reads: list[tuple[str, int, int | None]] = []
 
     def get_bytes(self, key: str) -> bytes:
+        self.reads.append((key, 0, None))
         return self._objects[key]
 
     def open_stream(self, key: str, *, offset: int = 0, length: int | None = None):
@@ -243,8 +244,31 @@ def test_install_media_for_render_places_objects_under_public_media(media_env) -
     # 场景本身不被改写：media:// 引用原样保留。
     assert scene["elements"][0]["props"]["src"] == "media://manim/gd/abc.mp4"
     # 已存在的文件不重复下载。
+    media_env.reads.clear()
     render_service.install_media_for_render(scene)
     assert media_env.reads == []
+    # 本地这一份与对象大小不一致（被截断、或被别的流程换成了占位内容）时重新下载：
+    # 只看「文件存在」会让坏文件一直留着，导出时 Remotion 报 moov atom not found。
+    (media_dir / "manim__gd__abc.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+    render_service.install_media_for_render(scene)
+    assert [key for key, _, _ in media_env.reads] == ["manim/gd/abc.mp4"]
+    assert (media_dir / "manim__gd__abc.mp4").read_bytes() == media_env.get_bytes(
+        "manim/gd/abc.mp4"
+    )
+
+
+def test_render_directories_are_isolated_in_tests(tmp_path) -> None:
+    """任何测试都不往真实的 apps/render/public 与 renders/ 里写文件。
+
+    回归：e2e 的 AI 优化回路渲染静帧前会把场景引用的媒体装进 public/media，
+    假的 Manim 片段就这样留在了真实目录里，之后真实导出拿到同名文件渲染失败。
+    """
+    for path in (
+        render_service.media_public_dir(),
+        render_service.audio_public_dir(),
+        render_service.renders_root(),
+    ):
+        assert path.is_relative_to(tmp_path), path
 
 
 def test_every_storage_call_site_is_isolated_in_tests() -> None:

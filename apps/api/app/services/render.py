@@ -139,7 +139,10 @@ def install_media_for_render(scene: dict) -> list[str]:
     for key in media_refs(scene):
         name = media_file_name(key)
         target = media_public_dir() / name
-        if not target.exists():
+        # 已有的同名文件要核对大小：对象的 key 不可变，但本地这一份可能不完整（写入被打断、
+        # 或被别的流程换成了占位内容）。只看「文件存在」会让坏文件一直留着，渲染时报
+        # moov atom not found；对象大小一致才当作已经装好、不重复下载。
+        if not target.exists() or target.stat().st_size != storage.stat(key).size:
             target.write_bytes(storage.get_bytes(key))
         installed.append(name)
     return installed
@@ -190,11 +193,24 @@ def sync_static_assets(bundle: Path, props: dict) -> list[str]:
     synced: list[str] = []
     for name in names:
         origin, destination = source / name, target / name
-        if origin.is_file() and not destination.exists():
+        # 已经在 bundle 里的也要核对：源文件可能更新过（重新配音、重新安装的媒体）。只看「存在」
+        # 会让 bundle 一直用旧快照——旧配音、被截断的片段都这样进过成片。copy2 保留修改时间，
+        # 所以按大小 + 修改时间判断有没有变化，没变的文件不必每次都重拷。
+        changed = not destination.is_file() or not _same_file(origin, destination)
+        if origin.is_file() and changed:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(origin, destination)
             synced.append(name)
     return synced
+
+
+def _same_file(origin: Path, destination: Path) -> bool:
+    """两个文件的大小与修改时间都相同（copy2 之后的拷贝满足这个条件）。"""
+    source_stat, target_stat = origin.stat(), destination.stat()
+    return (
+        source_stat.st_size == target_stat.st_size
+        and source_stat.st_mtime_ns == target_stat.st_mtime_ns
+    )
 
 
 def _run_remotion(

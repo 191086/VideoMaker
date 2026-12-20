@@ -68,7 +68,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - Manim 只以素材形式进入场景：`video` 元素写 `manim: {template, params}`，由 `app/services/manim.py` 渲染仓库内 `apps/api/manim_templates/` 的参数化模板并回填 `src`。不要让 LLM 或用户提交任意 Manim 代码；新增模板 = 新增一个 `Template` 场景文件 + 在 `TEMPLATES` 登记参数 Schema。模板不依赖 LaTeX（只用 Pango `Text`），文字字号按缩进竖屏画布后的可读性取（720p 下正文 ≥ 40）。任何测试都不真正运行 Manim：`conftest.py` 已换成假渲染与内存对象存储。
 - 布局原型的标题按标题区自适应：`fit_title`（Python `layouts.py`）与 `fitTitle`（TS `packages/animation/src/text-metrics.ts`）必须等价——标题在 `zones.title` 里放不下时逐级退到更小的字阶（仍是令牌名）、盒子随行数长高并在标题区内居中，短标题的几何不变。改一侧要同步另一侧；取值由两侧单测与 golden `layout_long_title` 钉住。标题区只有 130px，不要给标题写固定 90px 高的元素。
 
-- Remotion CLI 从预构建 bundle 的 `public/` 起静态服务，那是 bundle 构建那一刻的快照：旁白音频与媒体库对象先安装到源码 `apps/render/public`（`install_audio_for_render` / `install_media_for_render`），`_run_remotion` 每次调用 Remotion 之前用 `sync_static_assets` 把本次 props 用到的文件补进 bundle。新增静态资源类型时在这里登记，否则 bundle 已存在时渲染会 404（预构建 bundle 上线后导出曾因此在第二镜起全部失败）。
+- Remotion CLI 从预构建 bundle 的 `public/` 起静态服务，那是 bundle 构建那一刻的快照：旁白音频与媒体库对象先安装到源码 `apps/render/public`（`install_audio_for_render` / `install_media_for_render`），`_run_remotion` 每次调用 Remotion 之前用 `sync_static_assets` 把本次 props 用到的文件补进 bundle。新增静态资源类型时在这里登记，否则 bundle 已存在时渲染会 404（预构建 bundle 上线后导出曾因此在第二镜起全部失败）。补进去的文件要和源码里的现行版本核对（大小 + 修改时间），变了就重拷：`install_media_for_render` 同理按对象大小核对。不要退回「文件存在就跳过」——重新配音后导出仍是旧配音、被写坏的片段一直留在 bundle 里，都是这样来的。
 - 编辑器的缩放手柄只在 `SceneRenderer` 收到 `onElementResizeEnd` 时出现（成片渲染不受影响）：拖动过程中按实时盒子本地渲染，松手才交给宿主写回，一次缩放只产生一条撤销记录。角柄的几何在 `edit.ts::resizeFromCorner`（纯函数），不要在组件里另写一套。
 - 场景之间的转场只发生在导出拼接这一步：分镜片段本身不带转场（按内容哈希缓存），`concat_videos` 按 `scene.transition` 用 FFmpeg xfade / acrossfade 合成（滤镜图在 `app/core/transitions.py`，纯逻辑、可单测；转场时长不超过相邻两镜各自长度的一半）。预览只演「入场」这一半（`packages/animation` 的 `SceneEntrance`，叠在黑底上），方向必须与 xfade 的实际方向一致：fade 淡入、slide 从右侧滑入、wipe 从右侧揭开并向左移动；改了其中一侧要用真实渲染核对另一侧。
 
@@ -78,14 +78,14 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 上传校验三道，缺一不可：扩展名分类 → 文件头签名核对（`sniff_signature`）→ 边读边计的大小上限（图片 15 MB / 视频 200 MB / 音频 30 MB）。只看扩展名会把改了后缀的可执行文件放进媒体库，预览与成片都会原样加载它。
 - 场景通过 `media://<key>` 引用素材，预览、导出安装、成片渲染都复用既有的媒体链路，不要另写一套。仍被当前场景引用的素材不能删除（409 并列出分镜），不要绕过；存储对象一律在事务提交之后再删（`delete_asset`、`delete_project`）。
 - 复制项目时素材在服务端复制成副本自己的对象，并改写场景、历史版本与封面里的引用（`_copy_assets` / `_rebind_scene`）：删除原项目会连带删掉它的素材，副本不能跟着断链。
-- 测试不真正运行 FFprobe / FFmpeg：`conftest.py` 的 `isolated_media` 换成确定性假实现。`_STORAGE_MODULES` 必须列出所有直接调用 `get_storage()` 的模块（漏一个，测试就会打到真实 MinIO），`tests/unit/test_media.py` 有守护测试。
+- 测试不真正运行 FFprobe / FFmpeg：`conftest.py` 的 `isolated_media` 换成确定性假实现。`_STORAGE_MODULES` 必须列出所有直接调用 `get_storage()` 的模块（漏一个，测试就会打到真实 MinIO），`tests/unit/test_media.py` 有守护测试。它同时把渲染落盘目录（Remotion 的 `public/audio`、`public/media` 与 `renders/`）指到临时目录：e2e 的静帧渲染会把场景引用的媒体装进 `public/media`，不隔离的话假片段（16 字节的 ftyp 头）会留在真实目录里，之后真实导出拿到同名文件就渲染失败（`test_render_directories_are_isolated_in_tests` 守护）。
 - 音频素材目前只支持上传与管理；在分镜里引用音频随「背景音乐」功能接入，届时复用这套存储，不要另起一套。
 
 ### LLM
 
 - LLM 只产出符合 Scene DSL 的 JSON，不生成可执行代码；提示词集中在 `apps/api/app/services/prompts.py`。
 - 策划（`Project.plan`，PRD §5.2.2 的各部分）只有 `app/core/plan.py::normalize_plan` 一个规范化入口：LLM 输出、用户编辑（`PATCH /api/projects/{id}` 的 `plan`）、读取字段补全之前存的旧策划都经过它，不要在别处散写 `setdefault`。「只重新生成某一部分」走 `Director.plan_section`（`task="plan_section"`，`POST /api/projects/{id}/plan` 带 `section`），只替换指定部分，其余保持用户已经确认的内容。
-- 创作要求（PRD §5.2.1）只有 `app/core/brief.py::normalize_brief` 一个规范化入口：提取（`Director.extract_brief`，`POST /api/projects/extract-brief`，不落库）、建项目与策划弹窗的自动保存都经过它。每个字段带来源 `origins`（`explicit` 用户填写 / `inferred` AI 推断或系统缺省）：只有显式字段可以覆盖推断结果，所以「用户给了什么」只算真正填了的——Pydantic 模型的缺省值不算（服务层用 `model_dump(exclude_unset=True)`），前端只把「显式且非空」的字段作为 `explicit` 交给后端。主题与受众同步到 `Project.topic` / `audience` 列，其余与来源一起存进 `Project.brief`；用户最初的输入存 `source_kind` / `source_content`（主题类型下输入框里写的就是输入本身，提取时不算定下的主题）。已有脚本走 `POST /{id}/import-script`（`Director.import_script`，一个段落一镜、忠于原文），不经过策划与脚本生成。输出比例由 `SUPPORTED_RATIOS` 决定，横屏接上之前 16:9 返回 400，不要在前端放开。
+- 创作要求（PRD §5.2.1）只有 `app/core/brief.py::normalize_brief` 一个规范化入口：提取（`Director.extract_brief`，`POST /api/projects/extract-brief`，不落库）、建项目与策划弹窗的自动保存都经过它。每个字段带来源 `origins`（`explicit` 用户填写 / `inferred` AI 推断或系统缺省）：只有显式字段可以覆盖推断结果，所以「用户给了什么」只算真正填了的——Pydantic 模型的缺省值不算（服务层用 `model_dump(exclude_unset=True)`），前端只把「显式且非空」的字段作为 `explicit` 交给后端。主题与受众同步到 `Project.topic` / `audience` 列，其余与来源一起存进 `Project.brief`；用户最初的输入存 `source_kind` / `source_content`（主题类型下输入框里写的就是输入本身，提取时不算定下的主题）。已有脚本走 `POST /{id}/import-script`（`Director.import_script`，一个段落一镜、忠于原文），不经过策划与脚本生成。输出比例由 `SUPPORTED_RATIOS` 决定（就是令牌里登记的画幅：竖屏 9:16、横屏 16:9），画布尺寸随 `brief.aspect_ratio` 写进 `Project.settings`；已经有生成好的场景后不能再改比例（`update_project` 返回 400），新旧场景的画布对不上就拼不成一条视频。
 - 脚本字段（PRD §5.2.3）直接落在 `Shot` 上（`narration` / `visual` / `key_message` / `transition` / `components` / `duration`）。镜头的转场只认 `Shot.transition`：生成分镜与保存分镜时由 `apply_transition` 写进 `scene.transition`，不要让 LLM 或前端各自维护场景里的转场。
 - `LLM_API_KEY` 为空时自动切换确定性 Mock 导演，全链路可不依赖真实 key 开发测试；`llm_provider` 字段标明来源。
 - 视觉自检回路（`POST /api/shots/{id}/ai-refine`）：渲染静帧 → 多模态模型评审（`{score, verdict, issues[]}`）→ 按问题修改 → 复评，达标即停且只保留评分更高的版本。回路在 `Director.refine_scene`，静帧靠 `render_still` 复用预构建 bundle；评审清单改 `CRITIQUE_SYSTEM`，不要另写第二套评审逻辑。

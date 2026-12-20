@@ -149,7 +149,7 @@ def fake_upload_bytes(filename: str, size: int = 64) -> bytes:
 
 
 @pytest.fixture(autouse=True)
-def isolated_media(monkeypatch) -> MemoryStorage:
+def isolated_media(monkeypatch, tmp_path) -> MemoryStorage:
     """任何测试都不真正运行 Manim / FFmpeg、不触碰 MinIO：对象存储换成内存实现，
     Manim 渲染与素材探测 / 缩略图换成确定性假实现。
 
@@ -160,8 +160,19 @@ def isolated_media(monkeypatch) -> MemoryStorage:
     """
     import importlib
 
+    from app.core.config import get_settings
     from app.services import assets as assets_service
     from app.services import manim as manim_service
+    from app.services import render as render_service
+
+    # 渲染相关的落盘目录也指向临时目录：Remotion 的 public/audio、public/media（渲染前把场景引用的
+    # 媒体放进去）与 renders/（评审静帧、配音与导出的临时文件）。否则 e2e 的静帧渲染会把假片段
+    # （16 字节的 ftyp 头）写进真实的 apps/render/public/media，之后真实导出拿到同名文件就渲染失败。
+    scratch = tmp_path / "render-scratch"
+    isolated_settings = get_settings().model_copy(
+        update={"render_app_dir": str(scratch / "render"), "renders_dir": str(scratch / "renders")}
+    )
+    monkeypatch.setattr(render_service, "get_settings", lambda: isolated_settings)
 
     storage = MemoryStorage()
     for module_name in _STORAGE_MODULES:
