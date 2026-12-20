@@ -36,7 +36,8 @@ function blockOf(source, anchor) {
 export function elementTypesOf(schemaSource) {
   const block = blockOf(schemaSource, "export const ELEMENT_PROP_SCHEMAS = {");
   if (!block) return [];
-  return [...block.matchAll(/^  ([a-z_]+): /gm)].map((match) => match[1]);
+  // key 允许数字（conv2d / l1loss …）：与 scaffold 的 key 校验 [a-z][a-z0-9_]* 一致。
+  return [...block.matchAll(/^  ([a-z0-9_]+): /gm)].map((match) => match[1]);
 }
 
 /**

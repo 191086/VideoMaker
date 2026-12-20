@@ -24,6 +24,16 @@ class HarvestError(RuntimeError):
     """组件应用或门禁失败：message 是可以直接反馈给 LLM / 用户的问题清单。"""
 
 
+def component_class_name(key: str) -> str:
+    """snake_case key → PascalCase 类名：与 scaffold-component.mjs 同一算法。
+
+    数字不触发新词边界（"conv2d" → "Conv2d" 不是 "Conv2D"）——登记链两侧（这里与
+    scaffold / component-registry 脚本）必须对同一个 key 算出同一个类名，否则数字类
+    key（conv2d / l1loss …）的 props 类与实现文件会分叉、audit 与 apply 互相找不到。
+    """
+    return "".join(part[:1].upper() + part[1:] for part in key.split("_"))
+
+
 def _run(command: list[str], cwd: Path | None = None) -> str:
     result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=300)
     return result.stdout + ("\n" + result.stderr if result.returncode != 0 else "")
@@ -78,7 +88,7 @@ def apply_generated_component(component: dict) -> list[str]:
         steps.append("scene.py: props 写入")
 
     # 组件实现：覆盖 scaffold 的占位文件。
-    class_name = "".join(part.title() for part in key.split("_"))
+    class_name = component_class_name(key)
     component_file = _repo_path("packages", "animation", "src", "components", f"{class_name}.tsx")
     component_file.write_text(component["component_tsx"].strip() + "\n", encoding="utf-8")
     steps.append(f"{class_name}.tsx: 实现写入")
@@ -107,7 +117,7 @@ def extract_component_package(key: str) -> dict:
     四个登记片段用锚点正则抽取：TSX 实现全文、schema 的 props 块、Python 的 props 类、
     目录条目（label / desc 从目录条目解析）。组件未登记时抛 HarvestError。
     """
-    class_name = "".join(part.title() for part in key.split("_"))
+    class_name = component_class_name(key)
     # 实现文件从 builtins 的 import 解析：组件不一定一文件一类
     # （BarChart / Matrix 都合并放在 DataViz.tsx）。
     builtins = _repo_path("packages", "animation", "src", "builtins.ts").read_text(encoding="utf-8")
