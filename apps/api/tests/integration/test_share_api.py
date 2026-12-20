@@ -2,6 +2,7 @@
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def test_share_roundtrip_rebuilds_project_with_scenes(
@@ -105,7 +106,7 @@ async def test_share_export_lists_assets_with_aspect_ratio(
 
 
 async def test_import_rejects_bad_nested_items_without_creating_projects(
-    client: AsyncClient, storyboarded_project: dict
+    client: AsyncClient, storyboarded_project: dict, db: AsyncSession
 ) -> None:
     """坏包必须整体拒绝（400 不入库）：shots[i] 与 assets[i] 逐项校验（审查 M6）。"""
     from sqlalchemy import func, select
@@ -116,11 +117,10 @@ async def test_import_rejects_bad_nested_items_without_creating_projects(
     exported = await client.get(f"/api/projects/{pid}/share")
     package = exported.json()
 
-    from app.db.session import SessionLocal
-
+    # 计数走测试自己的 db 会话（测试库事务）：另开 SessionLocal 会用应用缺省 DSN，
+    # CI 上没有 DATABASE_URL 时是带密码要求的服务容器，连接直接失败。
     async def project_count() -> int:
-        async with SessionLocal() as session:
-            return (await session.scalar(select(func.count(Project.id)))) or 0
+        return (await db.scalar(select(func.count(Project.id)))) or 0
 
     before = await project_count()
 

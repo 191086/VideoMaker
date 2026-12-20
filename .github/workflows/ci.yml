@@ -61,6 +61,9 @@ jobs:
     env:
       # conftest.py 依赖 TEST_DATABASE_URL 定位测试库；不设置会导致 integration/e2e 全部跳过
       TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/videomaker_test
+      # 应用缺省 DSN（app/core/config.py）不带密码；服务容器要求密码，测试里任何直接
+      # 用 SessionLocal / get_settings().database_url 的路径都从这里取连接串。
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
     defaults:
       run:
         working-directory: apps/api
