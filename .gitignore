@@ -26,6 +26,8 @@ __pycache__/
 # local runtime data (Homebrew services / renders)
 .minio-data/
 renders/
+# 收获管线的 staging 目录（生成组件在显式 apply 前只落在这里，PRD §5.4）
+.harvest/
 
 # misc
 .codegraph/

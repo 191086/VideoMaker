@@ -4,7 +4,11 @@
  *   1. 契约检查（复用 component-registry 的登记链审计）
  *   2. 确定性渲染：同一 golden 帧渲染两次，PNG 字节一致（组件必须是 time 的纯函数——
  *      「相同输入得到相同画面」的契约由真实渲染验证，而不是靠自觉）
- *   3. golden 基线存在（视觉回归已钉住该组件的画面）
+ *   3. 与视觉回归基线做像素比对（渲染输入与 visual 完全同一份 props；阈值同 visual 的
+ *      0.1%——基线缺口或画面漂移在这里被抓）
+ *
+ * 这是人工评审跑的门禁（组件已经显式 apply 进工作区）；API 的 generate 通道在 staging
+ * 里做编译与静态检查，不会执行到这里。
  *
  * 用法：
  *   node scripts/harvest-component.mjs <type> [golden]
@@ -18,6 +22,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const renderApp = path.join(repoRoot, "apps", "render");
@@ -77,8 +82,10 @@ if (!failed) {
     // visual-regression 首跑会生成；这里直接复用它的 props 形态。
     fail("golden 的 props 尚未生成——先跑一次 pnpm --filter @videomaker/render visual");
   } else {
+    // 与 visual-regression 完全同一份 props（场景 + 字幕 + 样式）：step 3 的基线比对
+    // 只有在渲染输入一致时才成立。
     const props = JSON.parse(readFileSync(propsFile, "utf8"));
-    // harvest 不带字幕样式等额外通道，只渲染场景本体（确定性检查只关心组件本身）。
+    const propsArg = `--props=${JSON.stringify(props)}`;
     for (let run = 0; run < 2; run += 1) {
       const out = path.join(goldenDir, "actual", `${golden}.harvest.${run}.png`);
       execFileSync(
@@ -90,7 +97,7 @@ if (!failed) {
           "src/index.ts",
           "Scene",
           out,
-          `--props=${JSON.stringify({ scene: props.scene, subtitles: [], subtitleStyle: null })}`,
+          propsArg,
           `--frame=${scene.frame}`,
           "--scale=0.5",
           "--log=error",
@@ -108,13 +115,36 @@ if (!failed) {
   }
 }
 
-// --- 3) golden 基线存在 --------------------------------------------------------
-console.log("[3/3] 视觉回归基线");
+// --- 3) 与视觉回归基线做像素比对 -------------------------------------------------
+console.log("[3/3] 与视觉回归基线比对");
 const baseline = path.join(goldenDir, "baselines", `${golden}.png`);
-if (existsSync(baseline)) {
-  ok(`baselines/${golden}.png 已存在`);
-} else {
+const harvestRender = path.join(goldenDir, "actual", `${golden}.harvest.0.png`);
+if (!existsSync(baseline)) {
   fail(`缺少 baselines/${golden}.png——跑 pnpm --filter @videomaker/render visual -- --only=${golden} --update`);
+} else if (!existsSync(harvestRender)) {
+  fail("第 2 步没有产出渲染帧，无法比对基线");
+} else {
+  const require = createRequire(path.join(renderApp, "package.json"));
+  const { PNG } = require("pngjs");
+  const pixelmatch = require("pixelmatch");
+  const actual = PNG.sync.read(readFileSync(harvestRender));
+  const expected = PNG.sync.read(readFileSync(baseline));
+  if (actual.width !== expected.width || actual.height !== expected.height) {
+    fail(`基线尺寸不一致：${expected.width}x${expected.height} → ${actual.width}x${actual.height}`);
+  } else {
+    const diff = new PNG({ width: actual.width, height: actual.height });
+    const mismatch = pixelmatch(actual.data, expected.data, diff.data, actual.width, actual.height, {
+      threshold: 0.1,
+      includeAA: false,
+    });
+    const ratio = mismatch / (actual.width * actual.height);
+    // 与 visual-regression 同一阈值（0.1% 像素）：渲染管线版本一致时结果应当一致。
+    if (ratio > 0.001) {
+      fail(`与基线差异 ${(ratio * 100).toFixed(3)}% 像素——渲染结果变了，先跑 visual 确认是否有意变更`);
+    } else {
+      ok(`与基线一致（差异 ${(ratio * 100).toFixed(3)}% ≤ 0.1%）`);
+    }
+  }
 }
 
 if (failed) {

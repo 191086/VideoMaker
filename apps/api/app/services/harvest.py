@@ -2,18 +2,24 @@
 
 流程（PRD 的约束是硬性的——生成的组件是仓库代码、构建期注册，不在运行时执行未评审代码）：
 1. 导演按 COMPONENT_SYSTEM 生成登记代码（key / props / TSX 实现 / Python 模型 / 目录说明）；
-2. 本模块应用它：先跑 scaffold（全部登记点的骨架，幂等），再把 LLM 的实现写进骨架
-   （props 定义替换 TODO、组件实现覆盖占位、目录条目替换占位说明）；
-3. 跑契约检查（component-registry audit）——失败把清单返回给调用方反馈给 LLM 修复（重试
-   上限内），或转人工。
+2. **staging（生成通道）**：生成物先落 `.harvest/<key>/`（git 忽略），在一个沙箱副本
+   （packages 源码的拷贝 + 生成代码插入）里跑编译与静态纯度检查——dev server（uvicorn
+   --reload / next dev）不会热加载任何生成代码，渲染也不发生。失败把问题清单回传 LLM
+   修复（重试上限内）；通过则把包返回给前端，由用户显式应用。
+3. **apply（显式应用通道）**：`apply_and_audit` 把包写进工作区登记点（scaffold 幂等 +
+   已有 props 就地替换），跑契约检查与工作区编译；任何一步失败都回滚半成品登记，
+   工作区回到应用前的内容。
 
 应用只发生在工作区（未提交的 git 变更）：人工评审的对象是资产，评审通过后才提交——
-「不在浏览器或渲染进程中执行未经评审的代码」由构建期注册保证。
+「不在浏览器或渲染进程中执行未经评审的代码」由构建期注册 + staging 保证。
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -39,8 +45,32 @@ def _run(command: list[str], cwd: Path | None = None) -> str:
     return result.stdout + ("\n" + result.stderr if result.returncode != 0 else "")
 
 
+def _run_status(command: list[str], cwd: Path | None = None) -> tuple[bool, str]:
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=600)
+    ok = result.returncode == 0
+    text = result.stdout if ok else f"{result.stdout}\n{result.stderr}"
+    return ok, text.strip()
+
+
 def _repo_path(*parts: str) -> Path:
     return get_settings().repo_root.joinpath(*parts)
+
+
+def _staging_root() -> Path:
+    """生成物的 staging 目录（仓库根 .harvest/，gitignore）：显式 apply 前生成物只落在这里。"""
+    return _repo_path(".harvest")
+
+
+# apply 会触碰的工作区登记点（回滚快照清单）；组件实现文件单独处理（可能是新文件）。
+_APPLY_FILES = (
+    "packages/scene-dsl/src/schema.ts",
+    "apps/api/app/schemas/scene.py",
+    "apps/api/app/services/catalog.py",
+    "packages/animation/src/builtins.ts",
+    "apps/api/app/services/prompts.py",
+    "apps/api/app/services/layouts.py",
+    "packages/animation/src/layouts.ts",
+)
 
 
 def apply_generated_component(component: dict) -> list[str]:
@@ -60,21 +90,31 @@ def apply_generated_component(component: dict) -> list[str]:
     )
     steps.append(f"scaffold: {output.strip().splitlines()[-1] if output.strip() else 'done'}")
 
-    # props 定义：替换 schema 两侧的 TODO 占位注释。
+    # props 定义：scaffold 的 TODO 占位在就直接替换；占位不在（重试 / 覆盖导入）时把
+    # 已有的 props 块整体换掉——「跳过」会让修复回路永远写不进第二次的 props。
     schema_ts = _repo_path("packages", "scene-dsl", "src", "schema.ts")
     source = schema_ts.read_text(encoding="utf-8")
     todo = (
         f"    // TODO：在这里写 props 字段（{label}：{desc}）。"
         "可选字段不要给 zod 默认值（Python 侧写 None 并靠 exclude_none 丢掉）。"
     )
+    props_block = re.search(
+        rf"^  {re.escape(key)}: baseProps\.extend\(\{{\n.*?\n  \}}\),$",
+        source,
+        re.MULTILINE | re.DOTALL,
+    )
     if todo in source:
         source = source.replace(todo, component["props_ts"].strip(), 1)
         schema_ts.write_text(source, encoding="utf-8")
         steps.append("schema.ts: props 写入")
-    elif re.search(
-        rf"^{re.escape('  ')}{key}: baseProps\.extend\(\{{\n(?!    // TODO)", source, re.MULTILINE
-    ):
-        steps.append("schema.ts: props 已存在，跳过")
+    elif props_block:
+        source = (
+            source[: props_block.start()]
+            + component["props_ts"].strip()
+            + source[props_block.end() :]
+        )
+        schema_ts.write_text(source, encoding="utf-8")
+        steps.append("schema.ts: props 替换")
 
     python_file = _repo_path("apps", "api", "app", "schemas", "scene.py")
     source = python_file.read_text(encoding="utf-8")
@@ -82,10 +122,23 @@ def apply_generated_component(component: dict) -> list[str]:
         f'    """{label}：{desc}。'
         'scaffold 占位：在这里写 props 字段（camelCase 别名与 TS 侧一致）。"""'
     )
+    class_pattern = (
+        rf"^class {re.escape(component_class_name(key))}Props\(BoxProps\):\n"
+        rf".*?(?=\n\nclass |\n\ndef )"
+    )
+    class_block = re.search(class_pattern, source, re.MULTILINE | re.DOTALL)
     if todo in source:
         source = source.replace(todo, component["python_props"].strip(), 1)
         python_file.write_text(source, encoding="utf-8")
         steps.append("scene.py: props 写入")
+    elif class_block:
+        source = (
+            source[: class_block.start()]
+            + component["python_props"].strip()
+            + source[class_block.end() :]
+        )
+        python_file.write_text(source, encoding="utf-8")
+        steps.append("scene.py: props 替换")
 
     # 组件实现：覆盖 scaffold 的占位文件。
     class_name = component_class_name(key)
@@ -106,9 +159,264 @@ def apply_generated_component(component: dict) -> list[str]:
 
 
 def json_dumps(text: str) -> str:
-    import json
-
     return json.dumps(text, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# staging（生成通道）：生成物落 .harvest/<key>/，沙箱里跑编译与纯度检查
+# ---------------------------------------------------------------------------
+
+
+def stage_generated_component(component: dict) -> dict:
+    """把 LLM 生成的组件落到 staging，并在沙箱副本里做检查；工作区一个字节都不动。
+
+    沙箱 = packages 源码的拷贝 + 生成代码插入（schema 两侧补登记、组件文件落位）：
+    tsc 只编译不执行、Python 侧只 ast.parse、TSX 用 scripts/check-generated-component
+    做 AST 静态检查（导出 / 非纯调用 / 令牌幻觉）。返回 checks 与 passed，失败时
+    report 是可以直接喂回 LLM 的问题清单。
+    """
+    key = component["key"]
+    class_name = component_class_name(key)
+    staging = _staging_root() / key
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / "component.tsx").write_text(
+        component["component_tsx"].strip() + "\n", encoding="utf-8"
+    )
+    (staging / "meta.json").write_text(
+        json.dumps(
+            {
+                "key": key,
+                "label": component.get("label") or key,
+                "desc": component.get("desc") or component.get("label") or key,
+                "catalog_props": component.get("catalog_props"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    checks: dict[str, bool] = {}
+    problems: list[str] = []
+
+    ts_ok, ts_report = _sandbox_typecheck(component, staging)
+    checks["ts"] = ts_ok
+    if not ts_ok:
+        problems.append("TypeScript 编译失败（沙箱副本）：\n" + ts_report)
+
+    py_ok, py_report = _sandbox_python_check(component, staging)
+    checks["python"] = py_ok
+    if not py_ok:
+        problems.append("Python props 语法检查失败：\n" + py_report)
+
+    purity_ok, purity_report = _run_status(
+        [
+            "node",
+            "scripts/check-generated-component.mjs",
+            str(staging / "component.tsx"),
+            key,
+            class_name,
+        ],
+        cwd=_repo_path(),
+    )
+    checks["purity"] = purity_ok
+    if not purity_ok:
+        problems.append("组件导出 / 纯度 / 令牌引用检查失败：\n" + purity_report)
+
+    return {
+        "key": key,
+        "class_name": class_name,
+        "staging": str(staging),
+        "checks": checks,
+        "passed": all(checks.values()),
+        "report": "\n\n".join(problems),
+    }
+
+
+def _sandbox_typecheck(component: dict, staging: Path) -> tuple[bool, str]:
+    """搭沙箱副本并跑 tsc：生成代码的插入与真实 apply 用同一组锚点，编译不执行。"""
+    sandbox = staging / "sandbox"
+    if sandbox.exists():
+        shutil.rmtree(sandbox, ignore_errors=True)
+    anim = _repo_path("packages", "animation")
+    dsl = _repo_path("packages", "scene-dsl")
+    shutil.copytree(anim / "src", sandbox / "packages" / "animation" / "src")
+    shutil.copytree(dsl / "src", sandbox / "packages" / "scene-dsl" / "src")
+    shutil.copytree(dsl / "tokens", sandbox / "packages" / "scene-dsl" / "tokens")
+    shutil.copy2(anim / "tsconfig.json", sandbox / "packages" / "animation" / "tsconfig.json")
+    shutil.copy2(dsl / "tsconfig.json", sandbox / "packages" / "scene-dsl" / "tsconfig.json")
+
+    sandbox_anim = sandbox / "packages" / "animation"
+    sandbox_dsl = sandbox / "packages" / "scene-dsl"
+    # animation 的 @videomaker/scene-dsl 依赖指到沙箱副本（带生成 props 的 schema），
+    # 否则 ElementComponent<"key"> 的约束编译不过。
+    _link_node_modules(anim / "node_modules", sandbox_anim / "node_modules", skip={"@videomaker"})
+    _link_node_modules(dsl / "node_modules", sandbox_dsl / "node_modules")
+    _link_node_modules(
+        anim / "node_modules" / "@videomaker",
+        sandbox_anim / "node_modules" / "@videomaker",
+        overrides={"scene-dsl": sandbox_dsl},
+    )
+
+    # schema.ts：props 块 + elementSchema 联合分支（与 scaffold 相同锚点）。
+    schema_source = (sandbox_dsl / "src" / "schema.ts").read_text(encoding="utf-8")
+    schema_source = schema_source.replace(
+        "  image: baseProps.extend({",
+        component["props_ts"].strip() + "\n\n  image: baseProps.extend({",
+        1,
+    )
+    image_branch = (
+        '  z.object({ id: z.string().min(1), type: z.literal("image"), '
+        "props: ELEMENT_PROP_SCHEMAS.image.loose() }),"
+    )
+    key = component["key"]
+    staged_branch = (
+        f'  z.object({{ id: z.string().min(1), type: z.literal("{key}"), '
+        f"props: ELEMENT_PROP_SCHEMAS.{key}.loose() }}),"
+    )
+    schema_source = schema_source.replace(image_branch, image_branch + "\n" + staged_branch, 1)
+    (sandbox_dsl / "src" / "schema.ts").write_text(schema_source, encoding="utf-8")
+
+    # 组件实现落位（相对 import "../registry" 在沙箱里解析）。
+    (
+        sandbox_anim / "src" / "components" / f"{component_class_name(component['key'])}.tsx"
+    ).write_text(component["component_tsx"].strip() + "\n", encoding="utf-8")
+
+    tsc = sandbox_anim / "node_modules" / ".bin" / "tsc"
+    command = (
+        [str(tsc), "--noEmit", "-p", str(sandbox_anim)]
+        if tsc.exists()
+        else ["pnpm", "exec", "tsc", "--noEmit"]
+    )
+    return _run_status(command)
+
+
+def _link_node_modules(
+    source: Path,
+    target: Path,
+    *,
+    overrides: dict[str, Path] | None = None,
+    skip: set[str] | None = None,
+) -> None:
+    """把包的 node_modules 结构镜像成沙箱内的符号链接（target 必须是真实目录）。
+
+    整目录 symlink 的话覆盖其中的子条目会动到真实仓库的文件，这里逐条目链接；
+    skip 的条目不镜像（由调用方用覆盖 / 单独调用处理）。
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.mkdir(exist_ok=True)
+    overrides = overrides or {}
+    skip = skip or set()
+    for entry in source.iterdir():
+        if entry.name in skip:
+            continue
+        link = target / entry.name
+        if not link.exists():
+            if entry.name in overrides:
+                # 符号链接的相对目标按链接所在目录解析（@videomaker 下的覆盖项在更深层）。
+                os.symlink(os.path.relpath(overrides[entry.name], link.parent), link)
+            else:
+                os.symlink(os.path.relpath(entry, target), link)
+
+
+def _sandbox_python_check(component: dict, staging: Path) -> tuple[bool, str]:
+    """沙箱 scene.py（登记点插入生成 props 后）做 ast.parse：语法错误在 staging 就回传。"""
+    key = component["key"]
+    staging.mkdir(parents=True, exist_ok=True)
+    sandbox_scene = staging / "scene.py"
+    source = _repo_path("apps", "api", "app", "schemas", "scene.py").read_text(encoding="utf-8")
+    source = source.replace(
+        "class FeatureMapFocus(_Base):",
+        component["python_props"].strip() + "\n\n\nclass FeatureMapFocus(_Base):",
+        1,
+    )
+    source = source.replace(
+        '    "feature_map": FeatureMapProps,',
+        f'    "feature_map": FeatureMapProps,\n    "{key}": {component_class_name(key)}Props,',
+        1,
+    )
+    sandbox_scene.write_text(source, encoding="utf-8")
+    ok, output = _run_status(
+        [
+            "uv",
+            "run",
+            "python",
+            "-c",
+            f"import ast; ast.parse(open({str(sandbox_scene)!r}, encoding='utf-8').read())",
+        ],
+        cwd=_repo_path("apps", "api"),
+    )
+    return ok, output
+
+
+# ---------------------------------------------------------------------------
+# apply（显式应用通道）：写进工作区 → 契约检查 + 工作区编译，失败回滚
+# ---------------------------------------------------------------------------
+
+
+def apply_and_audit(component: dict) -> tuple[bool, list[str], str]:
+    """显式应用组件到工作区并跑门禁；失败时回滚全部半成品登记。
+
+    返回 (passed, steps, audit_output)。这是 import 路由（用户显式应用 / 分享包导入）
+    的入口——生成通道（stage_generated_component）不经过这里。
+    """
+    key = component["key"]
+    class_name = component_class_name(key)
+    component_file = _repo_path("packages", "animation", "src", "components", f"{class_name}.tsx")
+    existed = component_file.exists()
+    snapshots: dict[str, str] = {}
+    for rel in _APPLY_FILES:
+        path = _repo_path(rel)
+        if path.exists():
+            snapshots[rel] = path.read_text(encoding="utf-8")
+    component_snapshot = component_file.read_text(encoding="utf-8") if existed else None
+    try:
+        steps = apply_generated_component(component)
+        passed, audit = audit_component(key)
+        if passed:
+            checks_ok, checks_report = _workspace_checks()
+            if not checks_ok:
+                passed = False
+                audit = (audit + "\n" + checks_report).strip()
+        if not passed:
+            _restore(snapshots, component_file, component_snapshot)
+        return passed, steps, audit
+    except BaseException:
+        _restore(snapshots, component_file, component_snapshot)
+        raise
+
+
+def _restore(
+    snapshots: dict[str, str], component_file: Path, component_snapshot: str | None
+) -> None:
+    """把工作区登记点恢复到 apply 前：改过的写回原内容，新增的文件删除。"""
+    for rel, content in snapshots.items():
+        path = _repo_path(rel)
+        if path.exists():
+            path.write_text(content, encoding="utf-8")
+    if component_snapshot is None and component_file.exists():
+        component_file.unlink()
+
+
+def _workspace_checks() -> tuple[bool, str]:
+    """工作区级编译检查：两个 TS 包的 tsc 与 API 的 import 冒烟（契约检查之外的第二道）。"""
+    problems: list[str] = []
+    ok = True
+    for package in ("packages/animation", "packages/scene-dsl"):
+        tsc = _repo_path(package, "node_modules", ".bin", "tsc")
+        command = [str(tsc), "--noEmit"] if tsc.exists() else ["pnpm", "exec", "tsc", "--noEmit"]
+        check_ok, output = _run_status(command, cwd=_repo_path(package))
+        if not check_ok:
+            ok = False
+            problems.append(f"{package} tsc 失败：\n{output}")
+    import_ok, import_output = _run_status(
+        ["uv", "run", "python", "-c", "import app.schemas.scene, app.services.catalog"],
+        cwd=_repo_path("apps", "api"),
+    )
+    if not import_ok:
+        ok = False
+        problems.append(f"scene.py / catalog.py 导入失败：\n{import_output}")
+    return ok, "\n\n".join(problems)
 
 
 def extract_component_package(key: str) -> dict:

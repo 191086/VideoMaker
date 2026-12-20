@@ -19,7 +19,10 @@ test("组件登记审计：全部元素类型的登记链完整（契约检查�
 test("elementTypesOf 与类名算法认数字 key（回归：conv2d 类名分叉）", async () => {
   // 数字是 key 的一部分（conv2d / l1loss…），不是词边界：elementTypesOf 要扫得到，
   // 类名算法（scaffold / harvest 两侧共用同一规则）把 conv2d 一律算成 Conv2d。
-  const { elementTypesOf } = await import("../../../scripts/component-registry.mjs");
+  const { elementTypesOf } = (await import(
+    // @ts-expect-error 脚本是无类型声明的 .mjs
+    "../../../scripts/component-registry.mjs"
+  )) as { elementTypesOf: (source: string) => string[] };
   const schemaSource = [
     "export const ELEMENT_PROP_SCHEMAS = {",
     "  base: baseProps,",
@@ -36,10 +39,10 @@ test("scaffold 与 harvest 的类名算法一致（含数字）", async () => {
   // 这里按同一规则逐 key 断言两侧产物。
   const keys = ["iou_demo", "conv2d", "l1_loss", "attention_map", "svg_2d_plot"];
   const expected = ["IouDemo", "Conv2d", "L1Loss", "AttentionMap", "Svg2dPlot"];
-  const scaffoldClass = (key) =>
+  const scaffoldClass = (key: string) =>
     key
       .split("_")
-      .map((part) => part[0].toUpperCase() + part.slice(1))
+      .map((part: string) => part[0].toUpperCase() + part.slice(1))
       .join("");
   const actual = keys.map(scaffoldClass);
   assert.deepEqual(actual, expected);

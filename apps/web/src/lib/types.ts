@@ -249,3 +249,14 @@ export interface RefineResult {
   rounds: RefineRound[];
   remaining_issues: RefineIssue[];
 }
+
+/** 自定义组件分享包（第四阶段）：四个登记片段，可导出 / 导入 / 由 AI 生成后显式应用。 */
+export interface ComponentPackage {
+  key: string;
+  label?: string;
+  desc?: string;
+  props_ts: string;
+  python_props: string;
+  component_tsx: string;
+  catalog_props: string;
+}

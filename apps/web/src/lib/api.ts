@@ -2,6 +2,7 @@ import type {
   Asset,
   Brief,
   BriefExtraction,
+  ComponentPackage,
   PaperExtraction,
   BriefField,
   FieldOrigin,
@@ -168,15 +169,17 @@ export const api = {
       "/api/components/import",
       json(packageData),
     ),
-  // 自然语言自定义组件（第四阶段）：LLM 生成登记代码 → 应用到工作区 → 契约检查。
-  // 生成的组件在工作区（未提交），人工评审后随仓库提交。
+  // 自然语言自定义组件（第四阶段）：LLM 生成登记代码 → staging 检查（不写工作区）。
+  // 检查通过返回分享包（package），用户点「应用到工作区」走 importComponentPackage 显式应用；
+  // 工作区里的生成代码始终来自显式 apply，dev server 不会热加载未确认的代码。
   generateComponent: (instruction: string) =>
     request<{
       key: string;
       label: string;
-      steps: string[];
       audit_pass: boolean;
       audit?: string;
+      checks?: Record<string, boolean>;
+      package?: ComponentPackage;
       attempts: number;
     }>("/api/components/generate", json({ instruction })),
   // 论文 PDF 解析（第三阶段）：上传 → Docling 提取正文 → 导演提取核心技术点进简报。不落库。
