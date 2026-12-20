@@ -26,6 +26,7 @@ import type { Asset, RefineIssue, RefineResult, SceneVersionSummary, Shot } from
 import { AssetPicker } from "./assets-panel";
 import { canReorder, LAYER_LABELS, type LayerAction } from "@/lib/elements";
 import { ImageAnnotationFields, LineChartFields, TensorFields } from "./data-editors";
+import { MotionEditor } from "./motion-editor";
 
 type Tab = "shot" | "element" | "layout" | "ai" | "subtitles" | "history";
 
@@ -1210,6 +1211,11 @@ function ElementEditor({
         <details className="mt-3" open>
           <summary className="cursor-pointer text-xs text-muted">动画（{animations.length}）· JSON，失焦后应用</summary>
           <Textarea rows={Math.min(14, Math.max(4, animText.split("\n").length))} className="mt-2 font-mono text-[11px]" value={animText} onChange={(e) => setAnimText(e.target.value)} onBlur={applyAnimations} />
+          {/* 场景级运动基元（camera / track / morph）不属于单个元素：结构化面板编辑全场景的这些动画。 */}
+          <details className="mt-2">
+            <summary className="cursor-pointer text-xs text-muted">场景动画（镜头 / 参数追踪 / 变形）· 结构化编辑</summary>
+            <MotionEditor scene={scene} onChange={onChangeAnimations} />
+          </details>
         </details>
       </div>
       <p className="text-xs text-muted/70">提示：拖动选中框四角的手柄可以缩放元素（按住 Shift 锁定宽高比）；更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
