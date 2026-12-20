@@ -38,7 +38,9 @@ function edit(relativePath, anchor) {
     return;
   }
   const source = readFileSync(full, "utf8");
-  if (source.includes(already)) {
+  // 幂等检查对缩进不敏感：apply 整块替换写回的登记块首行缩进取决于生成物本身
+  // （strip 掉了不该 strip 的缩进的历史文件也认得出来），检查按内容匹配。
+  if (source.includes(already) || source.includes(already.trim())) {
     console.log(`  skip ${relativePath}（已登记）`);
     return;
   }
@@ -48,6 +50,56 @@ function edit(relativePath, anchor) {
   }
   // before：插在锚点行之前（锚点是某个块的首行时，后插会插进块内部）。
   writeFileSync(full, source.replace(find, before ? insertion + find : find + insertion));
+  console.log(`  ok   ${relativePath}`);
+}
+
+/** 往 Python 集合字面量（`_CONTAINER_TYPES = {` ... `\n}`）的闭合括号前插入一个成员。 */
+function insertIntoPySet(relativePath, opening, name) {
+  const full = path.join(repoRoot, relativePath);
+  if (!existsSync(full)) {
+    console.log(`  skip ${relativePath}（文件不存在）`);
+    return;
+  }
+  const source = readFileSync(full, "utf8");
+  if (source.includes(`"${name}"`)) {
+    console.log(`  skip ${relativePath}（已登记）`);
+    return;
+  }
+  const start = source.indexOf(opening);
+  const close = start < 0 ? -1 : source.indexOf("\n}", start);
+  if (close < 0) {
+    console.log(`  WARN ${relativePath}：找不到集合块（${opening}），手工处理`);
+    return;
+  }
+  writeFileSync(full, source.slice(0, close) + `\n    "${name}",` + source.slice(close));
+  console.log(`  ok   ${relativePath}`);
+}
+
+/** 往 TS 集合字面量（`new Set([` ... `]);`）的闭合括号前插入一个成员。 */
+function insertIntoTsSet(relativePath, opening, name) {
+  const full = path.join(repoRoot, relativePath);
+  if (!existsSync(full)) {
+    console.log(`  skip ${relativePath}（文件不存在）`);
+    return;
+  }
+  const source = readFileSync(full, "utf8");
+  if (source.includes(`"${name}"`)) {
+    console.log(`  skip ${relativePath}（已登记）`);
+    return;
+  }
+  const start = source.indexOf(opening);
+  const close = start < 0 ? -1 : source.indexOf("]);", start);
+  if (close < 0) {
+    console.log(`  WARN ${relativePath}：找不到集合块（${opening}），手工处理`);
+    return;
+  }
+  // 集合尾成员可能不带尾逗号（单行写法）：按前一个字符补分隔逗号。
+  const body = source.slice(start + opening.length, close).replace(/\s+$/, "");
+  const separator = body && !body.endsWith(",") ? ", " : "";
+  writeFileSync(
+    full,
+    source.slice(0, start + opening.length) + body + separator + `"${name}"` + source.slice(close),
+  );
   console.log(`  ok   ${relativePath}`);
 }
 
@@ -165,10 +217,12 @@ for (const [relativePath, old, replacement] of [
     "image, video。",
     `${name}, image, video。`,
   ],
-  ["apps/api/app/services/layouts.py", '    "code",\n}', `    "code",\n    "${name}",\n}`],
-  ["packages/animation/src/layouts.ts", '"code"]);', `"code", "${name}"]);`],
 ]) {
   const full = path.join(repoRoot, relativePath);
+  if (!existsSync(full)) {
+    console.log(`  skip ${relativePath}（文件不存在）`);
+    continue;
+  }
   const source = readFileSync(full, "utf8");
   if (source.includes(old)) {
     // 清单在文件里出现多处（两段提示词各一份），全部替换。
@@ -180,6 +234,11 @@ for (const [relativePath, old, replacement] of [
     console.log(`  WARN ${relativePath}：找不到清单锚点，手工处理`);
   }
 }
+
+// 布局 lint 的容器集合：集合内容随登记增长（"code" 后面还有别的成员），字面锚点
+// 会漂移——按集合块的闭合括号定位插入，新类型在 audit 眼里进容器集合即可。
+insertIntoPySet("apps/api/app/services/layouts.py", "_CONTAINER_TYPES = {", name);
+insertIntoTsSet("packages/animation/src/layouts.ts", "const CONTAINER_TYPES = new Set([", name);
 
 console.log(
   `\n骨架完成。接下来：\n  1. 写 props 字段与渲染实现（TODO 标记处）\n  2. pnpm typecheck && pnpm --filter @videomaker/api check\n  3. node scripts/component-registry.mjs ${name}\n  4. 加 golden 场景并 pnpm --filter @videomaker/render visual -- --only=<name> --update`,

@@ -7,8 +7,10 @@
 真实仓库只被读取（sandbox 拷贝 / 插桩断言），不写入；跑真实 tsc 的全链由人工验收覆盖。
 """
 
+import ast
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -166,6 +168,12 @@ def _seed_workspace(tmp_path: Path) -> Path:
         "}\n",
         encoding="utf-8",
     )
+    # 提示词的元素清单（scaffold 会把新类型插进「可用元素类型」）。
+    (repo / "apps/api/app/services/prompts.py").write_text(
+        '"- 可用元素类型：code, image, video。"\n\n'
+        'SECOND = "- 可用元素类型：code, image, video。"\n',
+        encoding="utf-8",
+    )
     (repo / "apps/api/app/services/catalog.py").write_text(
         "ELEMENT_CATALOG = {\n"
         '    "feature_map": {\n'
@@ -261,3 +269,206 @@ def test_apply_replaces_existing_props_block(workspace: Path) -> None:
     schema_with_v2 = (workspace / "packages/scene-dsl/src/schema.ts").read_text(encoding="utf-8")
     assert "ratio: z.number()" in schema_with_v2
     assert "value: z.number()" not in schema_with_v2
+
+
+# ---------------------------------------------------------------------------
+# 真实路径端到端（审查二轮的要求：不 mock 被测单元本身）——
+# 对真实仓库的临时克隆跑 stage（真实 tsc）与 apply_and_audit（真实 scaffold /
+# 契约检查 / 工作区 tsc / python import），一切都在克隆里发生，真实仓库只读。
+# ---------------------------------------------------------------------------
+
+
+def _conv2d_component() -> dict:
+    """数字 key 的组件（M5 回归的端到端形态）：类名 Conv2d，文件 Conv2d.tsx。"""
+    return {
+        "key": "conv2d",
+        "label": "卷积核",
+        "desc": "二维卷积核滑动",
+        "props_ts": "  conv2d: baseProps.extend({\n    kernel: z.number(),\n  }),",
+        "python_props": (
+            "class Conv2dProps(BoxProps):\n"
+            '    """二维卷积核滑动。"""\n\n    kernel: float | None = None'
+        ),
+        "component_tsx": "export const Conv2d = () => null;",
+        "catalog_props": "kernel：卷积核尺寸",
+    }
+
+
+_OVERLAY_DIRS = (
+    "scripts",
+    "packages/animation/src",
+    "packages/scene-dsl/src",
+    "packages/scene-dsl/tokens",
+    "apps/api/app",
+)
+_OVERLAY_FILES = (
+    "packages/animation/tsconfig.json",
+    "packages/animation/package.json",
+    "packages/scene-dsl/tsconfig.json",
+    "packages/scene-dsl/package.json",
+    "apps/api/pyproject.toml",
+    "apps/api/uv.lock",
+)
+
+
+def _sync_working_tree(clone: Path) -> None:
+    """把当前工作树的源码覆盖到克隆：被测的是本次改动（未提交），git clone / git
+    checkout 拿到的是已提交版本，两者不一致会让测试验证到旧代码。"""
+    for rel in _OVERLAY_DIRS:
+        shutil.copytree(
+            _REPO_ROOT / rel,
+            clone / rel,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+    for rel in _OVERLAY_FILES:
+        shutil.copy2(_REPO_ROOT / rel, clone / rel)
+
+
+def _clone_workspace(root: Path) -> Path:
+    """真实仓库的本地克隆 + node_modules 镜像（依赖沿用真实安装，@videomaker 指向克隆）。"""
+    clone = root / "repo"
+    subprocess.run(
+        ["git", "clone", "--local", "--no-hardlinks", "--quiet", str(_REPO_ROOT), str(clone)],
+        check=True,
+        capture_output=True,
+        timeout=300,
+    )
+    _sync_working_tree(clone)
+    anim = _REPO_ROOT / "packages" / "animation"
+    dsl = _REPO_ROOT / "packages" / "scene-dsl"
+    harvest_service._link_node_modules(
+        anim / "node_modules",
+        clone / "packages" / "animation" / "node_modules",
+        skip={"@videomaker"},
+    )
+    harvest_service._link_node_modules(
+        dsl / "node_modules", clone / "packages" / "scene-dsl" / "node_modules"
+    )
+    harvest_service._link_node_modules(
+        anim / "node_modules" / "@videomaker",
+        clone / "packages" / "animation" / "node_modules" / "@videomaker",
+        overrides={"scene-dsl": clone / "packages" / "scene-dsl"},
+    )
+    return clone
+
+
+def _reset_clone(clone: Path) -> None:
+    """测试之间还原克隆：登记点回到 HEAD，删掉未跟踪的组件实现文件，再覆盖工作树源码。"""
+    subprocess.run(
+        ["git", "checkout", "--", "."], cwd=clone, check=True, capture_output=True, timeout=60
+    )
+    subprocess.run(
+        ["git", "clean", "-fd", "--", "packages/animation/src/components"],
+        cwd=clone,
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    _sync_working_tree(clone)
+
+
+@pytest.fixture(scope="session")
+def real_clone(tmp_path_factory) -> Path:
+    """会话级克隆：构建一次，测试之间由 _reset_clone 还原。"""
+    clone = _clone_workspace(tmp_path_factory.mktemp("harvest-real"))
+    return clone
+
+
+@pytest.fixture
+def on_real_clone(monkeypatch, real_clone: Path):
+    """把 harvest 的仓库路径指到克隆，并把 staging 指到克隆旁的临时目录。"""
+    monkeypatch.setattr(harvest_service, "_repo_path", lambda *parts: real_clone.joinpath(*parts))
+    monkeypatch.setattr(
+        harvest_service, "_staging_root", lambda: real_clone.parent / "harvest-staging"
+    )
+    _reset_clone(real_clone)
+    yield real_clone
+    _reset_clone(real_clone)
+
+
+def test_staging_typecheck_compiles_with_real_tsc(on_real_clone: Path) -> None:
+    """generate 通道的 staging 检查跑真实 tsc（回归：沙箱缺 scene-dsl/package.json 时
+    tsc 报 Cannot find module @videomaker/scene-dsl，三次尝试全失败）。"""
+    staging = on_real_clone.parent / "harvest-staging" / "conv2d"
+    ok, report = harvest_service._sandbox_typecheck(_conv2d_component(), staging)
+    assert ok, report
+
+
+def test_apply_and_audit_end_to_end_on_real_repo(on_real_clone: Path) -> None:
+    """显式 apply 走真实仓库克隆全链：scaffold → 整块写入 → 契约检查 → 工作区 tsc
+    与 python import 全过（tsc RC=0、import 成功、audit 无 FAIL）。组件用数字 key
+    （conv2d → Conv2d），同时端到端验证 M5 的类名算法。"""
+    passed, steps, audit = harvest_service.apply_and_audit(_conv2d_component())
+    assert passed is True, audit
+    schema = (on_real_clone / "packages/scene-dsl/src/schema.ts").read_text(encoding="utf-8")
+    # 整块替换只产生一个登记块（回归：TODO 注释单行替换会嵌套出第二个 baseProps.extend）。
+    assert schema.count("conv2d: baseProps.extend({") == 1
+    assert "kernel: z.number()" in schema
+    scene_py = (on_real_clone / "apps/api/app/schemas/scene.py").read_text(encoding="utf-8")
+    # 整块替换只产生一个 class 头（回归：docstring 单行替换会叠出第二个 class 头）。
+    assert scene_py.count("class Conv2dProps(BoxProps):") == 1
+    ast.parse(scene_py)  # 必须可解析（回归：IndentationError）
+    # 数字 key 的类名与实现文件名（M5）：Conv2d 不是 str.title() 的 Conv2D。
+    assert (on_real_clone / "packages/animation/src/components/Conv2d.tsx").exists()
+    assert any("整块写入" in step for step in steps)
+
+
+_APPLY_TOUCHED = (
+    *harvest_service._APPLY_FILES,
+    "packages/animation/src/components/Conv2d.tsx",
+)
+
+
+def _touched_state(clone: Path) -> dict[str, str | None]:
+    state: dict[str, str | None] = {}
+    for rel in _APPLY_TOUCHED:
+        path = clone / rel
+        state[rel] = path.read_text(encoding="utf-8") if path.exists() else None
+    return state
+
+
+def test_apply_and_audit_rolls_back_on_real_repo(on_real_clone: Path) -> None:
+    """失败路径走真实链路回滚：坏的 TSX 让工作区 tsc 失败，所有登记点回到应用前。
+
+    （不比对 git status：克隆带工作树覆盖，覆盖文件相对 HEAD 本来就是「已修改」。）
+    """
+    broken = _conv2d_component()
+    broken["component_tsx"] = "export const Conv2d = ({ tokens }) => { return <g>< unclosed"
+    before = _touched_state(on_real_clone)
+    passed, steps, audit = harvest_service.apply_and_audit(broken)
+    assert passed is False
+    assert _touched_state(on_real_clone) == before, "回滚后登记点必须回到应用前"
+
+
+def test_apply_twice_replaces_props_on_real_repo(on_real_clone: Path) -> None:
+    """修复回路重试：第二次 apply 的 props 就地替换，登记块仍唯一、编译仍过。"""
+    first = _conv2d_component()
+    passed, steps, audit = harvest_service.apply_and_audit(first)
+    assert passed is True, audit
+
+    second = _conv2d_component()
+    second["props_ts"] = "  conv2d: baseProps.extend({\n    ratio: z.number(),\n  }),"
+    passed, steps, audit = harvest_service.apply_and_audit(second)
+    assert passed is True, audit
+    schema = (on_real_clone / "packages/scene-dsl/src/schema.ts").read_text(encoding="utf-8")
+    assert schema.count("conv2d: baseProps.extend({") == 1
+    assert "ratio: z.number()" in schema
+    assert "kernel: z.number()" not in schema
+
+
+def test_extract_share_package_for_digit_key_on_real_repo(on_real_clone: Path) -> None:
+    """登记后的数字 key 组件能提取分享包再重放（回归：import 正则不认 Conv2d.tsx）。"""
+    passed, steps, audit = harvest_service.apply_and_audit(_conv2d_component())
+    assert passed is True, audit
+
+    package = harvest_service.extract_component_package("conv2d")
+    assert package["key"] == "conv2d"
+    assert "export const Conv2d" in package["component_tsx"]
+    assert "class Conv2dProps(BoxProps):" in package["python_props"]
+    assert "conv2d: baseProps.extend({" in package["props_ts"]
+
+    # 提取出来的分享包再应用一次（同 key 覆盖导入），链路仍然全过。
+    passed, steps, audit = harvest_service.apply_and_audit(package)
+    assert passed is True, audit
+    assert harvest_service.apply_generated_component(package)

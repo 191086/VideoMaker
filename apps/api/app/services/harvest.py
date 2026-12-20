@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from app.core.config import get_settings
@@ -90,55 +91,48 @@ def apply_generated_component(component: dict) -> list[str]:
     )
     steps.append(f"scaffold: {output.strip().splitlines()[-1] if output.strip() else 'done'}")
 
-    # props 定义：scaffold 的 TODO 占位在就直接替换；占位不在（重试 / 覆盖导入）时把
-    # 已有的 props 块整体换掉——「跳过」会让修复回路永远写不进第二次的 props。
+    # props 定义：无论 scaffold 的 TODO 占位在不在，都按锚点做「整块替换」——把 TODO
+    # 注释行单独换成完整 props_ts 会嵌套出第二个 baseProps.extend（语法错误），docstring
+    # 单独换会叠出第二个 class 头（IndentationError）。整块替换保证登记块唯一、缩进不变。
     schema_ts = _repo_path("packages", "scene-dsl", "src", "schema.ts")
     source = schema_ts.read_text(encoding="utf-8")
-    todo = (
-        f"    // TODO：在这里写 props 字段（{label}：{desc}）。"
-        "可选字段不要给 zod 默认值（Python 侧写 None 并靠 exclude_none 丢掉）。"
-    )
     props_block = re.search(
-        rf"^  {re.escape(key)}: baseProps\.extend\(\{{\n.*?\n  \}}\),$",
+        rf"^  {re.escape(key)}: baseProps\.extend\(\{{\n.*?\n  \}}\),",
         source,
         re.MULTILINE | re.DOTALL,
     )
-    if todo in source:
-        source = source.replace(todo, component["props_ts"].strip(), 1)
-        schema_ts.write_text(source, encoding="utf-8")
-        steps.append("schema.ts: props 写入")
-    elif props_block:
+    if props_block:
         source = (
             source[: props_block.start()]
-            + component["props_ts"].strip()
+            # 只去尾部空白：块首行的两级缩进是登记块的一部分，strip 掉之后 scaffold 的
+            # 幂等检查（找 "\n  <key>: baseProps.extend({"）会失配、重跑插出重复块。
+            + component["props_ts"].rstrip()
             + source[props_block.end() :]
         )
         schema_ts.write_text(source, encoding="utf-8")
-        steps.append("schema.ts: props 替换")
+        steps.append("schema.ts: props 整块写入")
+    else:
+        steps.append("schema.ts: 没找到 props 块（scaffold 失败或锚点漂移），留给契约检查报错")
 
     python_file = _repo_path("apps", "api", "app", "schemas", "scene.py")
     source = python_file.read_text(encoding="utf-8")
-    todo = (
-        f'    """{label}：{desc}。'
-        'scaffold 占位：在这里写 props 字段（camelCase 别名与 TS 侧一致）。"""'
-    )
     class_pattern = (
         rf"^class {re.escape(component_class_name(key))}Props\(BoxProps\):\n"
         rf".*?(?=\n\nclass |\n\ndef )"
     )
     class_block = re.search(class_pattern, source, re.MULTILINE | re.DOTALL)
-    if todo in source:
-        source = source.replace(todo, component["python_props"].strip(), 1)
-        python_file.write_text(source, encoding="utf-8")
-        steps.append("scene.py: props 写入")
-    elif class_block:
+    if class_block:
+        # 匹配止于下一个顶层定义之前（其后是原有的两个空行）：替换体不带头尾空行，
+        # 块间距离由原文保持。
         source = (
             source[: class_block.start()]
             + component["python_props"].strip()
             + source[class_block.end() :]
         )
         python_file.write_text(source, encoding="utf-8")
-        steps.append("scene.py: props 替换")
+        steps.append("scene.py: props 类整块写入")
+    else:
+        steps.append("scene.py: 没找到 props 类（scaffold 失败或锚点漂移），留给契约检查报错")
 
     # 组件实现：覆盖 scaffold 的占位文件。
     class_name = component_class_name(key)
@@ -245,6 +239,12 @@ def _sandbox_typecheck(component: dict, staging: Path) -> tuple[bool, str]:
     shutil.copytree(dsl / "tokens", sandbox / "packages" / "scene-dsl" / "tokens")
     shutil.copy2(anim / "tsconfig.json", sandbox / "packages" / "animation" / "tsconfig.json")
     shutil.copy2(dsl / "tsconfig.json", sandbox / "packages" / "scene-dsl" / "tsconfig.json")
+    # package.json 必须带上：tsc 的 bundler 解析按它定位 @videomaker/scene-dsl 的入口
+    # （types/exports 字段），缺了就是 Cannot find module（审查二轮实测）。
+    for package in (anim, dsl):
+        source = package / "package.json"
+        if source.exists():
+            shutil.copy2(source, sandbox / "packages" / package.name / "package.json")
 
     sandbox_anim = sandbox / "packages" / "animation"
     sandbox_dsl = sandbox / "packages" / "scene-dsl"
@@ -262,7 +262,8 @@ def _sandbox_typecheck(component: dict, staging: Path) -> tuple[bool, str]:
     schema_source = (sandbox_dsl / "src" / "schema.ts").read_text(encoding="utf-8")
     schema_source = schema_source.replace(
         "  image: baseProps.extend({",
-        component["props_ts"].strip() + "\n\n  image: baseProps.extend({",
+        # rstrip 保留块首行的缩进（与 apply 的整块替换同一约定，见 apply_generated_component）。
+        component["props_ts"].rstrip() + "\n\n  image: baseProps.extend({",
         1,
     )
     image_branch = (
@@ -313,10 +314,12 @@ def _link_node_modules(
         link = target / entry.name
         if not link.exists():
             if entry.name in overrides:
-                # 符号链接的相对目标按链接所在目录解析（@videomaker 下的覆盖项在更深层）。
-                os.symlink(os.path.relpath(overrides[entry.name], link.parent), link)
+                os.symlink(overrides[entry.name].resolve(), link)
             else:
-                os.symlink(os.path.relpath(entry, target), link)
+                # 绝对目标：相对路径在 macOS 的 /tmp → /private/var 这类目录差异下会
+                # 算错层数（relpath 不解析符号链接），链出来的 .bin 是死链。沙箱与克隆
+                # 都是本机临时目录，绝对目标没有跨机器问题。
+                os.symlink(entry.resolve(), link)
 
 
 def _sandbox_python_check(component: dict, staging: Path) -> tuple[bool, str]:
@@ -360,6 +363,16 @@ def apply_and_audit(component: dict) -> tuple[bool, list[str], str]:
     返回 (passed, steps, audit_output)。这是 import 路由（用户显式应用 / 分享包导入）
     的入口——生成通道（stage_generated_component）不经过这里。
     """
+    # 工作区快照 → 写入 → 回滚必须整体串行：两个并发 apply 会互相覆盖对方的快照，
+    # 回滚时把对方已写入的登记也抹掉。
+    with _apply_lock:
+        return _apply_and_audit_locked(component)
+
+
+_apply_lock = threading.Lock()
+
+
+def _apply_and_audit_locked(component: dict) -> tuple[bool, list[str], str]:
     key = component["key"]
     class_name = component_class_name(key)
     component_file = _repo_path("packages", "animation", "src", "components", f"{class_name}.tsx")
@@ -389,13 +402,20 @@ def apply_and_audit(component: dict) -> tuple[bool, list[str], str]:
 def _restore(
     snapshots: dict[str, str], component_file: Path, component_snapshot: str | None
 ) -> None:
-    """把工作区登记点恢复到 apply 前：改过的写回原内容，新增的文件删除。"""
+    """把工作区登记点恢复到 apply 前：改过的写回原内容，新增的文件删除。
+
+    组件实现文件不在 _APPLY_FILES 里（每次的文件名随组件变）：应用前存在就写回原内容，
+    不存在（本次新增）才删除。
+    """
     for rel, content in snapshots.items():
         path = _repo_path(rel)
         if path.exists():
             path.write_text(content, encoding="utf-8")
-    if component_snapshot is None and component_file.exists():
-        component_file.unlink()
+    if component_snapshot is None:
+        if component_file.exists():
+            component_file.unlink()
+    else:
+        component_file.write_text(component_snapshot, encoding="utf-8")
 
 
 def _workspace_checks() -> tuple[bool, str]:
@@ -430,7 +450,8 @@ def extract_component_package(key: str) -> dict:
     # （BarChart / Matrix 都合并放在 DataViz.tsx）。
     builtins = _repo_path("packages", "animation", "src", "builtins.ts").read_text(encoding="utf-8")
     import_match = re.search(
-        rf'import \{{ [^}}]*\b{class_name}\b[^}}]*\}} from "(\./components/[A-Za-z]+)"',
+        # 组件文件名允许数字（Conv2d.tsx / Svg2dPlot.tsx），不能只认字母。
+        rf'import \{{ [^}}]*\b{class_name}\b[^}}]*\}} from "(\./components/[A-Za-z][A-Za-z0-9]*)"',
         builtins,
     )
     if not import_match:
