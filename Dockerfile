@@ -24,9 +24,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     npm_config_registry=https://registry.npmmirror.com \
     UV_DEFAULT_INDEX=https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/
 
-# apt 换国内镜像（默认 deb.debian.org 在部分网络下极慢）；可按地区替换为其他镜像站。
-# 镜像站偶发连接失败，增加重试与超时。
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+# apt 换国内镜像（默认 deb.debian.org 在部分网络下极慢）；镜像站被限流或
+# 偶发断连时可用 --build-arg APT_MIRROR=mirrors.aliyun.com 等替换。
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' \
        > /etc/apt/apt.conf.d/80-retries
 
@@ -78,18 +79,24 @@ RUN pnpm install --frozen-lockfile
 
 # Python 依赖只依赖清单文件（pyproject.toml + uv.lock）：日常源码改动不会触发
 # uv sync 重跑（pycairo / manimpango 要源码编译，很慢）。uv sync 使用镜像内的
-# CPython 3.12；Chrome Headless Shell 由 compose 的 deps 服务在运行时装进 bind
-# mount（镜像内预装会被 bind mount 遮蔽），见 compose.yaml。
+# CPython 3.12；Chrome Headless Shell 由 compose 的 deps-browser 服务在运行时装进
+# bind mount 的 apps/render/node_modules/.remotion（镜像内预装会被 bind mount
+# 遮蔽），见 compose.yaml。
 COPY apps/api/pyproject.toml apps/api/uv.lock apps/api/
 RUN cd apps/api && uv sync --locked
 
 COPY --chown=node:node . .
 
-# 命名卷首次挂载会继承镜像内目录的属主，而 deps 容器以 node 用户写
-# node_modules / .venv / pnpm store / uv cache，所以这几处必须保持 node 属主
-# （COPY --chown 只覆盖源码，覆盖不到镜像里 root 装出来的依赖目录）。
+# 容器以 node 用户运行：deps-* 与 CI 的 docker run 都会把 Chrome Headless
+# Shell 装进 apps/render/node_modules/.remotion，deps-node 会重排各 workspace
+# 的 node_modules，因此镜像里 root 装出来的依赖目录必须全部预置 node 属主
+# （COPY --chown 只覆盖源码；无 bind mount 时没有任何卷可以兜底）。
 RUN mkdir -p /app/renders /app/apps/web/.next /opt/pnpm/store /opt/uv/cache \
-    && chown -R node:node /app/node_modules /app/apps/api/.venv /opt/pnpm /opt/uv \
+    && chown -R node:node \
+      /app/node_modules \
+      /app/apps/render/node_modules /app/apps/web/node_modules \
+      /app/packages/animation/node_modules /app/packages/scene-dsl/node_modules \
+      /app/apps/api/.venv /opt/pnpm /opt/uv \
     && chown node:node /app/renders /app/apps/web/.next
 
 USER node
