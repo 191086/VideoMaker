@@ -64,6 +64,13 @@ PLAN_REQUIREMENTS = (
     "- hook：开场钩子（前 3 秒如何吸引观众），1~2 句，给出具体的开场画面与第一句话。"
 )
 
+# 内容模板（PRD §6）：payload.template 给了模板时 outline 按它的骨架组织，hook 按模板的类型设计。
+PLAN_REQUIREMENTS += (
+    "\n- payload.template 给了内容模板（讲什么的骨架）：outline 按它的结构顺序组织段落，"
+    "每段的 goal 写这一段讲什么；hook 按 template.hook 的类型设计。"
+    "面向短视频的开场钩子（Hook）：第 1 个镜头的前 3 秒要抛出问题、结论或反常识观点留住观众。"
+)
+
 PLAN_SYSTEM = (
     ROLE + "\n\n任务：根据「主题」与「受众」生成视频策划（plan）。\n"
     f"输出结构：{PLAN_OUTPUT}\n{PLAN_REQUIREMENTS}"

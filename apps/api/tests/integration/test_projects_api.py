@@ -961,3 +961,90 @@ async def test_background_music_is_validated_and_copied_with_the_project(
     assert cleared.status_code == 200 and cleared.json()["music"] is None
     removed = await client.delete(f"/api/assets/{asset['id']}")
     assert removed.status_code == 204
+
+
+async def test_content_templates_flow_into_the_plan(client: AsyncClient, project: dict) -> None:
+    """内容模板（PRD §6）：列出内置七种、可另存自定义、建项目带模板时策划按模板结构生成。"""
+    listing = await client.get("/api/templates")
+    assert listing.status_code == 200
+    body = listing.json()
+    assert [item["label"] for item in body["builtin"]] == [
+        "概念科普",
+        "数学推导",
+        "算法流程",
+        "模型结构",
+        "算法对比",
+        "代码拆解",
+        "实验演示",
+    ]
+    derivation = next(item for item in body["builtin"] if item["key"] == "derivation")
+    assert derivation["structure"] == ["直观问题", "公式", "逐步推导", "结论"]
+    assert "前 3 秒" in derivation["hook"] or "直观问题" in derivation["hook"]
+
+    # 建项目时选模板：项目记录 template_key，策划 outline 按模板结构生成（Mock 导演也遵循）。
+    created = await client.post(
+        "/api/projects",
+        json={"name": "GAE 推导", "topic": "GAE", "template_key": "derivation"},
+    )
+    assert created.status_code == 201, created.text
+    templated = created.json()
+    assert templated["template_key"] == "derivation"
+    planned = await client.post(f"/api/projects/{templated['id']}/plan")
+    assert planned.status_code == 200, planned.text
+    outline_titles = [item["title"] for item in planned.json()["plan"]["outline"]]
+    assert outline_titles == ["直观问题", "公式", "逐步推导", "结论"]
+
+    # 另存为自定义模板：结构取自项目的 outline，hook 取自策划。
+    saved = await client.post(
+        f"/api/projects/{templated['id']}/save-template", json={"name": "我的推导模板"}
+    )
+    assert saved.status_code == 201, saved.text
+    custom = saved.json()
+    assert custom["key"].startswith("custom:")
+    assert custom["label"] == "我的推导模板"
+    assert custom["structure"] == ["直观问题", "公式", "逐步推导", "结论"]
+    assert custom["custom"] is True
+
+    # 自定义模板可用在下一个项目上；不存在的模板 key 生成策划时静默回退（无模板约束）。
+    again = await client.post(
+        "/api/projects",
+        json={"name": "IoU", "topic": "IoU", "template_key": custom["key"]},
+    )
+    assert again.status_code == 201
+    planned2 = await client.post(f"/api/projects/{again.json()['id']}/plan")
+    assert planned2.status_code == 200
+    assert [item["title"] for item in planned2.json()["plan"]["outline"]] == [
+        "直观问题",
+        "公式",
+        "逐步推导",
+        "结论",
+    ]
+
+    gone = await client.post(
+        "/api/projects", json={"name": "x", "topic": "x", "template_key": "custom:missing"}
+    )
+    assert gone.status_code == 201 and gone.json()["template_key"] == "custom:missing"
+    planned3 = await client.post(f"/api/projects/{gone.json()['id']}/plan")
+    assert planned3.status_code == 200
+
+    # 结构不合法（只有一段）时另存被拒。
+    bad = await client.post("/api/templates", json={"name": "坏模板", "structure": ["只有一段"]})
+    assert bad.status_code == 422
+
+    # 自定义模板可以删除。
+    removed = await client.delete(f"/api/templates/{custom['key'].removeprefix('custom:')}")
+    assert removed.status_code == 204
+    listing2 = (await client.get("/api/templates")).json()
+    assert custom["key"] not in [item["key"] for item in listing2["custom"]]
+    missing = await client.delete(f"/api/templates/{custom['key'].removeprefix('custom:')}")
+    assert missing.status_code == 404
+
+
+async def test_project_copies_keep_the_template_key(client: AsyncClient, project: dict) -> None:
+    created = await client.patch(
+        f"/api/projects/{project['id']}", json={"template_key": "comparison"}
+    )
+    assert created.status_code == 200, created.text
+    duplicate = await client.post(f"/api/projects/{project['id']}/duplicate")
+    assert duplicate.status_code == 201
+    assert duplicate.json()["template_key"] == "comparison"

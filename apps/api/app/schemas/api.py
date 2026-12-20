@@ -118,6 +118,8 @@ class ProjectCreate(BaseModel):
     source_content: str | None = Field(default=None, max_length=200000)
     brief: BriefIn | None = None
     origins: BriefOrigins | None = None
+    # 建项目时选的内容模板（PRD §6）：内置 key 或 "custom:<id>"。
+    template_key: str | None = Field(default=None, max_length=160)
 
     @model_validator(mode="after")
     def _fill_topic_and_name(self) -> ProjectCreate:
@@ -167,6 +169,7 @@ class ProjectUpdate(BaseModel):
     style_preset: dict | None = None
     subtitle_style: SubtitleStyleIn | None = None
     music: MusicIn | None = None
+    template_key: str | None = Field(default=None, max_length=160)
     plan: PlanIn | None = None
     brief: BriefIn | None = None
     origins: BriefOrigins | None = None
@@ -250,6 +253,7 @@ class ProjectOut(_ORM):
     origins: dict | None
     subtitle_style: dict | None
     music: dict | None
+    template_key: str | None
     duration: float
     aspect_ratio: str
     cover_url: str | None
@@ -394,6 +398,40 @@ class MusicIn(BaseModel):
     trimStart: float | None = Field(default=None, ge=0, le=3600)
     trimEnd: float | None = Field(default=None, ge=0, le=3600)
     loop: bool | None = None
+
+
+class TemplateCreate(BaseModel):
+    """另存自定义内容模板（PRD §6）：修改过的项目结构沉淀成可复用资产。"""
+
+    name: str = Field(min_length=1, max_length=60)
+    structure: list[str] = Field(min_length=2, max_length=8)
+    hook: str | None = Field(default=None, max_length=200)
+    hint: str | None = Field(default=None, max_length=400)
+
+    @field_validator("structure")
+    @classmethod
+    def _check_structure(cls, value: list[str]) -> list[str]:
+        steps = [step.strip()[:20] for step in value if step.strip()]
+        if len(steps) < 2:
+            raise ValueError("模板结构至少要有 2 个段落")
+        return steps
+
+
+class TemplateOut(BaseModel):
+    """内置或自定义模板：key 是内置 key 或 "custom:<id>"。"""
+
+    key: str
+    label: str
+    structure: list[str]
+    hook: str | None = None
+    hint: str | None = None
+    use: str | None = None
+    custom: bool = False
+    created_at: datetime | None = None
+
+
+class SaveTemplateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
 
 
 class TTSRequest(BaseModel):

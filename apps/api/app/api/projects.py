@@ -11,10 +11,12 @@ from app.schemas.api import (
     ProjectOut,
     ProjectUpdate,
     RenderJobOut,
+    SaveTemplateRequest,
     ShotCreate,
     ShotOut,
     ShotsMergeRequest,
     StoryboardRequest,
+    TemplateOut,
     TTSRequest,
 )
 from app.services import projects as svc
@@ -54,6 +56,25 @@ async def update_project(
     project_id: str, payload: ProjectUpdate, db: AsyncSession = Depends(get_db)
 ):
     return await svc.update_project(db, project_id, payload)
+
+
+@router.post(
+    "/{project_id}/save-template", response_model=TemplateOut, status_code=status.HTTP_201_CREATED
+)
+async def save_template(
+    project_id: str, payload: SaveTemplateRequest, db: AsyncSession = Depends(get_db)
+):
+    """把修改后的项目策划结构另存为自定义内容模板（PRD §6）。"""
+    template = await svc.save_project_template(db, project_id, payload.name)
+    return TemplateOut(
+        key=f"custom:{template.id}",
+        label=template.name,
+        structure=template.structure,
+        hook=template.hook,
+        hint=template.hint,
+        custom=True,
+        created_at=template.created_at,
+    )
 
 
 @router.post("/{project_id}/apply-style", response_model=ProjectDetail)

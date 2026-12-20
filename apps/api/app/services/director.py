@@ -15,6 +15,7 @@ from typing import get_args
 from app.core.brief import normalize_brief, source_excerpt
 from app.core.config import get_settings
 from app.core.plan import PLAN_SECTION_LABELS, PLAN_SECTIONS, normalize_plan
+from app.core.templates import template_payload
 from app.core.tokens import design_tokens
 from app.schemas.scene import SceneIssue, TransitionType, validate_scene
 from app.services import prompts
@@ -238,11 +239,14 @@ class Director:
         target_duration: int | None = None,
         brief: dict | None = None,
         source: tuple[str, str] | None = None,
+        template: dict | None = None,
     ) -> dict:
+        """生成策划；给了内容模板（PRD §6）时 outline 按模板的结构组织。"""
         payload = {
             "topic": topic,
             "audience": audience or "通用技术受众",
             "target_duration": target_duration,
+            "template": template_payload(template),
             **_direction(brief, source),
         }
         raw = await self.llm.complete_json(task="plan", system=prompts.PLAN_SYSTEM, payload=payload)
@@ -253,7 +257,13 @@ class Director:
         return plan
 
     async def plan_section(
-        self, section: str, *, topic: str, audience: str | None, plan: dict
+        self,
+        section: str,
+        *,
+        topic: str,
+        audience: str | None,
+        plan: dict,
+        template: dict | None = None,
     ) -> dict:
         """只重新生成策划里的指定部分，其余部分原样保留。
 
@@ -267,6 +277,7 @@ class Director:
             "target_duration": plan.get("target_duration"),
             "plan": plan,
             "section": section,
+            "template": template_payload(template),
         }
         raw = await self.llm.complete_json(
             task="plan_section",

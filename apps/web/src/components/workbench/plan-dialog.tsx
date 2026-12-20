@@ -382,8 +382,19 @@ function SaveStatus({ state }: { state: SaveState | "pending" }) {
 }
 
 /** 左栏「策划」页签：只读摘要，让人在调分镜时随时能看到全片的思路；点「编辑」打开策划弹窗。 */
-export function PlanSummary({ project, onEdit }: { project: ProjectDetail; onEdit: () => void }) {
+export function PlanSummary({
+  project,
+  onEdit,
+  onSaveTemplate,
+}: {
+  project: ProjectDetail;
+  onEdit: () => void;
+  /** 把修改后的项目结构另存为自定义内容模板（PRD §6）；不传则不显示入口。 */
+  onSaveTemplate?: (name: string) => Promise<void>;
+}) {
   const plan = project.plan;
+  const [templateName, setTemplateName] = useState("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
   return (
     <div className="flex h-full flex-col rounded-xl border border-line bg-panel p-3 text-xs">
       <div className="mb-2 flex items-center justify-between px-1">
@@ -438,6 +449,36 @@ export function PlanSummary({ project, onEdit }: { project: ProjectDetail; onEdi
                 ))}
               </ul>
             </SummaryBlock>
+          ) : null}
+          {onSaveTemplate ? (
+            <div className="rounded-lg border border-line bg-background p-2">
+              <div className="flex items-center gap-2">
+                <input
+                  value={templateName}
+                  onChange={(e) => setTemplateName(e.target.value)}
+                  placeholder="模板名字"
+                  aria-label="模板名字"
+                  className="min-h-8 w-full rounded-md border border-line bg-background px-2 text-xs text-ink placeholder:text-muted"
+                />
+                <button
+                  type="button"
+                  className="shrink-0 rounded-md px-2 py-1.5 text-xs font-medium text-accent-ink hover:bg-selected disabled:opacity-40"
+                  disabled={!templateName.trim() || savingTemplate}
+                  onClick={async () => {
+                    setSavingTemplate(true);
+                    try {
+                      await onSaveTemplate(templateName.trim());
+                      setTemplateName("");
+                    } finally {
+                      setSavingTemplate(false);
+                    }
+                  }}
+                >
+                  另存为模板
+                </button>
+              </div>
+              <p className="mt-1 text-muted">把这份策划的大纲结构存成自定义模板，新建项目时可以选用。</p>
+            </div>
           ) : null}
         </div>
       )}

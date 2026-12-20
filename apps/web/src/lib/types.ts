@@ -8,6 +8,18 @@ export type SubtitleStyleData = SubtitleStyle;
 /** 项目级背景音乐（PRD §5.7.3），与后端 core.music 的存储形态一致。 */
 export type { MusicData };
 
+/** 内容模板（PRD §6）：内置七种 + 用户另存的自定义模板。 */
+export interface TemplateInfo {
+  key: string;
+  label: string;
+  structure: string[];
+  hook: string | null;
+  hint: string | null;
+  use?: string | null;
+  custom: boolean;
+  created_at?: string | null;
+}
+
 /** 与 apps/api/app/schemas/api.py 的响应结构保持一致（snake_case）。 */
 
 export interface WordCue {
@@ -153,6 +165,8 @@ export interface Project {
   subtitle_style: SubtitleStyleData | null;
   /** 项目级背景音乐（PRD §5.7.3）；没有设置过时为 null。 */
   music: MusicData | null;
+  /** 建项目时选的内容模板（PRD §6）：内置 key 或 "custom:<id>"。 */
+  template_key: string | null;
   duration: number;
   aspect_ratio: string;
   /** 封面图的相对地址（相对 API 根），经 api.mediaUrl 解析；没有封面时为 null。 */

@@ -722,6 +722,18 @@ class MockLLMClient:
     ) -> dict:
         if task == "plan":
             topic = str(payload.get("topic", "算法主题"))
+            # 选了内容模板（PRD §6）：outline 按模板的结构段落组织（真实模型也遵循这一约定）。
+            template = payload.get("template") or {}
+            structure = [str(step) for step in template.get("structure") or []] or [
+                "问题引入",
+                "核心原理",
+                "过程演示",
+                "小结",
+            ]
+            goals = {
+                "问题引入": "用一个具体例子说明为什么需要该算法",
+                "小结": "总结要点并给出实践建议",
+            }
             return {
                 "title": f"{topic}：一个视频讲清楚",
                 "core_points": [
@@ -731,10 +743,11 @@ class MockLLMClient:
                     "常见问题与调参建议",
                 ],
                 "outline": [
-                    {"title": "问题引入", "goal": "用一个具体例子说明为什么需要该算法"},
-                    {"title": "核心原理", "goal": "解释公式与直觉"},
-                    {"title": "过程演示", "goal": "动画展示每一步的参数变化"},
-                    {"title": "小结", "goal": "总结要点并给出实践建议"},
+                    {
+                        "title": step,
+                        "goal": goals.get(step, f"{step}：围绕{topic}展开这一段的内容"),
+                    }
+                    for step in structure
                 ],
                 "target_duration": int(payload.get("target_duration") or 60),
                 "narrative_logic": (

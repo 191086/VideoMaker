@@ -26,7 +26,7 @@ from app.core.brief import (
 from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
 from app.core.music import normalize_music
 from app.core.plan import apply_transition, normalize_plan
-from app.models import Asset, Project, RenderJob, SceneVersion, Shot
+from app.models import Asset, ContentTemplate, Project, RenderJob, SceneVersion, Shot
 from app.schemas.api import (
     BriefExtractRequest,
     HistoryAction,
@@ -317,6 +317,7 @@ async def create_project(db, data: ProjectCreate) -> Project:
         description=data.description,
         source_kind=kind,
         source_content=content,
+        template_key=data.template_key,
     )
     if data.brief is not None:
         # 创作要求是主题与受众的来源：建项目时单独填的受众并入进去，
@@ -527,6 +528,7 @@ async def duplicate_project(db, project_id: str) -> Project:
         style_preset=copy.deepcopy(source.style_preset),
         subtitle_style=copy.deepcopy(source.subtitle_style),
         music=copy.deepcopy(source.music),
+        template_key=source.template_key,
         settings=copy.deepcopy(source.settings),
         cover_key=source.cover_key,
         duration=source.duration,
@@ -620,6 +622,103 @@ def _rebind_scene(scene: dict, shot_id: str, asset_map: dict[str, str] | None = 
     return {**rebound, "elements": elements}
 
 
+async def resolve_template(db, template_key: str | None) -> dict | None:
+    """模板 key → 传给导演的说明（内置 key 或 "custom:<id>"）；没有时为 None。"""
+    from app.core.templates import CONTENT_TEMPLATES
+
+    if not template_key:
+        return None
+    if template_key.startswith("custom:"):
+        custom = await db.scalar(
+            select(ContentTemplate).where(
+                ContentTemplate.id == template_key.removeprefix("custom:")
+            )
+        )
+        if custom is None:
+            return None
+        return {
+            "label": custom.name,
+            "structure": custom.structure,
+            "hook": custom.hook or "",
+            "hint": custom.hint or "",
+        }
+    spec = CONTENT_TEMPLATES.get(template_key)
+    if spec is None:
+        return None
+    return {
+        "label": spec.label,
+        "structure": list(spec.structure),
+        "hook": spec.hook,
+        "hint": spec.hint,
+    }
+
+
+async def save_project_template(db, project_id: str, name: str) -> ContentTemplate:
+    """把项目的策划结构另存为自定义内容模板（PRD §6：模板可修改、可另存）。"""
+    from app.core.templates import is_valid_structure
+
+    project = await get_project(db, project_id)
+    plan = project.plan or {}
+    structure = [str(item.get("title") or "").strip() for item in plan.get("outline") or []]
+    structure = [step for step in structure if step]
+    if not is_valid_structure(structure):
+        raise ValueError(
+            "项目还没有可另存的大纲结构（至少 2 个段落的 outline），请先生成或编辑策划"
+        )
+    template = ContentTemplate(
+        name=name.strip()[:60] or "自定义模板",
+        structure=structure,
+        hook=str(plan.get("hook") or "")[:200] or None,
+        hint=str(plan.get("narrative_logic") or "")[:400] or None,
+    )
+    db.add(template)
+    await db.commit()
+    await db.refresh(template)
+    return template
+
+
+async def list_templates(db) -> dict:
+    """内置 + 自定义的内容模板（PRD §6）。"""
+    from app.core.templates import CONTENT_TEMPLATES
+
+    builtin = [
+        {
+            "key": spec.key,
+            "label": spec.label,
+            "structure": list(spec.structure),
+            "hook": spec.hook,
+            "hint": spec.hint,
+            "use": spec.use,
+            "custom": False,
+        }
+        for spec in CONTENT_TEMPLATES.values()
+    ]
+    customs = [
+        {
+            "key": f"custom:{template.id}",
+            "label": template.name,
+            "structure": template.structure,
+            "hook": template.hook,
+            "hint": template.hint,
+            "use": None,
+            "custom": True,
+            "created_at": template.created_at,
+        }
+        for template in (
+            await db.execute(select(ContentTemplate).order_by(ContentTemplate.created_at.desc()))
+        ).scalars()
+    ]
+    return {"builtin": builtin, "custom": customs}
+
+
+async def delete_template(db, template_id: str) -> None:
+    template = await db.scalar(select(ContentTemplate).where(ContentTemplate.id == template_id))
+    if template is None:
+        raise NotFoundError("自定义模板不存在")
+    await db.delete(template)
+    await db.commit()
+
+
 async def generate_plan(
     db,
     project_id: str,
@@ -627,14 +726,22 @@ async def generate_plan(
     section: str | None = None,
     target_duration: int | None = None,
 ) -> Project:
-    """生成策划；给了 section 时只重新生成这一部分，其余保持用户已经确认的内容。"""
+    """生成策划；给了 section 时只重新生成这一部分，其余保持用户已经确认的内容。
+
+    项目选了内容模板（PRD §6）时把骨架交给导演：outline 按模板结构组织。
+    """
     project = await get_project(db, project_id)
     director = Director(get_llm())
+    template = await resolve_template(db, project.template_key)
     if section:
         if not project.plan:
             raise ValueError("还没有策划，请先生成完整策划")
         plan = await director.plan_section(
-            section, topic=project.topic, audience=project.audience, plan=project.plan
+            section,
+            topic=project.topic,
+            audience=project.audience,
+            plan=project.plan,
+            template=template,
         )
     else:
         # 没指定时长时沿用已有策划的时长（重新生成不应该把用户定好的时长改掉），
@@ -651,6 +758,7 @@ async def generate_plan(
             target_duration=base,
             brief=project.brief,
             source=_source_of(project),
+            template=template,
         )
     project.plan = plan
     project.llm_provider = director.provider

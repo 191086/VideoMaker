@@ -48,6 +48,8 @@ class Project(Base):
     """项目级字幕样式（PRD §5.7.2）：位置 / 字体 / 颜色 / 字号 / 描边 / 关键词高亮 / 动画。"""
     music: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     """项目级背景音乐（PRD §5.7.3）：音频素材的对象 key、音量、淡入淡出、裁剪与循环。"""
+    template_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    """建项目时选的内容模板（PRD §6）：内置 key 或自定义模板 "custom:<id>"。"""
     """封面图的对象存储 key：导出成功后自动取成片首帧，也可以手动指定。"""
     cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     """全部分镜时长之和（秒），分镜变化时由服务层同步；列表与卡片展示用。"""
@@ -174,6 +176,20 @@ class Asset(Base):
     @property
     def thumb_url(self) -> str | None:
         return f"/api/media/{self.thumb_key}" if self.thumb_key else None
+
+
+class ContentTemplate(Base):
+    """用户另存的自定义内容模板（PRD §6）：修改过的项目结构沉淀成可复用资产。"""
+
+    __tablename__ = "content_templates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(120))
+    structure: Mapped[list] = mapped_column(JSON)
+    """大纲骨架：段落名列表（2~8 项）。"""
+    hook: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hint: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class SceneVersion(Base):

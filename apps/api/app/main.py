@@ -13,6 +13,7 @@ from app.api.media import router as media_router
 from app.api.projects import router as projects_router
 from app.api.render_jobs import router as render_jobs_router
 from app.api.shots import router as shots_router
+from app.api.templates import router as templates_router
 from app.core.config import get_settings
 from app.services.assets import AssetInUseError, AssetTooLargeError
 from app.services.llm import LLMError
@@ -53,6 +54,7 @@ def create_app() -> FastAPI:
     application.include_router(media_router)
     application.include_router(manim_router)
     application.include_router(assets_router)
+    application.include_router(templates_router)
 
     @application.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:

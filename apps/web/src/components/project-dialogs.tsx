@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, describeError } from "@/lib/api";
+import type { TemplateInfo } from "@/lib/types";
 import {
   BRIEF_FIELD_LABELS,
   INPUT_KINDS,
@@ -44,6 +45,18 @@ export function CreateProjectDialog({
   const [content, setContent] = useState("");
   const [name, setName] = useState(template?.name ?? "");
   const { settings } = useSettings();
+  // 内容模板（PRD §6）：决定策划 outline 的骨架；自定义模板可删除。
+  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [templateKey, setTemplateKey] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    api.listTemplates().then(({ builtin, custom }) => {
+      if (!cancelled) setTemplates([...builtin, ...custom]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // 工作区设置里的默认视频比例与默认时长预填新项目；提取与创建时仍可调整。
   // 用户改过设置（与默认值不同）才算「你填写」；没改过的仍是系统缺省值，AI 提取可以按输入推断。
   const [initial] = useState(() =>
@@ -157,6 +170,7 @@ export function CreateProjectDialog({
     setError(null);
     try {
       const project = await api.createProject({
+        template_key: templateKey || undefined,
         name: name.trim() || clean.topic,
         topic: clean.topic,
         audience: clean.audience || null,
@@ -302,6 +316,47 @@ export function CreateProjectDialog({
                   maxItems={MAX_FOCUS_POINTS}
                   onChange={(focus_points) => edit("focus_points", focus_points)}
                 />
+              </div>
+              {/* 内容模板（PRD §6）：决定策划 outline 的骨架；不选则由 AI 按内容自由组织。 */}
+              <div className="text-sm text-muted">
+                <span className="mb-1 block">内容模板（可选）</span>
+                <div role="radiogroup" aria-label="内容模板" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {templates.map((template) => (
+                    <div
+                      key={template.key}
+                      className={cn(
+                        "relative rounded-lg border px-3 py-2 text-left transition-colors",
+                        templateKey === template.key ? "border-accent bg-selected" : "border-line hover:bg-hover",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={templateKey === template.key}
+                        className="w-full text-left"
+                        onClick={() => setTemplateKey(templateKey === template.key ? "" : template.key)}
+                      >
+                        <span className="block text-sm text-ink">{template.label}</span>
+                        <span className="block text-xs text-muted">{template.structure.join(" → ")}</span>
+                        {template.hook ? <span className="block text-xs text-muted">Hook：{template.hook}</span> : null}
+                      </button>
+                      {template.custom ? (
+                        <button
+                          type="button"
+                          aria-label={`删除模板 ${template.label}`}
+                          className="absolute right-1.5 top-1.5 rounded px-1.5 text-muted hover:text-danger"
+                          onClick={async () => {
+                            await api.deleteTemplate(template.key);
+                            setTemplates((list) => list.filter((item) => item.key !== template.key));
+                            if (templateKey === template.key) setTemplateKey("");
+                          }}
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
               </div>
               <div className="text-sm text-muted">
                 <BriefFieldLabel label={BRIEF_FIELD_LABELS.aspect_ratio} origin={originOf("aspect_ratio")} />

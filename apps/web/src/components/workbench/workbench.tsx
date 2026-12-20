@@ -123,6 +123,8 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 中性提示（如「已另存为模板」）：与错误分开，避免成功的消息顶着红色。
+  const [notice, setNotice] = useState<string | null>(null);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [sceneIssues, setSceneIssues] = useState<SceneIssue[]>([]);
@@ -920,6 +922,16 @@ export function Workbench({ projectId }: { projectId: string }) {
           </Alert>
         </div>
       ) : null}
+      {notice ? (
+        <div className="px-4 pt-3 sm:px-7 xl:px-9">
+          <div className="rounded-lg border border-success/40 bg-success-panel px-3 py-2 text-sm text-success">
+            <span>{notice}</span>
+            <button type="button" className="ml-3 text-xs underline" onClick={() => setNotice(null)}>
+              知道了
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {job ? (
         <div className="flex flex-wrap items-center gap-3 px-4 pt-3 text-xs sm:px-7 xl:px-9">
@@ -1008,7 +1020,14 @@ export function Workbench({ projectId }: { projectId: string }) {
                   disabled={!!busy}
                 />
               ) : (
-                <PlanSummary project={project} onEdit={() => setPlanOpen(true)} />
+                <PlanSummary
+                  project={project}
+                  onEdit={() => setPlanOpen(true)}
+                  onSaveTemplate={async (name) => {
+                    const saved = await api.saveProjectTemplate(projectId, name);
+                    setNotice(`已存为自定义模板「${saved.label}」，新建项目时可以选用`);
+                  }}
+                />
               )}
             </div>
           </div>

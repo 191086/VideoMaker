@@ -13,6 +13,7 @@ import type {
   RenderJob,
   SceneVersionSummary,
   Shot,
+  TemplateInfo,
 } from "./types";
 import { networkError, parseApiError } from "./api-error";
 
@@ -87,6 +88,14 @@ const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.strin
 export const api = {
   listProjects: () => request<Project[]>("/api/projects"),
   getProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}`),
+  /** 内容模板（PRD §6）：内置 + 自定义。 */
+  listTemplates: () => request<{ builtin: TemplateInfo[]; custom: TemplateInfo[] }>("/api/templates"),
+  createTemplate: (body: { name: string; structure: string[]; hook?: string; hint?: string }) =>
+    request<TemplateInfo>("/api/templates", json(body)),
+  deleteTemplate: (key: string) =>
+    request<void>(`/api/templates/${key.replace(/^custom:/, "")}`, { method: "DELETE" }),
+  saveProjectTemplate: (id: string, name: string) =>
+    request<TemplateInfo>(`/api/projects/${id}/save-template`, json({ name })),
   createProject: (body: {
     name?: string;
     topic?: string;
@@ -96,6 +105,7 @@ export const api = {
     source_content?: string;
     brief?: Brief;
     origins?: Record<BriefField, FieldOrigin>;
+    template_key?: string;
   }) =>
     request<Project>("/api/projects", { ...json(body), method: "POST" }),
   updateProject: (

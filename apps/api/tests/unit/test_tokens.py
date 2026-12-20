@@ -337,3 +337,49 @@ def test_subtitle_style_schema_normalizes_and_rejects_bad_values() -> None:
         SubtitleStyleIn(position="middle")
     with pytest.raises(ValueError):
         SubtitleStyleIn(size=8)
+
+
+def test_content_templates_cover_the_prd_list() -> None:
+    """内容模板（PRD §6）：七种内置模板齐全，每种带大纲骨架与开场钩子类型。"""
+    from app.core.templates import (
+        CONTENT_TEMPLATES,
+        HOOK_NOTE,
+        is_valid_structure,
+        template_payload,
+        template_reference,
+    )
+
+    assert [spec.label for spec in CONTENT_TEMPLATES.values()] == [
+        "概念科普",
+        "数学推导",
+        "算法流程",
+        "模型结构",
+        "算法对比",
+        "代码拆解",
+        "实验演示",
+    ]
+    for spec in CONTENT_TEMPLATES.values():
+        assert 2 <= len(spec.structure) <= 8
+        assert spec.hook and spec.hint and spec.use
+    # 目录文本列出全部模板（提示词由此生成）。
+    reference = template_reference()
+    for spec in CONTENT_TEMPLATES.values():
+        assert spec.label in reference and spec.key in reference
+    assert "前 3 秒" in HOOK_NOTE
+
+    # 自定义模板的骨架校验：2~8 段、每段非空且 ≤ 20 字。
+    assert is_valid_structure(["问题引入", "原理", "总结"])
+    assert not is_valid_structure(["只有一段"])
+    assert not is_valid_structure(["第 " + str(i) + " 段" for i in range(9)])
+    assert not is_valid_structure(["", "两", "三"])
+    assert not is_valid_structure("不是列表")
+
+    # 传给导演的 payload：只带 label / structure / hook / hint。
+    payload = template_payload({"label": "数学推导", "structure": ["直观问题", "结论"], "extra": 1})
+    assert payload == {
+        "label": "数学推导",
+        "structure": ["直观问题", "结论"],
+        "hook": "",
+        "hint": "",
+    }
+    assert template_payload(None) is None
