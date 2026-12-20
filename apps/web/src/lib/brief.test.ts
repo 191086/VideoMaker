@@ -9,9 +9,12 @@ import {
   briefDraftOf,
   explicitFields,
   extractionInput,
+  initialBrief,
+  MAX_TARGET_DURATION,
   mergeExtraction,
   sanitizeBrief,
   setBriefField,
+  SUPPORTED_RATIOS,
 } from "./brief.ts";
 import type { Origins } from "./brief.ts";
 import type { Brief, BriefField, InputKind } from "./types.ts";
@@ -109,4 +112,39 @@ test("主题类型下主题框里写的就是输入本身：提取时不把它�
   assert.deepEqual(extractionInput(typed, origins, "topic").explicit, {});
   // 别的类型里主题照常算用户填的。
   assert.deepEqual(extractionInput(typed, origins, "text").explicit, { topic: typed.topic });
+});
+
+test("输出比例就是渲染支持的画幅：竖屏与横屏可选，不认识的取值回退竖屏", () => {
+  assert.deepEqual(
+    SUPPORTED_RATIOS.map((ratio) => ratio.value),
+    ["9:16", "16:9"],
+  );
+  // 平台预设（PRD §5.8.1）：抖音 / 视频号 / 小红书 是竖屏，Bilibili 是横屏。
+  assert.match(SUPPORTED_RATIOS[0].platforms, /抖音/);
+  assert.match(SUPPORTED_RATIOS[0].platforms, /小红书/);
+  assert.match(SUPPORTED_RATIOS[1].platforms, /哔哩哔哩/);
+  assert.equal(SUPPORTED_RATIOS[0].size, "1080 × 1920");
+  assert.equal(SUPPORTED_RATIOS[1].size, "1920 × 1080");
+  assert.equal(sanitizeBrief({ ...emptyBrief(), aspect_ratio: "16:9" }).aspect_ratio, "16:9");
+  assert.equal(sanitizeBrief({ ...emptyBrief(), aspect_ratio: "1:1" }).aspect_ratio, "9:16");
+});
+
+test("新建项目预填工作区设置里的默认比例与时长，并记为「你填写」", () => {
+  const prefilled = initialBrief({ aspectRatio: "16:9", targetDuration: "90" });
+  assert.equal(prefilled.brief.aspect_ratio, "16:9");
+  assert.equal(prefilled.brief.target_duration, 90);
+  // 是用户在工作区选的：AI 提取不会把它们改成模型的缺省值。
+  assert.deepEqual(prefilled.origins, { ...inferred, aspect_ratio: "explicit", target_duration: "explicit" });
+  // 没给、不支持或不合法的设置不预填：仍是推断的缺省值。
+  assert.deepEqual(initialBrief({}), { brief: emptyBrief(), origins: inferred });
+  assert.deepEqual(initialBrief({ aspectRatio: "1:1", targetDuration: "abc" }), {
+    brief: emptyBrief(),
+    origins: inferred,
+  });
+  assert.deepEqual(initialBrief(null), { brief: emptyBrief(), origins: inferred });
+  // 模板带的主题记为用户填写；超出范围的时长钳回合理范围。
+  const templated = initialBrief({}, "梯度下降");
+  assert.equal(templated.brief.topic, "梯度下降");
+  assert.equal(templated.origins.topic, "explicit");
+  assert.equal(initialBrief({ targetDuration: "999" }).brief.target_duration, MAX_TARGET_DURATION);
 });

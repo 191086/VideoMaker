@@ -42,7 +42,8 @@ for (const item of scenes) {
   const actualPath = path.join(actualDir, `${item.name}.png`);
   const baselinePath = path.join(baselineDir, `${item.name}.png`);
 
-  writeFileSync(propsPath, JSON.stringify({ scene: item.scene }, null, 2));
+  // 场景本身，加上场景自己的字幕条目（有则渲染字幕层）。
+  writeFileSync(propsPath, JSON.stringify({ scene: item.scene, subtitles: item.subtitles }, null, 2));
   execFileSync(
     "pnpm",
     [

@@ -39,15 +39,16 @@ export function SubtitleLayer({ cues, time, width, height, tokens }: SubtitleLay
 
   const fontSize = tokens.type.subtitle;
   const lineHeight = fontSize * tokens.lineHeight.loose;
-  const maxWidth = width * 0.84;
+  // 字幕块的宽度与落点随画幅走（竖屏避开底部 UI 遮挡区，横屏贴近底边）。
+  const placement = tokens.layouts.subtitle;
+  const maxWidth = width * placement.widthRatio;
   const lines = splitLines(cue.text, maxWidth, fontSize, tokens.weight.medium, tokens.font.sans);
   const blockH = lines.length * lineHeight + fontSize * 0.5;
-  // 字幕块底部位于画面高度 85.5% 处，避开竖屏底部 UI 遮挡区。
-  const y0 = height * 0.855 - blockH;
+  const y0 = height * placement.bottomRatio - blockH;
 
   return (
     <g>
-      <rect x={width * 0.08} y={y0} width={maxWidth} height={blockH} rx={fontSize * 0.3} fill={tokens.color.black} fillOpacity={0.55} />
+      <rect x={width * placement.insetRatio} y={y0} width={maxWidth} height={blockH} rx={fontSize * 0.3} fill={tokens.color.black} fillOpacity={0.55} />
       <MultilineText
         x={width / 2}
         y={y0 + fontSize * 0.95}

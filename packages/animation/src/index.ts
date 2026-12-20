@@ -35,5 +35,5 @@ export { clamp, clamp01, rawProgress, lerp, applyEasing, progressOf } from "./ti
 export { splitLines, formatNumber, measureEm, measureTextWidth, fitFontSize, niceStep, tickValues } from "./draw";
 export { sampleScene } from "./sample-scene";
 export { BASE_TOKENS, resolveTokens } from "./theme";
-export { createTokens, resolveColor, resolveFontSize, resolveSceneTokens } from "./tokens";
+export { createTokens, canvasOfFrame, frameOfCanvas, resolveColor, resolveFontSize, resolveSceneTokens } from "./tokens";
 export type { DesignTokens, RawTokens, ResolvedElement, ResolvedScene } from "./tokens";

@@ -11,9 +11,10 @@ from collections.abc import Sequence
 
 from app.core.brief import guess_duration_seconds
 from app.core.tokens import design_tokens, resolve_tokens
-from app.services.layouts import fit_title
+from app.services.layouts import title_element
 
-# 画布尺寸取自设计令牌；背景用令牌名，渲染时按项目配色解析。
+# 默认画布（竖屏）取自设计令牌；背景用令牌名，渲染时按项目配色解析。
+# 横屏项目的画布由调用方随 payload.canvas 传入，几何按画幅从令牌里取。
 CANVAS = {**design_tokens()["canvas"], "background": "background"}
 
 _CURVE_POINTS = [
@@ -322,42 +323,33 @@ def _layout_token(shot: dict, factor: float) -> dict:
     }
 
 
-def _scene_manim(shot: dict, factor: float, style: dict | None = None) -> dict:
-    """Manim 模板片段：video 元素带 manim，由服务端渲染后回填 src（不需要自己找视频地址）。"""
-    # 标题与布局原型同一套放得下的规则：长标题退到小一档的字阶，盒子随之长高。
-    # 按项目的样式预设解析字号（字号缩放后放不放得下要另算）。
-    title_text, title_size, title_height = fit_title(shot["title"], resolve_tokens(style))
+def _scene_manim(
+    shot: dict, factor: float, style: dict | None = None, canvas: dict | None = None
+) -> dict:
+    """Manim 模板片段：video 元素带 manim，由服务端渲染后回填 src（不需要自己找视频地址）。
+
+    几何随画幅走（令牌 layouts.manim）：竖屏时片段在标题下方、公式与说明在它下方；
+    横屏时片段在左、公式与说明在右侧。标题与布局原型同一套放得下的规则：长标题退到
+    小一档的字阶，盒子随之长高；按项目的样式预设解析字号（字号缩放后放不放得下要另算）。
+    """
+    tokens = resolve_tokens(style, canvas)
+    spec = tokens["layouts"]["manim"]
     return {
         "scene_id": shot["id"],
         "title": shot["title"],
         "duration": shot["duration"],
-        "canvas": dict(CANVAS),
+        "canvas": dict(canvas) if canvas else dict(CANVAS),
         "elements": [
+            title_element(shot["title"], tokens),
             {
-                "id": "title",
-                "type": "text",
-                "props": {
-                    "x": 80,
-                    "y": 220,
-                    "width": 920,
-                    "height": title_height,
-                    "text": title_text,
-                    "fontSize": title_size,
-                    "fontWeight": "bold",
-                    "align": "center",
-                    "valign": "middle",
-                    "color": "text",
-                },
-            },
-            {
-                # 16:9 的片段框：视频在画面最底层，标题与公式叠在它上方 / 下方。
+                # 16:9 的片段框：视频在画面最底层，标题、公式与说明都在它外面。
                 "id": "clip",
                 "type": "video",
                 "props": {
-                    "x": 100,
-                    "y": 380,
-                    "width": 880,
-                    "height": 495,
+                    "x": spec["clip"]["x"],
+                    "y": spec["clip"]["y"],
+                    "width": spec["clip"]["width"],
+                    "height": spec["clip"]["height"],
                     "manim": {
                         "template": "gradient_descent",
                         "params": {"learning_rate": 0.12, "steps": 6},
@@ -368,10 +360,10 @@ def _scene_manim(shot: dict, factor: float, style: dict | None = None) -> dict:
                 "id": "formula",
                 "type": "formula",
                 "props": {
-                    "x": 80,
-                    "y": 940,
-                    "width": 920,
-                    "height": 110,
+                    "x": spec["formula"]["x"],
+                    "y": spec["formula"]["y"],
+                    "width": spec["formula"]["width"],
+                    "height": spec["formula"]["height"],
                     "text": r"\theta_{t+1} = \theta_t - \eta\,\nabla J(\theta_t)",
                     "fontSize": "formula",
                     "align": "center",
@@ -382,10 +374,10 @@ def _scene_manim(shot: dict, factor: float, style: dict | None = None) -> dict:
                 "id": "caption",
                 "type": "text",
                 "props": {
-                    "x": 80,
-                    "y": 1090,
-                    "width": 920,
-                    "height": 80,
+                    "x": spec["caption"]["x"],
+                    "y": spec["caption"]["y"],
+                    "width": spec["caption"]["width"],
+                    "height": spec["caption"]["height"],
                     "text": "每一步都沿着负梯度方向更新参数",
                     "fontSize": "body",
                     "align": "center",
@@ -426,14 +418,24 @@ def _scene_manim(shot: dict, factor: float, style: dict | None = None) -> dict:
 
 
 def build_mock_scene(
-    shot: dict, index: int, components: Sequence[str] = (), style: dict | None = None
+    shot: dict,
+    index: int,
+    components: Sequence[str] = (),
+    style: dict | None = None,
+    canvas: dict | None = None,
 ) -> dict:
-    """分镜提示用到 video / manim 时给出 Manim 模板片段；否则按分镜序号在五个布局原型之间轮换。"""
+    """分镜提示用到 video / manim 时给出 Manim 模板片段；否则按分镜序号在五个布局原型之间轮换。
+
+    canvas 是项目的画布：横屏项目按横屏排（布局原型的几何在物化时按画幅取）。
+    """
     factor = max(0.3, float(shot["duration"]) / 10.0)
     if any(component in ("video", "manim") for component in components):
-        return _scene_manim(shot, factor, style)
+        return _scene_manim(shot, factor, style, canvas)
     builder = (_layout_hero, _layout_curve, _layout_bar, _layout_pipeline, _layout_token)[index % 5]
-    return builder(shot, factor)
+    scene = builder(shot, factor)
+    if canvas:
+        scene["canvas"] = dict(canvas)
+    return scene
 
 
 def _mock_line_chart(scene: dict) -> tuple[dict, dict, set[str]]:
@@ -442,7 +444,8 @@ def _mock_line_chart(scene: dict) -> tuple[dict, dict, set[str]]:
     已有内容下方放得下就接在下方；放不下时折线图成为这一镜的主画面：保留标题，
     其余元素撤掉（返回它们的 id，动画一并清掉），不叠在原有内容上。
     """
-    tokens = design_tokens()
+    # 正文区随场景的画幅走（竖屏 / 横屏各有一套分区）。
+    tokens = resolve_tokens(None, scene.get("canvas"))
     body = tokens["zones"]["body"]
     left, top = float(body["x"]), float(body["y"])
     width = float(body["width"])
@@ -875,6 +878,7 @@ class MockLLMClient:
                 int(payload.get("index", 0)),
                 [str(c) for c in payload.get("components_hint") or []],
                 payload.get("style"),
+                payload.get("canvas"),
             )
 
         if task == "edit":

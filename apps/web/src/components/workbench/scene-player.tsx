@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, sampleScene, sceneUsesLatex, type ElementBox, type Point } from "@videomaker/animation";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, resolveTokens, sampleScene, sceneUsesLatex, type ElementBox, type Point } from "@videomaker/animation";
 import { DESIGN_TOKENS } from "@videomaker/scene-dsl";
 import { API_BASE, api } from "@/lib/api";
 import { useSettings } from "@/lib/settings";
@@ -14,6 +14,8 @@ import { Timeline } from "./timeline";
 
 interface ScenePlayerProps {
   shot: Shot | null;
+  /** 项目的画布（由输出比例决定）：没有选中分镜时，预览框按它的大小占位。 */
+  canvas?: { width: number; height: number };
   selectedElementId: string | null;
   onSelectElement: (id: string) => void;
   /** 拖动开始（位移已超过阈值）：用于让宿主选中被拖元素。 */
@@ -70,12 +72,37 @@ export function ScenePlayer(props: ScenePlayerProps) {
   );
 }
 
-/** 竖屏平台 UI 遮挡区与安全边距参考线：仅预览用，不进成片。顶部 12% 为状态栏 / 标题区，底部与字幕层下沿对齐。 */
+/**
+ * 平台 UI 遮挡区与安全边距参考线：仅预览用，不进成片。
+ * 竖屏：顶部 12% 为状态栏 / 标题区，底部与字幕层下沿对齐。
+ * 横屏：没有平台 UI 遮挡，画出令牌里这个画幅的安全区（虚线框）与字幕区（阴影）。
+ */
 function SafeAreaGuides({ width, height }: { width: number; height: number }) {
+  const mid = width / 2;
+  if (width > height) {
+    const { safeArea, zones } = resolveTokens(undefined, { width, height });
+    return (
+      <svg viewBox={`0 0 ${width} ${height}`} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+        <g fill="#ffffff" fillOpacity={0.08}>
+          <rect x={zones.subtitle.x} y={zones.subtitle.y} width={zones.subtitle.width} height={zones.subtitle.height} />
+        </g>
+        <g fill="none" stroke="#ffffff" strokeOpacity={0.7} strokeWidth={1.5}>
+          <rect
+            x={safeArea.left}
+            y={safeArea.top}
+            width={width - safeArea.left - safeArea.right}
+            height={safeArea.bottom - safeArea.top}
+            strokeDasharray="24 16"
+            vectorEffect="non-scaling-stroke"
+          />
+          <path d={`M${mid} ${height / 2 - 48}v96M${mid - 48} ${height / 2}h96`} vectorEffect="non-scaling-stroke" />
+        </g>
+      </svg>
+    );
+  }
   const inset = width * 0.05;
   const top = height * 0.12;
   const bottom = height * 0.855;
-  const mid = width / 2;
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
       <g fill="#ffffff" fillOpacity={0.08}>
@@ -97,8 +124,13 @@ function syncAudioTime(audio: HTMLAudioElement, time: number) {
   audio.currentTime = Math.min(time, Math.max(audio.duration - 0.01, 0));
 }
 
-function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
-  const scene = shot?.scene ?? FALLBACK_SCENE;
+function PlayerInner({ shot, canvas, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
+  // 没有选中分镜时用示例场景占位；画布换成项目的（横屏项目的占位框也是横的）。
+  const fallback = useMemo(
+    () => (canvas ? { ...FALLBACK_SCENE, canvas: { ...canvas, background: FALLBACK_SCENE.canvas.background } } : FALLBACK_SCENE),
+    [canvas],
+  );
+  const scene = shot?.scene ?? fallback;
   const duration = shot?.scene ? shot.scene.duration : 0;
   // 画布缩放：先量出预览区能给出多大，再按倍率撑开画布；超过预览区的部分靠滚动平移。
   const viewportRef = useRef<HTMLDivElement | null>(null);

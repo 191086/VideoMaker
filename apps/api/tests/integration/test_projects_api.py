@@ -129,12 +129,23 @@ async def test_extract_brief_validates_the_input(client: AsyncClient) -> None:
     assert unknown_kind.json()["detail"][0]["loc"] == ["body", "kind"]
     empty = await client.post("/api/projects/extract-brief", json={"kind": "text", "content": " "})
     assert empty.status_code == 422 or empty.status_code == 400
-    # 渲染管线目前只按竖屏排版：输入里要了横屏，如实拒绝，而不是收下之后仍出竖屏。
+    # 输入里要了横屏就提取成 16:9（横屏已接上）；没说时仍是默认的竖屏。
     wide = await client.post(
         "/api/projects/extract-brief", json={"kind": "text", "content": "做一条 16:9 的横屏视频"}
     )
-    assert wide.status_code == 400
-    assert "9:16" in wide.json()["detail"]
+    assert wide.status_code == 200
+    assert wide.json()["brief"]["aspect_ratio"] == "16:9"
+    assert wide.json()["origins"]["aspect_ratio"] == "inferred"
+    portrait = await client.post(
+        "/api/projects/extract-brief", json={"kind": "text", "content": "讲讲梯度下降"}
+    )
+    assert portrait.json()["brief"]["aspect_ratio"] == "9:16"
+    # 不认识的输出比例在请求校验时就被拒绝。
+    square = await client.post(
+        "/api/projects/extract-brief",
+        json={"kind": "text", "content": "随便", "explicit": {"aspect_ratio": "1:1"}},
+    )
+    assert square.status_code == 422
 
 
 async def test_create_project_keeps_the_source_and_the_brief_with_origins(
@@ -561,6 +572,95 @@ async def test_apply_style_without_preset_returns_400(client: AsyncClient, proje
 
     assert response.status_code == 400
     assert "样式预设" in response.json()["detail"]
+
+
+async def test_landscape_project_renders_every_scene_on_a_wide_canvas(
+    client: AsyncClient,
+) -> None:
+    """横屏项目（PRD §5.8.1）：画布 1920×1080，每个分镜场景都按横屏的安全区与分区排版。"""
+    created = await client.post(
+        "/api/projects",
+        json={**PROJECT_PAYLOAD, "brief": {"aspect_ratio": "16:9", "target_duration": 60}},
+    )
+    assert created.status_code == 201, created.text
+    project = created.json()
+    assert project["aspect_ratio"] == "16:9"
+    assert project["brief"]["aspect_ratio"] == "16:9"
+    assert project["origins"]["aspect_ratio"] == "inferred"
+
+    for step in ("plan", "script", "storyboard"):
+        response = await client.post(f"/api/projects/{project['id']}/{step}")
+        assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "storyboarded"
+    assert body["aspect_ratio"] == "16:9"
+    for shot in body["shots"]:
+        assert shot["dsl_status"] == "ok", shot["dsl_errors"]
+        assert shot["scene"]["canvas"] == {
+            "width": 1920,
+            "height": 1080,
+            "background": "background",
+        }
+        for element in shot["scene"]["elements"]:
+            props = element["props"]
+            if element["type"] == "arrow":
+                xs, ys = (props["x1"], props["x2"]), (props["y1"], props["y2"])
+            else:
+                xs, ys = (
+                    (props["x"], props["x"] + props["width"]),
+                    (
+                        props["y"],
+                        props["y"] + props["height"],
+                    ),
+                )
+            assert 96 <= min(xs) and max(xs) <= 1824, (shot["id"], element["id"])
+            assert 48 <= min(ys) and max(ys) <= 912, (shot["id"], element["id"])
+
+    # 全片画布统一，才能拼成一条横屏视频。
+    stored = await client.get(f"/api/projects/{project['id']}")
+    assert stored.json()["aspect_ratio"] == "16:9"
+
+
+async def test_aspect_ratio_is_locked_once_scenes_exist(client: AsyncClient, project: dict) -> None:
+    """输出比例决定全片画布：生成分镜场景之前可以改，之后改会让新旧场景的画布对不上。"""
+
+    def brief(ratio: str) -> dict:
+        return {
+            "topic": "梯度下降",
+            "audience": "算法工程师",
+            "target_duration": 60,
+            "focus_points": [],
+            "tone": "技术讲解",
+            "aspect_ratio": ratio,
+        }
+
+    switched = await client.patch(
+        f"/api/projects/{project['id']}",
+        json={"brief": brief("16:9"), "origins": {**INFERRED, "aspect_ratio": "explicit"}},
+    )
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["aspect_ratio"] == "16:9"
+
+    # 只生成了脚本（场景还没有）时仍可以改回去。
+    assert (await client.post(f"/api/projects/{project['id']}/script")).status_code == 200
+    back = await client.patch(f"/api/projects/{project['id']}", json={"brief": brief("9:16")})
+    assert back.status_code == 200, back.text
+    assert back.json()["aspect_ratio"] == "9:16"
+
+    storyboarded = await client.post(f"/api/projects/{project['id']}/storyboard")
+    assert storyboarded.status_code == 200, storyboarded.text
+    refused = await client.patch(f"/api/projects/{project['id']}", json={"brief": brief("16:9")})
+    assert refused.status_code == 400
+    assert "输出比例不能改成 16:9" in refused.json()["detail"]
+    # 被拒绝的修改不落库：比例仍是 9:16。
+    unchanged = (await client.get(f"/api/projects/{project['id']}")).json()
+    assert unchanged["aspect_ratio"] == "9:16"
+    # 比例没变的编辑照常保存。
+    same = await client.patch(
+        f"/api/projects/{project['id']}", json={"brief": {**brief("9:16"), "topic": "动量法"}}
+    )
+    assert same.status_code == 200, same.text
+    assert same.json()["topic"] == "动量法"
 
 
 async def test_export_without_renderable_shots_returns_400(

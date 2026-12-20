@@ -13,6 +13,9 @@ from typing import Literal
 # 时长的范围与缺省值与策划共用一份：创作要求里的预计时长就是策划的目标时长。
 from app.core.plan import DEFAULT_TARGET_DURATION, MAX_TARGET_DURATION, MIN_TARGET_DURATION
 
+# 输出比例就是设计令牌里的画幅：每个画幅带自己的画布、安全区、分区与布局原型几何。
+from app.core.tokens import canvas_sizes, default_frame_name, frame_names
+
 InputKind = Literal["topic", "text", "markdown", "txt", "script", "formula", "code"]
 INPUT_KINDS: tuple[str, ...] = (
     "topic",
@@ -58,11 +61,10 @@ BRIEF_FIELD_LABELS: dict[str, str] = {
     "aspect_ratio": "输出比例",
 }
 
-# 输出比例 → 画布像素。
-ASPECT_SIZES: dict[str, tuple[int, int]] = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
-# 渲染管线目前支持的输出比例：场景生成、布局原型与导出预设都按竖屏排版，
-# 接上横屏之前不接收别的比例，免得项目卡片写着 16:9 而画面仍是竖屏。
-SUPPORTED_RATIOS: tuple[str, ...] = ("9:16",)
+# 输出比例 → 画布像素；渲染管线支持的比例就是令牌里登记的全部画幅（竖屏 9:16、横屏 16:9）。
+ASPECT_SIZES: dict[str, tuple[int, int]] = canvas_sizes()
+SUPPORTED_RATIOS: tuple[str, ...] = tuple(frame_names())
+DEFAULT_ASPECT_RATIO = default_frame_name()
 
 _CN_DIGITS = {
     "零": 0,
@@ -187,7 +189,7 @@ def normalize_brief(brief: dict | None, *, explicit: dict | None = None) -> tupl
             merged.get("focus_points"), limit=MAX_FOCUS_POINTS, item_limit=120
         ),
         "tone": tone if tone in TONES else TONES[0],
-        "aspect_ratio": ratio if ratio in ASPECT_SIZES else "9:16",
+        "aspect_ratio": ratio if ratio in ASPECT_SIZES else DEFAULT_ASPECT_RATIO,
     }
     return normalized, origins
 
@@ -210,7 +212,7 @@ def source_excerpt(kind: str | None, content: str | None, *, limit: int = 6000) 
 
 
 def guess_aspect_ratio(text: str) -> str:
-    """从输入里找输出比例的说法；没有说时默认竖屏。"""
+    """从输入里找输出比例的说法；没有说时取默认画幅（竖屏）。"""
     if re.search(r"16\s*[:：]\s*9|横屏|横版", text):
         return "16:9"
-    return "9:16"
+    return DEFAULT_ASPECT_RATIO

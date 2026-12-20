@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
 import { BASE_TOKENS } from "./theme";
-import { measureEm } from "./text-metrics";
+import { canvasFontSpec, measureEm } from "./text-metrics";
 import { formatNumber, niceStep, tickValues } from "./scale";
 
 /**
@@ -45,7 +45,7 @@ export function measureTextWidth(
   const cached = measureCache.get(key);
   if (cached !== undefined) return cached;
 
-  measureContext.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  measureContext.font = canvasFontSpec(fontWeight, fontSize, fontFamily);
   const width = measureContext.measureText(text).width;
   measureCache.set(key, width);
   return width;

@@ -12,7 +12,7 @@ import { layoutElementIds } from "@videomaker/scene-dsl";
 import { measureTextWidth, rectBorderPoint, splitLines } from "./draw";
 import { fitTitle } from "./text-metrics";
 import { latexPlainText, resolveFormulaFormat } from "./formula";
-import { BASE_TOKENS, resolveTokens } from "./theme";
+import { resolveTokens } from "./theme";
 import { resolveSceneTokens, type DesignTokens } from "./tokens";
 
 /**
@@ -116,15 +116,16 @@ function titleElement(textValue: string, tokens: DesignTokens): SceneElement {
 
 function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "hero_statement" }>, tokens: DesignTokens): LayoutExpansion {
   const { kicker, headline, sub } = layout.slots;
+  const hero = tokens.layouts.hero;
   const elements: SceneElement[] = [titleElement(scene.title, tokens)];
 
   if (kicker) {
     elements.push(
       text("kicker", {
         x: tokens.zones.body.x,
-        y: 330,
+        y: hero.kicker.y,
         width: tokens.zones.body.width,
-        height: 48,
+        height: hero.kicker.height,
         text: kicker,
         fontSize: "label",
         fontWeight: tokens.weight.medium,
@@ -139,9 +140,9 @@ function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "
   elements.push(
     text("headline", {
       x: tokens.zones.body.x,
-      y: 390,
+      y: hero.headline.y,
       width: tokens.zones.body.width,
-      height: 600,
+      height: hero.headline.height,
       text: headline,
       fontSize: headlineSize,
       fontWeight: tokens.weight.strong,
@@ -154,19 +155,19 @@ function heroStatement(scene: Scene, layout: Extract<SceneLayout, { archetype: "
   if (sub) {
     elements.push(
       shape("rule", {
-        x: tokens.canvas.width / 2 - 100,
-        y: 1000,
-        width: 200,
-        height: 4,
+        x: tokens.canvas.width / 2 - hero.rule.width / 2,
+        y: hero.rule.y,
+        width: hero.rule.width,
+        height: hero.rule.height,
         shape: "rect",
         fill: "accent",
         radius: tokens.radius.rule,
       }),
       text("sub", {
-        x: 120,
-        y: 1030,
-        width: 840,
-        height: 280,
+        x: hero.sub.x,
+        y: hero.sub.y,
+        width: hero.sub.width,
+        height: hero.sub.height,
         text: sub,
         fontSize: "subtitle",
         align: "center",
@@ -197,7 +198,7 @@ function curveAnnotation(
   const { title, chart, annotation, formula: formulaText, caption } = layout.slots;
   const elements: SceneElement[] = [titleElement(title, tokens)];
 
-  const box = { x: 100, y: 360, width: 880, height: 780 };
+  const box = tokens.layouts.chart;
   const rangeProps = {
     xMin: chart.xMin,
     xMax: chart.xMax,
@@ -232,8 +233,7 @@ function curveAnnotation(
   );
 
   // 注释卡片优先放在数据点上方；空间不足时放到下方。
-  const annW = 360;
-  const annH = 110;
+  const { width: annW, height: annH } = tokens.layouts.annotation;
   let ax = clamp(px - annW / 2, tokens.safeArea.left, tokens.canvas.width - tokens.safeArea.right - annW);
   let ay = py - annH - tokens.space.calloutLead;
   const above = ay >= box.y + tokens.space.calloutClear;
@@ -273,10 +273,7 @@ function curveAnnotation(
   if (formulaText) {
     elements.push(
       formula("formula", {
-        x: tokens.zones.body.x,
-        y: 1200,
-        width: tokens.zones.body.width,
-        height: 90,
+        ...tokens.layouts.formula,
         text: formulaText,
         fontSize: "formula",
         align: "center",
@@ -287,10 +284,7 @@ function curveAnnotation(
   if (caption) {
     elements.push(
       text("caption", {
-        x: tokens.zones.body.x,
-        y: 1310,
-        width: tokens.zones.body.width,
-        height: 80,
+        ...tokens.layouts.caption,
         text: caption,
         fontSize: "body",
         align: "center",
@@ -324,7 +318,7 @@ function barComparison(
   const { title, chart, annotation, formula: formulaText, caption } = layout.slots;
   const elements: SceneElement[] = [titleElement(title, tokens)];
 
-  const box = { x: 100, y: 360, width: 880, height: 780 };
+  const box = tokens.layouts.chart;
   const n = chart.data.length;
   const maxAbs = Math.max(...chart.data.map(Math.abs), 1);
   const yMax = maxAbs * 1.15;
@@ -355,8 +349,7 @@ function barComparison(
     }),
   );
 
-  const annW = 360;
-  const annH = 110;
+  const { width: annW, height: annH } = tokens.layouts.annotation;
   const ax = clamp(barCx - annW / 2, tokens.safeArea.left, tokens.canvas.width - tokens.safeArea.right - annW);
   let ay = barTop - annH - tokens.space.calloutGap;
   const above = ay >= box.y + tokens.space.calloutClear;
@@ -396,10 +389,7 @@ function barComparison(
   if (formulaText) {
     elements.push(
       formula("formula", {
-        x: tokens.zones.body.x,
-        y: 1200,
-        width: tokens.zones.body.width,
-        height: 90,
+        ...tokens.layouts.formula,
         text: formulaText,
         fontSize: "formula",
         align: "center",
@@ -410,10 +400,7 @@ function barComparison(
   if (caption) {
     elements.push(
       text("caption", {
-        x: tokens.zones.body.x,
-        y: 1310,
-        width: tokens.zones.body.width,
-        height: 80,
+        ...tokens.layouts.caption,
         text: caption,
         fontSize: "body",
         align: "center",
@@ -443,30 +430,51 @@ function pipeline(layout: Extract<SceneLayout, { archetype: "pipeline" }>, token
   const { title, steps, note } = layout.slots;
   const elements: SceneElement[] = [titleElement(title, tokens)];
 
-  const box = { x: 120, y: 360, width: 840, height: 960 };
+  const spec = tokens.layouts.pipeline;
+  const box = spec.box;
   const n = steps.length;
-  let nodeH = n <= 4 ? 120 : 110;
+  const horizontal = spec.direction === "right";
+  // 竖屏的节点给出 x 与宽度，横屏的给出最大宽度与高度。
+  const nodeSpec = spec.node as { x?: number; width?: number; height?: number };
   const gap = n <= 4 ? tokens.space.nodeGap : tokens.space.nodeGapDense;
-  let total = n * nodeH + (n - 1) * gap;
-  if (total > box.height) {
-    nodeH = Math.max(78, Math.floor((box.height - (n - 1) * gap) / n));
-    total = n * nodeH + (n - 1) * gap;
+  // 竖向（竖屏）：节点自上而下叠放，放不下就压低高度；横向（横屏）：从左到右排开，宽度按剩余空间均分。
+  let nodes;
+  if (horizontal) {
+    const nodeW = Math.min(nodeSpec.width ?? 0, Math.floor((box.width - (n - 1) * gap) / n));
+    const nodeH = nodeSpec.height ?? 0;
+    const startX = Math.max(0, (box.width - (n * nodeW + (n - 1) * gap)) / 2);
+    const startY = Math.max(0, (box.height - nodeH) / 2);
+    nodes = steps.map((step, i) => ({
+      id: `step_${i + 1}`,
+      label: step.detail ? `${step.label}\n${step.detail}` : step.label,
+      x: startX + i * (nodeW + gap),
+      y: startY,
+      width: nodeW,
+      height: nodeH,
+    }));
+  } else {
+    let nodeH = n <= 4 ? 120 : 110;
+    let total = n * nodeH + (n - 1) * gap;
+    if (total > box.height) {
+      nodeH = Math.max(78, Math.floor((box.height - (n - 1) * gap) / n));
+      total = n * nodeH + (n - 1) * gap;
+    }
+    const startY = Math.max(0, (box.height - total) / 2);
+    nodes = steps.map((step, i) => ({
+      id: `step_${i + 1}`,
+      label: step.detail ? `${step.label}\n${step.detail}` : step.label,
+      x: nodeSpec.x ?? 0,
+      y: startY + i * (nodeH + gap),
+      width: nodeSpec.width ?? 0,
+      height: nodeH,
+    }));
   }
-  const startY = Math.max(0, (box.height - total) / 2);
-  const nodes = steps.map((step, i) => ({
-    id: `step_${i + 1}`,
-    label: step.detail ? `${step.label}\n${step.detail}` : step.label,
-    x: 80,
-    y: startY + i * (nodeH + gap),
-    width: 680,
-    height: nodeH,
-  }));
   elements.push(
     flow("flow", {
       ...box,
       nodes,
       edges: steps.slice(1).map((_, i) => ({ from: `step_${i + 1}`, to: `step_${i + 2}` })),
-      direction: "down",
+      direction: spec.direction === "right" ? "right" : "down",
       stroke: "blue",
       strokeWidth: tokens.stroke.medium,
       color: "muted",
@@ -477,9 +485,9 @@ function pipeline(layout: Extract<SceneLayout, { archetype: "pipeline" }>, token
     elements.push(
       text("note", {
         x: tokens.zones.body.x,
-        y: 1360,
+        y: spec.note.y,
         width: tokens.zones.body.width,
-        height: 80,
+        height: spec.note.height,
         text: note,
         fontSize: "body",
         align: "center",
@@ -505,14 +513,30 @@ function tokenAttention(
   const { title, tokens: items, focus, note } = layout.slots;
   const elements: SceneElement[] = [titleElement(title, tokens)];
 
-  const box = { x: 80, y: 380, width: 920, height: 420 };
+  const spec = tokens.layouts.tokens;
+  const box = spec.box;
   const n = items.length;
-  const cols = n <= 3 ? n : n <= 4 ? 2 : n <= 6 ? 3 : 4;
+  // 每行放几列随画幅走（竖屏最多 4 列，横屏一行排开）。
+  const cols = spec.columns[Math.min(n, spec.columns.length) - 1];
   const rows = Math.ceil(n / cols);
-  const chipW = cols <= 3 ? 240 : 212;
-  const chipH = 100;
   const gapX = tokens.space.md;
   const gapY = tokens.space.chipGapY;
+  const pad = tokens.space.focusPad;
+  // chip 超出轨道宽度时按剩余空间收窄；焦点描边比 chip 外扩 focusPad，整排（含描边）也要落在安全区内。
+  const boxCenter = box.x + box.width / 2;
+  const room = Math.min(
+    box.width,
+    2 *
+      Math.min(
+        boxCenter - pad - tokens.safeArea.left,
+        tokens.canvas.width - tokens.safeArea.right - pad - boxCenter,
+      ),
+  );
+  const chipW = Math.min(
+    cols <= 3 ? spec.chipWidth : spec.denseChipWidth,
+    Math.floor((room - (cols - 1) * gapX) / cols),
+  );
+  const chipH = spec.chipHeight;
   const gridW = cols * chipW + (cols - 1) * gapX;
   const gridH = rows * chipH + (rows - 1) * gapY;
   const startX = box.x + (box.width - gridW) / 2;
@@ -573,7 +597,6 @@ function tokenAttention(
     );
   });
 
-  const pad = tokens.space.focusPad;
   elements.push(
     shape("focus", {
       x: focusChip.x - pad,
@@ -592,9 +615,9 @@ function tokenAttention(
     elements.push(
       text("note", {
         x: tokens.zones.body.x,
-        y: 880,
+        y: spec.note.y,
         width: tokens.zones.body.width,
-        height: 120,
+        height: spec.note.height,
         text: note,
         fontSize: "body",
         align: "center",
@@ -616,7 +639,7 @@ function tokenAttention(
 
 /** 展开 layout：返回原型生成的元素与默认动画。 */
 export function expandLayout(scene: Scene, layout: SceneLayout): LayoutExpansion {
-  const tokens = resolveTokens(scene.style);
+  const tokens = resolveTokens(scene.style, scene.canvas);
   const expansion = (() => {
     switch (layout.archetype) {
       case "hero_statement":
@@ -647,10 +670,12 @@ export function expandLayout(scene: Scene, layout: SceneLayout): LayoutExpansion
  * - arrow：两个端点一起钳制，避免箭头飞出画面。
  */
 export function clampToSafeArea(scene: Scene): Scene {
-  const left = BASE_TOKENS.safeArea.left;
-  const top = BASE_TOKENS.safeArea.top;
-  const right = BASE_TOKENS.canvas.width - BASE_TOKENS.safeArea.right;
-  const bottom = BASE_TOKENS.safeArea.bottom;
+  // 安全区随画幅走：按场景自己的画布取。
+  const { safeArea, canvas } = resolveTokens(undefined, scene.canvas);
+  const left = safeArea.left;
+  const top = safeArea.top;
+  const right = canvas.width - safeArea.right;
+  const bottom = safeArea.bottom;
   const maxW = right - left;
   const maxH = bottom - top;
 
@@ -753,7 +778,7 @@ function inside(inner: { x: number; y: number; width: number; height: number }, 
 /** 检查元素包围盒越界、重叠、文本溢出与字号。字号令牌先按场景预设解析成像素再判断。 */
 export function validateLayout(scene: Scene): LayoutIssue[] {
   const issues: LayoutIssue[] = [];
-  const tokens = resolveTokens(scene.style);
+  const tokens = resolveTokens(scene.style, scene.canvas);
   const resolved = resolveSceneTokens(scene, tokens);
   const left = tokens.safeArea.left;
   const top = tokens.safeArea.top;

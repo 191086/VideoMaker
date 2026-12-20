@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.core.tokens import design_tokens
+from app.core.tokens import design_tokens, resolve_tokens
 from app.services import manim
 
 ELEMENT_CATALOG: dict[str, dict] = {
@@ -138,13 +138,41 @@ def token_reference() -> str:
     )
 
 
+def frame_guide(canvas: dict | None = None) -> str:
+    """当前画幅的画布、安全区与分区说明（PRD §5.8.1：竖屏 1080×1920、横屏 1920×1080）。
+
+    提示词里不写死坐标：画幅随项目的输出比例而定，竖屏与横屏各说各的。
+    """
+    tokens = resolve_tokens(None, canvas)
+    frame = tokens["frame"]
+    label = design_tokens()["frames"].get(frame, {}).get("label", "竖屏")
+    canvas_width, canvas_height = tokens["canvas"]["width"], tokens["canvas"]["height"]
+    left, top = tokens["safeArea"]["left"], tokens["safeArea"]["top"]
+    right = canvas_width - tokens["safeArea"]["right"]
+    bottom = tokens["safeArea"]["bottom"]
+
+    def zone(name: str) -> str:
+        spec = tokens["zones"][name]
+        return (
+            f"x {spec['x']}~{spec['x'] + spec['width']}、y {spec['y']}~{spec['y'] + spec['height']}"
+        )
+
+    return (
+        f"画幅 {frame}（{label}）：画布 {canvas_width}×{canvas_height}；"
+        f"安全区 x {left}~{right}、y {top}~{bottom}，所有元素的包围盒都必须完全落在安全区内；"
+        f"标题区 {zone('title')}（镜头标题放这里）；正文区 {zone('body')}（主体内容放这里）；"
+        f"y {bottom} 以下是字幕区，为字幕预留、必须留空。"
+    )
+
+
 def manim_reference() -> str:
     """内置 Manim 模板目录：由参数 Schema 生成，提示词与实际可渲染的参数不会漂移。"""
     lines = ["## Manim 数学动画模板（video 元素的 manim 字段）"]
     lines.append(
         "需要连续的数学运动（参数迭代、分布随参数变化、矩阵变换空间）时，用 video 元素 + manim 模板："
         '{type:"video", props:{x, y, width, height, manim:{template, params}}}，不写 src（系统渲染后回填）。'
-        "片段是 16:9，宽高按 16:9 填（例如 880×495），时长跟随分镜；视频在画面最底层，标题、公式放在它的上方或下方。"
+        "片段是 16:9，宽高按 16:9 填（例如竖屏 880×495、横屏 1152×648），时长跟随分镜；"
+        "视频在画面最底层，标题、公式放在视频区域之外（竖屏在它的上方或下方，横屏在它旁边），不要压在视频区域里。"
     )
     for item in manim.template_catalog():
         params = "、".join(

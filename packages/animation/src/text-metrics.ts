@@ -22,6 +22,35 @@ export function measureEm(text: string): number {
   return em;
 }
 
+type FontWeight = "normal" | "medium" | "bold";
+
+/**
+ * canvas 2D 上下文的 font 简写。字重一律写成数字：canvas 不认 medium 关键字，Chrome 会拒绝整条赋值、
+ * 沿用上一次设置成功的字体，medium 字重的文字（字幕层等）就会按别的字号去量、换行全错。
+ */
+export function canvasFontSpec(weight: FontWeight, fontSize: number, fontFamily: string): string {
+  const value = { normal: 400, medium: 500, bold: 700 }[weight];
+  return `${value} ${fontSize}px ${fontFamily}`;
+}
+
+/**
+ * 流程图节点文字的字号：整张图统一，由最挤的节点决定——最宽的一行放不进节点宽度（或行数放不进高度）时整体缩小，
+ * 夹在 nodeMin 与 callout 之间。按「最长的一行」算而不是整段文字的总长度：带第二行说明的节点不会因为总字数多
+ * 而比别的节点小一号（横屏的节点较窄时尤其明显）。
+ */
+export function flowFontSize(
+  nodes: readonly { width: number; height: number; label: string }[],
+  sizes: { nodeMin: number; callout: number },
+): number {
+  const tightest = Math.min(
+    ...nodes.map((node) => {
+      const longestLine = Math.max(1, ...node.label.split("\n").map((line) => line.length));
+      return Math.min(node.width / (longestLine * 1.05), node.height * 0.45);
+    }),
+  );
+  return Math.max(sizes.nodeMin, Math.min(sizes.callout, tightest));
+}
+
 /** 标题在标题区放不下时依次退让的字阶：从「镜头标题」逐级变小，最小到正文字号。 */
 const TITLE_FALLBACKS: TypeTokenName[] = ["title", "subtitle", "callout", "body"];
 /** 单行标题的盒子高度（标题区里上下留白之后的高度）。 */

@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 from app.core.formula import latex_plain_text, resolve_formula_format
-from app.core.tokens import design_tokens, resolve_color, resolve_font_size, resolve_tokens
+from app.core.tokens import resolve_color, resolve_font_size, resolve_tokens
 from app.schemas.issues import SceneIssue
 
 _CJK = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]")
@@ -156,7 +156,7 @@ def fit_title(text_value: str, tokens: dict[str, Any]) -> tuple[str, str, int]:
     return kept.rstrip() + "…", _TITLE_FALLBACKS[-1], box_height(max_lines * size * line_height)
 
 
-def _title(text_value: str, tokens: dict[str, Any]) -> dict[str, Any]:
+def title_element(text_value: str, tokens: dict[str, Any]) -> dict[str, Any]:
     """镜头标题。hero_statement 没有标题槽位，用场景标题；其余原型的标题来自 slots.title。"""
     zone = tokens["zones"]["title"]
     text_value, font_size, height = fit_title(text_value, tokens)
@@ -185,7 +185,8 @@ def _hero_statement(
     headline = str(slots["headline"])
     sub = slots.get("sub")
     body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(scene_title, tokens)]
+    hero = tokens["layouts"]["hero"]
+    elements: list[dict] = [title_element(scene_title, tokens)]
     animations: list[dict] = [_fade(tokens, "title", 0, "short")]
 
     if kicker:
@@ -194,9 +195,9 @@ def _hero_statement(
                 "kicker",
                 {
                     "x": body_x,
-                    "y": 330,
+                    "y": hero["kicker"]["y"],
                     "width": body_w,
-                    "height": 48,
+                    "height": hero["kicker"]["height"],
                     "text": str(kicker),
                     "fontSize": "label",
                     "fontWeight": tokens["weight"]["medium"],
@@ -216,9 +217,9 @@ def _hero_statement(
             "headline",
             {
                 "x": body_x,
-                "y": 390,
+                "y": hero["headline"]["y"],
                 "width": body_w,
-                "height": 600,
+                "height": hero["headline"]["height"],
                 "text": headline,
                 "fontSize": headline_size,
                 "fontWeight": tokens["weight"]["strong"],
@@ -236,10 +237,10 @@ def _hero_statement(
                 _shape(
                     "rule",
                     {
-                        "x": tokens["canvas"]["width"] / 2 - 100,
-                        "y": 1000,
-                        "width": 200,
-                        "height": 4,
+                        "x": tokens["canvas"]["width"] / 2 - hero["rule"]["width"] / 2,
+                        "y": hero["rule"]["y"],
+                        "width": hero["rule"]["width"],
+                        "height": hero["rule"]["height"],
                         "shape": "rect",
                         "fill": "accent",
                         "radius": tokens["radius"]["rule"],
@@ -248,10 +249,10 @@ def _hero_statement(
                 _text(
                     "sub",
                     {
-                        "x": 120,
-                        "y": 1030,
-                        "width": 840,
-                        "height": 280,
+                        "x": hero["sub"]["x"],
+                        "y": hero["sub"]["y"],
+                        "width": hero["sub"]["width"],
+                        "height": hero["sub"]["height"],
                         "text": str(sub),
                         "fontSize": "subtitle",
                         "align": "center",
@@ -275,10 +276,9 @@ def _curve_annotation(
     annotation = dict(slots["annotation"])
     formula_text = slots.get("formula")
     caption = slots.get("caption")
-    body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(str(slots["title"]), tokens)]
+    elements: list[dict] = [title_element(str(slots["title"]), tokens)]
 
-    box = {"x": 100, "y": 360, "width": 880, "height": 780}
+    box = dict(tokens["layouts"]["chart"])
     ranges = {
         "xMin": float(chart["xMin"]),
         "xMax": float(chart["xMax"]),
@@ -319,7 +319,8 @@ def _curve_annotation(
     elements.append(_marker(marker_x, marker_y, tokens))
 
     # 注释卡片优先放在数据点上方；空间不足时放到下方。
-    ann_w, ann_h = 360, 110
+    annotation_box = tokens["layouts"]["annotation"]
+    ann_w, ann_h = annotation_box["width"], annotation_box["height"]
     ax = clamp(
         px - ann_w / 2,
         tokens["safeArea"]["left"],
@@ -338,9 +339,9 @@ def _curve_annotation(
     )
 
     if formula_text:
-        elements.append(_body_formula(str(formula_text), 1200, body_x, body_w))
+        elements.append(_body_formula(str(formula_text), tokens["layouts"]["formula"]))
     if caption:
-        elements.append(_caption(str(caption), 1310, body_x, body_w))
+        elements.append(_caption(str(caption), tokens["layouts"]["caption"]))
 
     animations = [
         _fade(tokens, "title", 0, "short"),
@@ -423,14 +424,14 @@ def _annotation_arrow(
     )
 
 
-def _body_formula(text: str, y: float, body_x: float, body_w: float) -> dict[str, Any]:
+def _body_formula(text: str, box: dict[str, Any]) -> dict[str, Any]:
     return _formula(
         "formula",
         {
-            "x": body_x,
-            "y": y,
-            "width": body_w,
-            "height": 90,
+            "x": box["x"],
+            "y": box["y"],
+            "width": box["width"],
+            "height": box["height"],
             "text": text,
             "fontSize": "formula",
             "align": "center",
@@ -439,14 +440,14 @@ def _body_formula(text: str, y: float, body_x: float, body_w: float) -> dict[str
     )
 
 
-def _caption(text: str, y: float, body_x: float, body_w: float) -> dict[str, Any]:
+def _caption(text: str, box: dict[str, Any]) -> dict[str, Any]:
     return _text(
         "caption",
         {
-            "x": body_x,
-            "y": y,
-            "width": body_w,
-            "height": 80,
+            "x": box["x"],
+            "y": box["y"],
+            "width": box["width"],
+            "height": box["height"],
             "text": text,
             "fontSize": "body",
             "align": "center",
@@ -461,10 +462,9 @@ def _bar_comparison(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list
     annotation = dict(slots["annotation"])
     formula_text = slots.get("formula")
     caption = slots.get("caption")
-    body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(str(slots["title"]), tokens)]
+    elements: list[dict] = [title_element(str(slots["title"]), tokens)]
 
-    box = {"x": 100, "y": 360, "width": 880, "height": 780}
+    box = dict(tokens["layouts"]["chart"])
     data = [float(value) for value in chart["data"]]
     n = len(data)
     max_abs = max((abs(value) for value in data), default=1.0)
@@ -499,7 +499,8 @@ def _bar_comparison(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list
     marker_y = clamp(bar_top - _MARKER / 2, box["y"], box["y"] + box["height"] - _MARKER)
     elements.append(_marker(marker_x, marker_y, tokens))
 
-    ann_w, ann_h = 360, 110
+    annotation_box = tokens["layouts"]["annotation"]
+    ann_w, ann_h = annotation_box["width"], annotation_box["height"]
     ax = clamp(
         bar_cx - ann_w / 2,
         tokens["safeArea"]["left"],
@@ -518,9 +519,9 @@ def _bar_comparison(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list
     )
 
     if formula_text:
-        elements.append(_body_formula(str(formula_text), 1200, body_x, body_w))
+        elements.append(_body_formula(str(formula_text), tokens["layouts"]["formula"]))
     if caption:
-        elements.append(_caption(str(caption), 1310, body_x, body_w))
+        elements.append(_caption(str(caption), tokens["layouts"]["caption"]))
 
     animations = [
         _fade(tokens, "title", 0, "short"),
@@ -540,33 +541,58 @@ def _pipeline(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list[dict]
     steps = list(slots["steps"])
     note = slots.get("note")
     body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(str(slots["title"]), tokens)]
+    elements: list[dict] = [title_element(str(slots["title"]), tokens)]
 
-    box = {"x": 120, "y": 360, "width": 840, "height": 960}
+    spec = tokens["layouts"]["pipeline"]
+    box = dict(spec["box"])
+    # 竖屏的节点规格给出 x 与宽度，横屏的给出最大宽度与高度。
+    node_spec = spec["node"]
     n = len(steps)
-    node_h = 120 if n <= 4 else 110
     gap = tokens["space"]["nodeGap"] if n <= 4 else tokens["space"]["nodeGapDense"]
-    total = n * node_h + (n - 1) * gap
-    if total > box["height"]:
-        node_h = max(78, int((box["height"] - (n - 1) * gap) // n))
-        total = n * node_h + (n - 1) * gap
-    start_y = max(0, (box["height"] - total) / 2)
-
     nodes = []
-    for i, step in enumerate(steps):
+
+    def node(i: int, *, x: float, y: float, width: float, height: float) -> dict[str, Any]:
+        step = steps[i]
         label = str(step["label"])
         if step.get("detail"):
             label = f"{label}\n{step['detail']}"
-        nodes.append(
-            {
-                "id": f"step_{i + 1}",
-                "label": label,
-                "x": 80,
-                "y": start_y + i * (node_h + gap),
-                "width": 680,
-                "height": node_h,
-            }
-        )
+        return {
+            "id": f"step_{i + 1}",
+            "label": label,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+        }
+
+    if spec["direction"] == "right":
+        # 横屏：从左到右排开，宽度按剩余空间均分。
+        node_w = min(node_spec["width"], math.floor((box["width"] - (n - 1) * gap) / n))
+        node_h = node_spec["height"]
+        start_x = max(0, (box["width"] - (n * node_w + (n - 1) * gap)) / 2)
+        start_y = max(0, (box["height"] - node_h) / 2)
+        for i in range(n):
+            nodes.append(
+                node(i, x=start_x + i * (node_w + gap), y=start_y, width=node_w, height=node_h)
+            )
+    else:
+        # 竖屏：自上而下叠放，放不下就压低高度。
+        node_h = 120 if n <= 4 else 110
+        total = n * node_h + (n - 1) * gap
+        if total > box["height"]:
+            node_h = max(78, math.floor((box["height"] - (n - 1) * gap) / n))
+            total = n * node_h + (n - 1) * gap
+        start_y = max(0, (box["height"] - total) / 2)
+        for i in range(n):
+            nodes.append(
+                node(
+                    i,
+                    x=node_spec["x"],
+                    y=start_y + i * (node_h + gap),
+                    width=node_spec["width"],
+                    height=node_h,
+                )
+            )
     elements.append(
         _flow(
             "flow",
@@ -574,7 +600,7 @@ def _pipeline(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list[dict]
                 **box,
                 "nodes": nodes,
                 "edges": [{"from": f"step_{i + 1}", "to": f"step_{i + 2}"} for i in range(n - 1)],
-                "direction": "down",
+                "direction": spec["direction"],
                 "stroke": "blue",
                 "strokeWidth": tokens["stroke"]["medium"],
                 "color": "muted",
@@ -587,9 +613,9 @@ def _pipeline(slots: dict[str, Any], tokens: dict[str, Any]) -> tuple[list[dict]
                 "note",
                 {
                     "x": body_x,
-                    "y": 1360,
+                    "y": spec["note"]["y"],
                     "width": body_w,
-                    "height": 80,
+                    "height": spec["note"]["height"],
                     "text": str(note),
                     "fontSize": "body",
                     "align": "center",
@@ -611,15 +637,33 @@ def _token_attention(
     focus = slots.get("focus")
     note = slots.get("note")
     body_x, body_w = tokens["zones"]["body"]["x"], tokens["zones"]["body"]["width"]
-    elements: list[dict] = [_title(str(slots["title"]), tokens)]
+    elements: list[dict] = [title_element(str(slots["title"]), tokens)]
 
-    box = {"x": 80, "y": 380, "width": 920, "height": 420}
+    spec = tokens["layouts"]["tokens"]
+    box = dict(spec["box"])
     n = len(items)
-    cols = n if n <= 3 else 2 if n <= 4 else 3 if n <= 6 else 4
+    # 每行放几列随画幅走（竖屏最多 4 列，横屏一行排开）。
+    columns = spec["columns"]
+    cols = columns[min(n, len(columns)) - 1]
     rows = math.ceil(n / cols)
-    chip_w = 240 if cols <= 3 else 212
-    chip_h = 100
     gap_x, gap_y = tokens["space"]["md"], tokens["space"]["chipGapY"]
+    pad = tokens["space"]["focusPad"]
+    # chip 超出轨道宽度时按剩余空间收窄；焦点描边比 chip 外扩 focusPad，
+    # 整排（含描边）也要落在安全区内。
+    box_center = box["x"] + box["width"] / 2
+    room = min(
+        box["width"],
+        2
+        * min(
+            box_center - pad - tokens["safeArea"]["left"],
+            tokens["canvas"]["width"] - tokens["safeArea"]["right"] - pad - box_center,
+        ),
+    )
+    chip_w = min(
+        spec["chipWidth"] if cols <= 3 else spec["denseChipWidth"],
+        math.floor((room - (cols - 1) * gap_x) / cols),
+    )
+    chip_h = spec["chipHeight"]
     grid_w = cols * chip_w + (cols - 1) * gap_x
     grid_h = rows * chip_h + (rows - 1) * gap_y
     start_x = box["x"] + (box["width"] - grid_w) / 2
@@ -698,7 +742,6 @@ def _token_attention(
             )
         )
 
-    pad = tokens["space"]["focusPad"]
     elements.append(
         _shape(
             "focus",
@@ -721,9 +764,9 @@ def _token_attention(
                 "note",
                 {
                     "x": body_x,
-                    "y": 880,
+                    "y": spec["note"]["y"],
                     "width": body_w,
-                    "height": 120,
+                    "height": spec["note"]["height"],
                     "text": str(note),
                     "fontSize": "body",
                     "align": "center",
@@ -747,13 +790,18 @@ def _token_attention(
 
 
 def materialize_layout(
-    layout: dict[str, Any], *, scene_title: str, style: dict[str, Any] | None = None
+    layout: dict[str, Any],
+    *,
+    scene_title: str,
+    style: dict[str, Any] | None = None,
+    canvas: dict[str, Any] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """把 layout 展开为 (elements, default_animations)。
 
     scene_title 只用于 hero_statement（没有标题槽位）；其余原型的标题取 slots.title。
+    几何随画幅走：给出场景画布时按它取安全区、分区与原型几何（竖屏 / 横屏）。
     """
-    tokens = resolve_tokens(style)
+    tokens = resolve_tokens(style, canvas)
     archetype = layout["archetype"]
     slots = layout.get("slots") or {}
     if archetype == "hero_statement":
@@ -811,8 +859,8 @@ def _apply_motion(animations: list[dict], tokens: dict[str, Any], motion: str) -
 
 
 def clamp_to_safe_area(scene: dict[str, Any]) -> dict[str, Any]:
-    """把越界元素推回主体安全区（渲染前的最后一道兜底）。"""
-    tokens = design_tokens()
+    """把越界元素推回主体安全区（渲染前的最后一道兜底）。安全区按场景自己的画幅取。"""
+    tokens = resolve_tokens(None, scene.get("canvas"))
     left, top = tokens["safeArea"]["left"], tokens["safeArea"]["top"]
     right = tokens["canvas"]["width"] - tokens["safeArea"]["right"]
     bottom = tokens["safeArea"]["bottom"]
@@ -912,7 +960,7 @@ def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
     """
     issues: list[SceneIssue] = []
     elements = scene.get("elements") or []
-    tokens = resolve_tokens(scene.get("style"))
+    tokens = resolve_tokens(scene.get("style"), scene.get("canvas"))
     background = resolve_color((scene.get("canvas") or {}).get("background", "background"), tokens)
     left, top = tokens["safeArea"]["left"], tokens["safeArea"]["top"]
     right = tokens["canvas"]["width"] - tokens["safeArea"]["right"]

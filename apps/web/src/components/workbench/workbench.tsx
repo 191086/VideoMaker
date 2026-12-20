@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  canvasOfFrame,
   expandLayout,
   mediaKeyOf,
   resizeElement as applyElementBox,
+  resolveTokens,
   translateElement,
   validateLayout,
   type ElementBox as ResizeBox,
@@ -268,6 +270,9 @@ export function Workbench({ projectId }: { projectId: string }) {
   useUndoShortcuts(history.undo, history.redo);
 
   const selectedShot = useMemo(() => shots.find((s) => s.id === selectedShotId) ?? shots[0] ?? null, [shots, selectedShotId]);
+  // 项目的画布由输出比例决定（竖屏 1080×1920、横屏 1920×1080）：新场景、插入素材与预览占位都按它来。
+  const projectRatio = project?.aspect_ratio;
+  const projectCanvas = useMemo(() => canvasOfFrame(DESIGN_TOKENS, projectRatio), [projectRatio]);
 
   const run = useCallback(
     async (label: string, task: () => Promise<void>) => {
@@ -341,8 +346,8 @@ export function Workbench({ projectId }: { projectId: string }) {
         scene_id: selectedShot.id,
         title: selectedShot.title,
         duration: selectedShot.duration,
-        // 背景跟随设计令牌，而不是写死的色值。
-        canvas: { width: 1080, height: 1920, background: "background" },
+        // 画布取项目的输出比例；背景跟随设计令牌，而不是写死的色值。
+        canvas: { ...projectCanvas, background: "background" },
         elements: [],
         animations: [],
         transition: { type: "none", duration: 0 },
@@ -371,7 +376,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         `切换布局：${LAYOUT_LABELS[layout.archetype] ?? layout.archetype}`,
       );
     },
-    [history, selectedShot],
+    [history, projectCanvas, selectedShot],
   );
 
   // 项目级样式预设：决定分镜使用哪一组设计令牌。影响后续生成的分镜场景；
@@ -549,7 +554,8 @@ export function Workbench({ projectId }: { projectId: string }) {
           boxes.push({ id: item.id, x: x as number, y: y as number, width: width as number, height: height as number });
         }
       }
-      const { element, placement } = assetElement(asset, { ...canvas, safeArea: DESIGN_TOKENS.safeArea }, boxes);
+      // 安全区随场景的画幅走（竖屏 / 横屏各有一套）。
+      const { element, placement } = assetElement(asset, { ...canvas, safeArea: resolveTokens(undefined, canvas).safeArea }, boxes);
       mutateScene(
         (scene: Scene) => ({ ...scene, elements: [...scene.elements, element] }),
         `插入素材：${asset.name}`,
@@ -971,6 +977,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         <section className="min-h-0">
           <ScenePlayer
             shot={selectedShot}
+            canvas={projectCanvas}
             selectedElementId={selectedElementId}
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
             onDragStartElement={setSelectedElementId}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import raw from "../../scene-dsl/tokens/design-tokens.json" with { type: "json" };
-import { fitTitle, measureEm } from "./text-metrics.ts";
+import { canvasFontSpec, fitTitle, flowFontSize, measureEm } from "./text-metrics.ts";
 import { createTokens } from "./tokens.ts";
 
 const tokens = createTokens(raw);
@@ -47,4 +47,28 @@ test("字符宽度估算与服务端 measure_em 一致：全角 1em、数学符�
   assert.equal(measureEm("a"), 0.55);
   assert.equal(measureEm(" "), 0.3);
   assert.equal(measureEm(""), 0);
+});
+
+test("canvas 度量用的 font 简写把字重写成数字：medium 关键字会被 canvas 拒绝，沿用上一次的字体", () => {
+  assert.equal(canvasFontSpec("normal", 40, tokens.font.sans), `400 40px ${tokens.font.sans}`);
+  assert.equal(canvasFontSpec("medium", 40, tokens.font.sans), `500 40px ${tokens.font.sans}`);
+  assert.equal(canvasFontSpec("bold", 88, tokens.font.sans), `700 88px ${tokens.font.sans}`);
+  // 三个字重得到的声明互不相同（否则度量缓存会串）。
+  assert.equal(new Set(["normal", "medium", "bold"].map((w) => canvasFontSpec(w as "normal", 40, "serif"))).size, 3);
+});
+
+test("流程图节点的字号整张图统一，按最长的一行算；竖屏的取值与改造前一致", () => {
+  const sizes = { nodeMin: tokens.type.nodeMin, callout: tokens.type.callout };
+  // 竖屏 pipeline（节点 680 宽）：带公式说明的节点不会比别的节点小一号，整张图都是 callout (34)。
+  const portrait = [
+    { width: 680, height: 120, label: "计算梯度\n∇J(θ)" },
+    { width: 680, height: 120, label: "更新参数\nθ ← θ − η∇J(θ)" },
+    { width: 680, height: 120, label: "判断收敛\n否则继续迭代" },
+  ];
+  assert.equal(flowFontSize(portrait, sizes), 34);
+  // 横屏 pipeline（节点 420 宽）：按总字数算，中间的节点只有 21px；按最长的一行算，三个节点同为 28.57px。
+  assert.equal(flowFontSize(portrait.map((node) => ({ ...node, width: 420 })), sizes), 420 / (14 * 1.05));
+  // 一行都放不进高度时（很矮的节点）按高度限制；再挤也不低于 nodeMin。
+  assert.equal(flowFontSize([{ width: 680, height: 60, label: "很短" }], sizes), 27);
+  assert.equal(flowFontSize([{ width: 40, height: 20, label: "特别长的一段文字" }], sizes), sizes.nodeMin);
 });

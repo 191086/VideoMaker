@@ -32,8 +32,19 @@ export const INPUT_KINDS: InputKindInfo[] = [
 /** 表达方式：与后端 TONES 一致。 */
 export const TONES = ["技术科普", "技术讲解", "实操教程", "深度解析"] as const;
 
-/** 渲染管线目前支持的输出比例（后端 SUPPORTED_RATIOS）；接上横屏之前只有竖屏。 */
-export const SUPPORTED_RATIOS: { value: string; label: string }[] = [{ value: "9:16", label: "9:16 竖屏" }];
+/**
+ * 渲染管线支持的输出比例（与后端 SUPPORTED_RATIOS 一致，来自设计令牌里登记的画幅）：
+ * 竖屏 9:16（1080×1920）、横屏 16:9（1920×1080）。platforms 是 PRD §5.8.1 的导出预设对应的平台。
+ */
+export const SUPPORTED_RATIOS: { value: string; label: string; size: string; platforms: string }[] = [
+  { value: "9:16", label: "9:16 竖屏", size: "1080 × 1920", platforms: "抖音 / 视频号 / 小红书" },
+  { value: "16:9", label: "16:9 横屏", size: "1920 × 1080", platforms: "哔哩哔哩" },
+];
+export const DEFAULT_ASPECT_RATIO = SUPPORTED_RATIOS[0].value;
+
+export function isSupportedRatio(value: string): boolean {
+  return SUPPORTED_RATIOS.some((ratio) => ratio.value === value);
+}
 
 export const BRIEF_FIELD_LABELS: Record<BriefField, string> = {
   topic: "技术主题",
@@ -54,7 +65,35 @@ export const ORIGIN_LABELS: Record<FieldOrigin, string> = {
 };
 
 export function emptyBrief(): Brief {
-  return { topic: "", audience: "", target_duration: 60, focus_points: [], tone: TONES[0], aspect_ratio: "9:16" };
+  return { topic: "", audience: "", target_duration: 60, focus_points: [], tone: TONES[0], aspect_ratio: DEFAULT_ASPECT_RATIO };
+}
+
+/**
+ * 新建项目的创作要求初值：空表单，加上工作区设置里的默认比例与默认时长。
+ * 这两项是用户在工作区选的，记为「你填写」：AI 提取不会把它们改成模型的缺省值；
+ * 不认识或不支持的取值（比如设置里存过 1:1）不预填，交给提取与缺省值处理。
+ */
+export function initialBrief(
+  defaults: { aspectRatio?: string | null; targetDuration?: string | null } | null | undefined,
+  topic = "",
+): { brief: Brief; origins: Origins } {
+  const brief = emptyBrief();
+  const origins = inferredOrigins();
+  defaults ??= {};
+  if (defaults.aspectRatio && isSupportedRatio(defaults.aspectRatio)) {
+    brief.aspect_ratio = defaults.aspectRatio;
+    origins.aspect_ratio = "explicit";
+  }
+  const duration = Number(defaults.targetDuration);
+  if (defaults.targetDuration && Number.isFinite(duration) && duration > 0) {
+    brief.target_duration = clampDuration(duration);
+    origins.target_duration = "explicit";
+  }
+  if (topic) {
+    brief.topic = topic;
+    origins.topic = "explicit";
+  }
+  return { brief, origins };
 }
 
 /** 所有字段都记为推断：刚开始提取时的状态。 */
@@ -85,7 +124,7 @@ export function sanitizeBrief(brief: Brief): Brief {
     target_duration: clampDuration(brief.target_duration),
     focus_points: brief.focus_points.map((item) => item.trim().slice(0, 120)).filter(Boolean).slice(0, MAX_FOCUS_POINTS),
     tone: (TONES as readonly string[]).includes(brief.tone) ? brief.tone : TONES[0],
-    aspect_ratio: SUPPORTED_RATIOS.some((ratio) => ratio.value === brief.aspect_ratio) ? brief.aspect_ratio : "9:16",
+    aspect_ratio: isSupportedRatio(brief.aspect_ratio) ? brief.aspect_ratio : DEFAULT_ASPECT_RATIO,
   };
 }
 

@@ -12,10 +12,9 @@ import {
   SUPPORTED_RATIOS,
   TONES,
   clampDuration,
-  emptyBrief,
   extractionInput,
-  inferredOrigins,
   mergeExtraction,
+  initialBrief,
   readFileAsText,
   sanitizeBrief,
   setBriefField,
@@ -29,6 +28,7 @@ import { StringListEditor } from "@/components/list-editor";
 import type { Template } from "./templates";
 import { Modal } from "./modal";
 import { Alert, Button, Field, Input, Select, Textarea } from "./ui";
+import { DEFAULT_SETTINGS, useSettings } from "@/lib/settings";
 
 export function CreateProjectDialog({
   template,
@@ -43,8 +43,20 @@ export function CreateProjectDialog({
   const [kind, setKind] = useState<InputKind>("topic");
   const [content, setContent] = useState("");
   const [name, setName] = useState(template?.name ?? "");
-  const [brief, setBrief] = useState<Brief>(() => (template ? { ...emptyBrief(), topic: template.name } : emptyBrief()));
-  const [origins, setOrigins] = useState<Origins>(() => (template ? { ...inferredOrigins(), topic: "explicit" } : inferredOrigins()));
+  const { settings } = useSettings();
+  // 工作区设置里的默认视频比例与默认时长预填新项目；提取与创建时仍可调整。
+  // 用户改过设置（与默认值不同）才算「你填写」；没改过的仍是系统缺省值，AI 提取可以按输入推断。
+  const [initial] = useState(() =>
+    initialBrief(
+      {
+        aspectRatio: settings.aspectRatio === DEFAULT_SETTINGS.aspectRatio ? null : settings.aspectRatio,
+        targetDuration: settings.targetDuration === DEFAULT_SETTINGS.targetDuration ? null : settings.targetDuration,
+      },
+      template?.name,
+    ),
+  );
+  const [brief, setBrief] = useState<Brief>(initial.brief);
+  const [origins, setOrigins] = useState<Origins>(initial.origins);
   // 主题类型下最近一次交给 AI 提取的那句原话：提取之后「技术主题」里是提取出的主题，建项目时仍以原话作为原始输入保存。
   const [topicSource, setTopicSource] = useState<string | null>(null);
   const [extracted, setExtracted] = useState(false);
@@ -293,10 +305,26 @@ export function CreateProjectDialog({
               </div>
               <div className="text-sm text-muted">
                 <BriefFieldLabel label={BRIEF_FIELD_LABELS.aspect_ratio} origin={originOf("aspect_ratio")} />
-                <p className="text-sm text-ink/80">
-                  {SUPPORTED_RATIOS[0].label}
-                  <span className="ml-1.5 text-xs text-muted/70">16:9 横屏暂未开放</span>
-                </p>
+                {/* 输出比例决定全片画布（安全区、分区与布局都按画幅排）：生成分镜场景之后不能再改，所以在建项目时选。 */}
+                <div role="radiogroup" aria-label={BRIEF_FIELD_LABELS.aspect_ratio} className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {SUPPORTED_RATIOS.map((ratio) => (
+                    <button
+                      key={ratio.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={brief.aspect_ratio === ratio.value}
+                      onClick={() => edit("aspect_ratio", ratio.value)}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 text-left transition-colors",
+                        brief.aspect_ratio === ratio.value ? "border-accent bg-selected" : "border-line hover:bg-hover",
+                      )}
+                    >
+                      <span className="block text-sm text-ink">{ratio.label}</span>
+                      <span className="block text-xs text-muted">{ratio.size}</span>
+                      <span className="block text-xs text-muted">适合 {ratio.platforms}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             </section>
 

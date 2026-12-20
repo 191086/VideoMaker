@@ -25,7 +25,6 @@ from pydantic import (
 from app.core.formula import latex_syntax_error, resolve_formula_format
 from app.core.tokens import (
     color_token_help,
-    design_tokens,
     is_color_value,
     is_type_token,
     type_token_help,
@@ -33,8 +32,6 @@ from app.core.tokens import (
 from app.schemas.issues import SceneIssue
 
 DSL_VERSION = "1.5"
-CANVAS_WIDTH = design_tokens()["canvas"]["width"]
-CANVAS_HEIGHT = design_tokens()["canvas"]["height"]
 
 Easing = Literal["linear", "ease_in", "ease_out", "ease_in_out"]
 FontWeight = Literal["normal", "medium", "bold"]
@@ -674,7 +671,11 @@ def validate_scene(data: Any, *, lint: bool = False) -> SceneValidation:
         )
         try:
             elements, default_animations = materialize_layout(
-                layout_dict, scene_title=scene.title, style=style_dict
+                layout_dict,
+                scene_title=scene.title,
+                style=style_dict,
+                # 原型几何随画幅走：按场景自己的画布取分区与安全区。
+                canvas=scene.canvas.model_dump(),
             )
         except (KeyError, TypeError, ValueError) as error:
             return SceneValidation(

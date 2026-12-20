@@ -55,11 +55,14 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 渲染代码只能消费令牌：`packages/animation` 的组件通过 `tokens` prop 取值（由 `SceneRenderer` 注入），字幕层同理；布局原型（`layouts.ts` 与 `layouts.py`）物化出的颜色与字号是令牌名，不是色值。`tokens.test.ts` 扫描源码，拒绝组件里出现硬编码色值与字号。
 - 配色在渲染时按 `scene.style` 解析，换配色即时作用于全片；字号缩放与动效强度在物化时烙入几何与动画时间，改这两项要靠 `POST /api/projects/{id}/apply-style` 重新物化。不要绕过这个分工。
 - 新增 / 调整令牌只改 JSON，TS、Python 与 LLM 目录（`catalog.token_reference()`）自动跟随；新增配色还需同步 `apps/api/app/schemas/scene.py` 的 `StylePalette`，`tests/unit/test_tokens.py` 守护两侧一致。
+- 画幅（竖屏 9:16 / 横屏 16:9，PRD §5.8.1）随画布走：顶层的 `canvas` / `safeArea` / `zones` / `layouts` 是默认竖屏，`frames["16:9"]` 是横屏的一整套。`createTokens(raw, style, canvas)`（TS）与 `resolve_tokens(style, canvas)`（Python）按画布尺寸匹配画幅后叠加。布局原型（五个原型 + Manim 版式）、字幕层的几何只从 `tokens.layouts` 读，不要在两侧写死坐标；新增画幅 = 在 `frames` 里加一组同构的键并补横屏 golden（`tests/unit/test_tokens.py`、`tokens.test.ts` 守护键一致）。服务端物化、lint 与安全区钳制都要把场景画布传进去（`materialize_layout(..., canvas=...)`、`clamp_to_safe_area` / `lint_layout` 自己读 `scene.canvas`）。
+- 给模型的画布、安全区与分区说明由 `catalog.frame_guide(canvas)` 生成，放在 payload 的 `frame_guide` 里；提示词里不要写死竖屏坐标。`Director.scene(canvas=...)` 带上项目画布（`_project_canvas`），`_normalize_scene` 按它强制场景画布；修改场景沿用场景自己的画布。
 
 ### 渲染与预览
 
 - web 预览与 Remotion 成片必须共用 `packages/animation` 的 `SceneRenderer` 与字幕层；不要在 `apps/web` 或 `apps/render` 内另写渲染逻辑。
 - 视频不画在 SVG 里：`SceneRenderer` 通过 `videoRenderer` 把 `video` 元素交给宿主（预览 `HtmlVideo`，成片 `OffthreadVideo`），画在 SVG 下方的视频层；位置换算只在 `packages/animation/src/video.ts`。`media://key` 的文件名规则（`mediaFileName`）TS 与 Python（`app/core/media.py`）必须一致，改一侧要同步另一侧。
+- 文本度量走 canvas `measureText`，font 简写统一经 `canvasFontSpec`（`packages/animation/src/text-metrics.ts`）生成：canvas 不认 `medium` 字重关键字，Chrome 会拒绝整条赋值并沿用上一次的字体，medium 字重的文字（字幕层）换行就会全错。不要在别处直接拼 `ctx.font`。
 - 渲染器只在 `VideoLayer`（位于时间轴 `VideoTimeContext.Provider` 之下）里调用，不要在 `SceneRenderer` 里直接调用：`HtmlVideo` 靠 context 读场景时间，hooks 落到 Provider 之上就会一直读到 0、视频永远停在第 0 帧。预览宿主要传 `playing`，视频在时间轴停住时精确停在对应帧、播放时自己走（偏差超过 0.12s 才校正）。
 - 分镜旁白修改后，旧配音与字幕自动失效，需重新配音；不要绕过该状态判断。
 - 分镜的结构操作（复制 `duplicate_shot`、拆分 `split_shot`、合并 `merge_shots`）都保留「第一个镜头」所在的那一行：它的场景、布局与版本历史不丢，其余各段是紧跟其后的新镜头（场景待生成）；版本来源记 `duplicate` / `split` / `merge`，新增来源要同步 `VERSION_SOURCE_LABELS`。拆分只是把旁白重新分段（各段拼接必须等于原旁白，忽略空白），切句与归段的纯逻辑在 `apps/web/src/lib/shots.ts`。合并只能是相邻的镜头。

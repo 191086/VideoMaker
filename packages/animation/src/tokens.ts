@@ -32,6 +32,10 @@ export interface DesignTokens {
   canvas: { width: number; height: number };
   safeArea: { left: number; right: number; top: number; bottom: number };
   zones: RawTokens["zones"];
+  /** 当前画幅（frames 的键）；顶层那一组竖屏令牌对应的画幅由画布尺寸约分得到。 */
+  frame: string;
+  /** 当前画幅下布局原型的几何。 */
+  layouts: RawTokens["layouts"];
   /** 已按配色合并的颜色令牌；元素里的令牌名在这里查表得到色值。 */
   color: Record<ColorTokenName, string>;
   font: RawTokens["font"];
@@ -57,9 +61,41 @@ const DEFAULT_PALETTE: StylePalette = "emerald";
 
 const has = (object: object, key: string) => Object.prototype.hasOwnProperty.call(object, key);
 
-/** 由原始令牌与场景的样式预设得到可用令牌；缺省或非法的预设回退到默认值。 */
-export function createTokens(raw: RawTokens, style?: StylePreset): DesignTokens {
+/** 画布对应的画幅名：尺寸与 frames 里某个画幅的画布一致时用它，否则为 null（顶层的默认画幅）。 */
+export function frameOfCanvas(raw: RawTokens, canvas?: { width: number; height: number }): string | null {
+  if (!canvas) return null;
+  const frames = raw.frames as Record<string, { canvas: RawTokens["canvas"] }>;
+  return (
+    Object.keys(frames).find((name) => {
+      const frame = frames[name];
+      return frame !== undefined && frame.canvas.width === canvas.width && frame.canvas.height === canvas.height;
+    }) ?? null
+  );
+}
+
+/** 画幅名 → 画布；没登记的画幅（或没给）取顶层默认画布。 */
+export function canvasOfFrame(raw: RawTokens, frame?: string | null): RawTokens["canvas"] {
+  const named = frame
+    ? (raw.frames as Record<string, { canvas: RawTokens["canvas"] } | undefined>)[frame]
+    : undefined;
+  return named?.canvas ?? raw.canvas;
+}
+
+/** 默认画幅的名字：由顶层画布尺寸约分得到（1080×1920 → "9:16"）。 */
+export function defaultFrameName(raw: RawTokens): string {
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const divisor = gcd(raw.canvas.width, raw.canvas.height);
+  return `${raw.canvas.width / divisor}:${raw.canvas.height / divisor}`;
+}
+
+/**
+ * 由原始令牌与场景的样式预设得到可用令牌；缺省或非法的预设回退到默认值。
+ * 给出画布时按画幅切换画布、安全区、分区与布局原型的几何（与 Python 的 resolve_tokens 等价）。
+ */
+export function createTokens(raw: RawTokens, style?: StylePreset, canvas?: { width: number; height: number }): DesignTokens {
   const palette: StylePalette = style?.palette && has(raw.palettes, style.palette) ? style.palette : DEFAULT_PALETTE;
+  const frame = frameOfCanvas(raw, canvas);
+  const frameTokens = frame ? (raw.frames as unknown as Record<string, Partial<RawTokens>>)[frame] : undefined;
   const requested = style?.fontScale;
   const fontScale = typeof requested === "number" && Number.isFinite(requested) && requested > 0 ? requested : 1;
 
@@ -77,9 +113,11 @@ export function createTokens(raw: RawTokens, style?: StylePreset): DesignTokens 
   return {
     palette,
     fontScale,
-    canvas: raw.canvas,
-    safeArea: raw.safeArea,
-    zones: raw.zones,
+    canvas: frameTokens?.canvas ?? raw.canvas,
+    safeArea: frameTokens?.safeArea ?? raw.safeArea,
+    zones: frameTokens?.zones ?? raw.zones,
+    frame: frame ?? defaultFrameName(raw),
+    layouts: frameTokens?.layouts ?? raw.layouts,
     color,
     font: raw.font,
     typeBase,

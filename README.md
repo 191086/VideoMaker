@@ -118,7 +118,7 @@ Project ──1:N── RenderJob（导出任务；分镜片段按内容哈希�
 
 **旁白对齐**：edge-tts 以 `WordBoundary` 合成，词级时间戳写入 `Shot.narration_cues`；字幕按真实语音边界聚合，动画可用 `at: "word:梯度"`（可带 `+0.3` 偏移）把窗口锚定到真实语音时间。
 
-**视觉回归**：`pnpm --filter @videomaker/render visual` 渲染 20 个 golden scene（布局原型 + 长标题适配 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色 + KaTeX 公式 + 视频层叠加 + 图片素材 + 折线图 + 图片标注 + 张量叠层）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败；`visual:update` 更新 baseline。
+**视觉回归**：`pnpm --filter @videomaker/render visual` 渲染 26 个 golden scene（布局原型 + 长标题适配 + 绝对坐标 + 文本溢出 + 令牌驱动的非默认配色 + KaTeX 公式 + 视频层叠加 + 图片素材 + 折线图 + 图片标注 + 张量叠层 + 字幕层 + 横屏 16:9 版式）并与 baseline 做 pixelmatch 对比，差异像素 > 0.1% 即失败；`visual:update` 更新 baseline。
 
 可用元素：`text` `formula` `bounding_box` `shape` `arrow` `coordinate_system` `function_curve` `flowchart` `bar_chart` `line_chart` `matrix` `image` `video`；动画：`move` `scale` `fade_in` `fade_out` `highlight` `draw` `text_change`。
 

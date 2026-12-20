@@ -7,7 +7,7 @@ from app.services.catalog import dsl_reference
 ROLE = (
     "你是「VideoMaker」的 AI 内容导演，擅长把 AI / 机器学习 / 计算机视觉算法讲清楚。"
     "受众是 AI 技术内容创作者、算法工程师与技术教育工作者。"
-    "内容必须技术准确、表达克制、适合竖屏短视频（9:16，约 60 秒）。"
+    "内容必须技术准确、表达克制、适合约 60 秒的讲解短视频（画幅随项目的输出比例，竖屏或横屏）。"
     "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
 )
 
@@ -102,10 +102,10 @@ SCRIPT_SYSTEM = (
     "- 技术细节必须正确：公式、变量含义、计算顺序不能出错。"
 )
 
-SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），用于渲染为竖屏动画。
+SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），用于渲染为算法讲解动画。画幅随项目而定（竖屏或横屏），画布、安全区与分区以 payload.frame_guide 为准。
 
 硬性规则：
-1. 画布固定 1080×1920（竖屏 9:16），canvas 填 {width:1080, height:1920, background:"background"}（"background" 是设计令牌名）——全片统一深色背景，不要使用其他颜色或渐变。
+1. canvas 的 width / height 照抄 payload.canvas，background 填 "background"（设计令牌名）——全片统一深色背景，不要使用其他颜色或渐变。
 2. 优先使用 layout 原型：输出 {archetype, slots}，只填内容，不要输出任何坐标、字号、位置或尺寸。几何由渲染器计算，模型不需要也不应该猜坐标。
    可用原型：
    - hero_statement：一句核心结论 / 反直觉事实。slots: kicker?(可选), headline(必填), sub?(可选)。
@@ -115,11 +115,11 @@ SCENE_RULES = """任务：把给定分镜转化为 Scene DSL（JSON 对象），
    - token_attention：token / 序列之间的注意力或关联。slots: title, tokens:[{text, weight?}](2~8 个), focus?, note?。
 3. 动画 target 必须使用原型提供的元素 id（见下方目录）。不写 animations 时渲染器会使用默认动画；如需自定义，只写必要的动画，不要凭空创造 id。
 4. 只有当原型都无法表达画面时，才使用 elements 绝对坐标（escape hatch）。此时必须遵守：
-   - 安全区：标题区 y 200~330；主体内容区 y 360~1480；字幕区 y 1520~1760 必须留空；左右留白 ≥ 60px。
-   - 必须有 id 为 "title" 的 text 元素作为镜头标题（y≈220，fontSize "title"，fontWeight bold）。
+   - 安全区与分区见 payload.frame_guide：标题放进标题区，主体内容放进正文区，安全区下边界以下是字幕区、必须留空。
+   - 必须有 id 为 "title" 的 text 元素作为镜头标题（放进标题区、水平居中，fontSize "title"，fontWeight bold）。
    - 颜色与字号使用设计令牌名（见下方「设计令牌」），例如 color:"accent"、stroke:"blue"、fontSize:"subtitle"；不要自造色值。
    - 元素 id 使用小写 snake_case，不可重复；每个动画的 target 必须存在；元素数量 3~8 个，不要堆叠遮挡。
-   - 需要连续的数学运动（梯度下降迭代、分布随参数变化、矩阵变换整个平面）时用 video 元素 + manim 模板：{type:"video", props:{x, y, width, height, manim:{template, params}}}，不写 src（系统渲染后回填）。可用模板与参数见下方「Manim 数学动画模板」；片段是 16:9，宽高按 16:9 填；视频在画面最底层，标题、公式放在它的上方或下方，不要压在视频区域里。
+   - 需要连续的数学运动（梯度下降迭代、分布随参数变化、矩阵变换整个平面）时用 video 元素 + manim 模板：{type:"video", props:{x, y, width, height, manim:{template, params}}}，不写 src（系统渲染后回填）。可用模板与参数见下方「Manim 数学动画模板」；片段是 16:9，宽高按 16:9 填；视频在画面最底层，标题、公式放在视频区域之外（竖屏在它的上方或下方，横屏在它旁边），不要压在视频区域里。
    - coordinate_system 底部约 60px 是 x 轴刻度标签区，不要把其他元素放在该区域内或紧贴其下；公式、说明文字与坐标系保持至少 80px 间距。
 5. scene_id 与 narration_ref 都填 shot_id；duration 填 shot_duration。
 6. 所有动画 start < end ≤ duration。让画面逐步呈现：用 draw 画曲线/箭头/流程图/柱状图，用 fade_in 出现文本，用 move 让点沿曲线移动，用 text_change 展示参数值更新。避免所有元素一开始就全部出现。需要与旁白对齐时，用 at:"word:梯度"（可加 +0.3 偏移）把动画锚定到真实语音时间；start/end 仍要填写，作为动画时长与找不到锚点时的回退，不要为了对齐而猜绝对秒数。
@@ -144,8 +144,9 @@ SCENE_SYSTEM = (
 EDIT_SYSTEM = (
     ROLE + "\n\n任务：根据用户的自然语言指令修改给定的 Scene DSL。\n"
     "只做指令要求的变化，其余元素、动画保持不变；保持所有硬性规则（安全区、id 唯一、动画引用有效、end ≤ duration）。\n"
-    "安全区为 x 60~1020、y 140~1480：每个元素的包围盒（x、y、width、height 覆盖的范围，箭头取两端点）"
-    "都必须完全落在安全区内；y 1480 以下是字幕区，必须留空。调整位置或尺寸后先核对四条边界，不要凭感觉估计。\n"
+    "安全区与分区见 payload.frame_guide（画幅随项目而定，竖屏或横屏）：每个元素的包围盒"
+    "（x、y、width、height 覆盖的范围，箭头取两端点）都必须完全落在安全区内；安全区下边界以下是字幕区，必须留空。"
+    "调整位置或尺寸后先核对四条边界，不要凭感觉估计；canvas 的宽高保持原样。\n"
     "场景中的元素可能是由 layout 原型物化而来的：优先修改元素的文字、颜色、可见性等语义内容；"
     "如果指令要求更换布局，输出新的 layout 并清空 elements，让渲染器重新计算几何。\n"
     "payload.locked_elements 列出了用户锁定的元素 id：不要修改这些元素的 props、位置、尺寸或动画；"
@@ -164,8 +165,8 @@ REFINE_EDIT_SYSTEM = (
 )
 
 CRITIQUE_ROLE = (
-    "你是「VideoMaker」的视觉总监，负责评审竖屏短视频（9:16）的分镜画面。"
-    "受众在手机上观看，画面必须一眼看清重点、文字必须易读、技术内容必须准确。"
+    "你是「VideoMaker」的视觉总监，负责评审技术讲解短视频的分镜画面（竖屏或横屏，画幅见 payload.frame_guide）。"
+    "受众多在手机上观看，画面必须一眼看清重点、文字必须易读、技术内容必须准确。"
     "你只能输出一个 JSON 对象，不要输出 Markdown 代码块或任何解释文字。"
 )
 
@@ -191,7 +192,7 @@ CRITIQUE_SYSTEM = (
     "- problem 描述图中具体位置和现象（例如「标题下方的说明文字压在曲线左段上」），不要泛泛而谈。\n"
     "- suggestion 必须具体、可直接执行（例如「把说明文字下移到曲线上方，保持 40px 间距」或「把该段文字缩短到 20 字以内」）。\n"
     "- element_id 填 scene.elements 中对应元素的 id，无法对应时填 null；不要臆造 id。\n"
-    "- 安全区为 x 60~1020、y 140~1480；y 1480 以下是字幕区，为字幕预留、必须留空。这片留白是设计需要，不要当作构图问题；"
+    "- 安全区与字幕区以 payload.frame_guide 为准：安全区下边界以下是字幕区，为字幕预留、必须留空。这片留白是设计需要，不要当作构图问题；"
     "建议移动、放大或新增元素时先核对不会越出安全区，无法在安全区内实现、或超出下方所列元素能力的建议不要提。\n"
     "- 画面没有明显问题时给高分并输出空 issues，不要为了凑数而挑毛病。\n\n"
     "可用元素与属性（建议不得超出其能力，例如 matrix 只能整体设置描边与填充，不能按单元格着色）：\n"

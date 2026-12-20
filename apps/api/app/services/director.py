@@ -15,14 +15,10 @@ from typing import get_args
 from app.core.brief import normalize_brief, source_excerpt
 from app.core.config import get_settings
 from app.core.plan import PLAN_SECTION_LABELS, PLAN_SECTIONS, normalize_plan
-from app.schemas.scene import (
-    CANVAS_HEIGHT,
-    CANVAS_WIDTH,
-    SceneIssue,
-    TransitionType,
-    validate_scene,
-)
+from app.core.tokens import design_tokens
+from app.schemas.scene import SceneIssue, TransitionType, validate_scene
 from app.services import prompts
+from app.services.catalog import frame_guide
 from app.services.llm import LLMClient, LLMParseError
 
 logger = logging.getLogger(__name__)
@@ -140,6 +136,16 @@ def _refine_instruction(critique: Critique) -> str:
     return "\n".join(lines)
 
 
+def scene_canvas(canvas: dict | None) -> dict:
+    """场景的画布：尺寸取项目的输出比例（没给时是默认的竖屏），背景统一用令牌 background。"""
+    width = int((canvas or {}).get("width") or 0)
+    height = int((canvas or {}).get("height") or 0)
+    if width <= 0 or height <= 0:
+        default = design_tokens()["canvas"]
+        width, height = default["width"], default["height"]
+    return {"width": width, "height": height, "background": "background"}
+
+
 def _normalize_scene(
     raw: dict,
     *,
@@ -147,19 +153,16 @@ def _normalize_scene(
     shot_title: str,
     duration: float,
     style: dict | None = None,
+    canvas: dict | None = None,
 ) -> dict:
-    """强制场景的画布、时长与引用字段与分镜一致。"""
+    """强制场景的画布、时长与引用字段与分镜一致。画布取项目的输出比例（竖屏 / 横屏）。"""
     scene = dict(raw)
     if style is not None:
         scene["style"] = style
     scene["scene_id"] = shot_id
     scene["narration_ref"] = shot_id
     scene["title"] = str(scene.get("title") or shot_title)
-    canvas = dict(scene.get("canvas") or {})
-    canvas["width"] = CANVAS_WIDTH
-    canvas["height"] = CANVAS_HEIGHT
-    canvas.setdefault("background", "background")
-    scene["canvas"] = canvas
+    scene["canvas"] = scene_canvas(canvas)
 
     max_end = max(
         (float(a.get("end", 0)) for a in scene.get("animations", []) if isinstance(a, dict)),
@@ -345,7 +348,9 @@ class Director:
         key_message: str | None = None,
         components: list[str] | None = None,
         style: dict | None = None,
+        canvas: dict | None = None,
     ) -> SceneGenResult:
+        """生成分镜场景。canvas 是项目的画布（输出比例），决定安全区、分区与布局原型的几何。"""
         shot = {
             "id": shot_id,
             "title": shot_title,
@@ -364,6 +369,8 @@ class Director:
             "index": index,
             "total": total,
             "topic": topic,
+            "canvas": scene_canvas(canvas),
+            "frame_guide": frame_guide(canvas),
         }
         return await self._generate_with_repair(
             task="scene",
@@ -371,6 +378,7 @@ class Director:
             payload=payload,
             shot=shot,
             style=style,
+            canvas=canvas,
         )
 
     async def edit_scene(
@@ -385,6 +393,8 @@ class Director:
         images: Sequence[bytes] | None = None,
         system: str = prompts.EDIT_SYSTEM,
     ) -> SceneGenResult:
+        # 修改不改画幅：画布沿用场景自己的，安全区与分区说明按它生成。
+        canvas = scene.get("canvas") or None
         shot = {"id": shot_id, "title": shot_title, "duration": duration}
         payload = {
             "scene": scene,
@@ -392,6 +402,7 @@ class Director:
             "shot_id": shot_id,
             "shot_duration": duration,
             "locked_elements": locked_elements or [],
+            "frame_guide": frame_guide(canvas),
         }
         return await self._generate_with_repair(
             task="edit",
@@ -400,6 +411,7 @@ class Director:
             shot=shot,
             style=scene.get("style"),
             images=images,
+            canvas=canvas,
         )
 
     async def critique_scene(
@@ -426,6 +438,7 @@ class Director:
             "frames": [
                 {"index": i, "time": round(frame.time, 2)} for i, frame in enumerate(frames)
             ],
+            "frame_guide": frame_guide(scene.get("canvas") or None),
         }
         data = await self.llm.complete_json(
             task="critique",
@@ -569,6 +582,7 @@ class Director:
         shot: dict,
         style: dict | None = None,
         images: Sequence[bytes] | None = None,
+        canvas: dict | None = None,
     ) -> SceneGenResult:
         max_attempts = max(1, self.settings.llm_max_repair_attempts)
         last_issues: list[SceneIssue] = []
@@ -582,6 +596,7 @@ class Director:
                 shot_title=shot["title"],
                 duration=shot["duration"],
                 style=style,
+                canvas=canvas,
             )
             validation = validate_scene(candidate, lint=True)
             if validation.success and validation.scene is not None:

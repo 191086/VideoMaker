@@ -36,6 +36,15 @@ const title = (text) => ({
 /** 令牌驱动的场景：画布背景也用令牌名，渲染时按 style 配色解析。 */
 const tokenCanvas = { ...canvas, background: "background" };
 
+/**
+ * 横屏画幅（PRD §5.8.1）：画布 1920×1080，安全区、分区与布局原型的几何取自令牌 frames["16:9"]。
+ * 竖屏的顶层令牌是默认画幅，场景只要换画布就按横屏排。
+ */
+const wideCanvas = { width: 1920, height: 1080, background: "background" };
+const wide = (name, extra) => ({ ...base(name, extra), canvas: wideCanvas });
+/** 横屏的标题：放进标题区（x 96~1824、y 56~160），单行时垂直居中。 */
+const wideTitle = (text) => ({ ...title(text), props: { ...title(text).props, x: 96, y: 63, width: 1728 } });
+
 export const scenes = [
   {
     name: "hero_full",
@@ -651,6 +660,135 @@ export const scenes = [
         { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
         { type: "draw", target: "tensor", start: 0.4, end: 2.2, easing: "ease_out" },
         { type: "fade_in", target: "caption", start: 2, end: 2.6, easing: "ease_out" },
+      ],
+    }),
+  },
+  {
+    // 字幕层（竖屏）：块的宽度与落点取自令牌 layouts.subtitle，避开底部的平台 UI 遮挡区；长句自动折行。
+    name: "subtitle_portrait",
+    frame: 150,
+    subtitles: [{ start: 0, end: 8, text: "每一步都沿着负梯度方向更新参数，直到损失不再明显下降" }],
+    scene: base("subtitle_portrait", {
+      elements: [],
+      layout: {
+        archetype: "hero_statement",
+        slots: { kicker: "核心结论", headline: "梯度下降的本质，是沿损失曲面往低处走" },
+      },
+      animations: [],
+    }),
+  },
+  {
+    // 横屏 hero：标题区在顶部、核心结论居中；字幕贴近底边，块宽比竖屏窄（不与画面同宽）。
+    name: "landscape_hero",
+    frame: 150,
+    subtitles: [{ start: 0, end: 8, text: "每一步都沿着负梯度方向更新参数，直到损失不再明显下降" }],
+    scene: wide("landscape_hero", {
+      elements: [],
+      layout: {
+        archetype: "hero_statement",
+        slots: {
+          kicker: "核心结论",
+          headline: "梯度下降的本质，是沿损失曲面往低处走",
+          sub: "每一步都沿着负梯度方向更新参数，直到损失不再明显下降。",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    // 横屏的曲线注释：图表占左侧，公式与说明排在右侧（竖屏里它们在图表下方）。
+    name: "landscape_curve",
+    frame: 150,
+    scene: wide("landscape_curve", {
+      elements: [],
+      layout: {
+        archetype: "curve_annotation",
+        slots: {
+          title: "为什么你的 loss 降不下去",
+          chart: { points: curvePoints, xMin: -5, xMax: 5, yMin: 0, yMax: 16, xLabel: "θ", yLabel: "J(θ)" },
+          annotation: { at: { x: 0, y: 0.4 }, text: "卡住了？" },
+          formula: "\\theta \\leftarrow \\theta - \\eta \\,\\nabla J(\\theta)",
+          caption: "学习率太大，会在谷底来回震荡",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    // 横屏的流程图从左到右排开（竖屏是自上而下），节点等高、横向铺满轨道。
+    name: "landscape_pipeline",
+    frame: 150,
+    scene: wide("landscape_pipeline", {
+      elements: [],
+      layout: {
+        archetype: "pipeline",
+        slots: {
+          title: "迭代流程",
+          steps: [
+            { label: "计算梯度", detail: "∇J(θ)" },
+            { label: "更新参数", detail: "θ ← θ − η∇J(θ)" },
+            { label: "判断收敛", detail: "否则继续迭代" },
+          ],
+          note: "每一轮都重复同样的三步，直到损失不再明显下降。",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    // 横屏 8 个 token 一行排开：chip 按剩余空间收窄，焦点描边贴着安全区左边界而不越出。
+    name: "landscape_tokens",
+    frame: 150,
+    scene: wide("landscape_tokens", {
+      elements: [],
+      layout: {
+        archetype: "token_attention",
+        slots: {
+          title: "注意力权重",
+          tokens: [
+            { text: "梯度", weight: 0.9 },
+            { text: "学习率", weight: 0.7 },
+            { text: "损失", weight: 0.5 },
+            { text: "参数", weight: 0.4 },
+            { text: "动量", weight: 0.6 },
+            { text: "正则", weight: 0.3 },
+            { text: "批次", weight: 0.5 },
+            { text: "epoch", weight: 0.2 },
+          ],
+          focus: 0,
+          note: "注意力权重决定每个 token 对更新方向的贡献。",
+        },
+      },
+      animations: [],
+    }),
+  },
+  {
+    // 横屏的 Manim 片段版式（Mock 导演生成的样子）：16:9 的视频在左，标题在上方，公式与说明在右侧。
+    name: "landscape_video",
+    frame: 45,
+    scene: wide("landscape_video", {
+      elements: [
+        {
+          id: "clip",
+          type: "video",
+          props: { x: 96, y: 180, width: 1152, height: 648, src: "media://fixtures/test.mp4", fit: "contain", radius: 8 },
+        },
+        wideTitle("梯度下降的迭代过程"),
+        {
+          id: "formula",
+          type: "formula",
+          props: { x: 1320, y: 380, width: 504, height: 110, text: "\\theta_{t+1} = \\theta_t - \\eta\\,\\nabla J(\\theta_t)", fontSize: "formula", align: "center", valign: "middle" },
+        },
+        {
+          id: "caption",
+          type: "text",
+          props: { x: 1320, y: 520, width: 504, height: 130, text: "每一步都沿着负梯度方向更新参数", fontSize: "body", align: "center", valign: "middle", color: "muted" },
+        },
+      ],
+      animations: [
+        { type: "fade_in", target: "title", start: 0, end: 0.4, easing: "ease_out" },
+        { type: "fade_in", target: "formula", start: 0.2, end: 0.8, easing: "ease_out" },
+        { type: "fade_in", target: "caption", start: 0.4, end: 1, easing: "ease_out" },
       ],
     }),
   },

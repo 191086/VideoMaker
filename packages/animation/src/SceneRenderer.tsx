@@ -127,7 +127,12 @@ export function SceneRenderer({
   resolveMediaSrc,
 }: SceneRendererProps) {
   // 令牌只在场景或样式预设变化时解析一次，与播放时间无关。
-  const tokens = useMemo(() => resolveTokens(scene.style), [scene.style]);
+  // 画布决定画幅：安全区、分区与布局原型的几何跟着切换（竖屏 9:16 / 横屏 16:9）。
+  const { width: canvasWidth, height: canvasHeight } = scene.canvas;
+  const tokens = useMemo(
+    () => resolveTokens(scene.style, { width: canvasWidth, height: canvasHeight }),
+    [scene.style, canvasWidth, canvasHeight],
+  );
   // 渲染前归一化：layout 展开 + 安全区钳制 + 令牌引用解析 + 媒体地址解析。服务端通常已物化，这里主要处理
   // 直接渲染 layout-only 场景的情况，并兜底修正历史绝对坐标场景。
   const effectiveScene = useMemo(

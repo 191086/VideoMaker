@@ -12,7 +12,7 @@ import shutil
 import uuid
 from pathlib import Path
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import selectinload
 
 from app.core.assets import asset_key, thumb_key_for
@@ -36,8 +36,6 @@ from app.schemas.api import (
     ShotUpdate,
 )
 from app.schemas.scene import (
-    CANVAS_HEIGHT,
-    CANVAS_WIDTH,
     SceneIssue,
     SceneValidation,
     validate_layout,
@@ -46,7 +44,13 @@ from app.schemas.scene import (
 from app.services import manim as manim_service
 from app.services import render as render_service
 from app.services import tts as tts_service
-from app.services.director import CRITIQUE_FRAME_RATIOS, Director, RefineResult, StillFrame
+from app.services.director import (
+    CRITIQUE_FRAME_RATIOS,
+    Director,
+    RefineResult,
+    StillFrame,
+    scene_canvas,
+)
 from app.services.layouts import materialize_layout
 from app.services.llm import get_llm
 from app.services.storage import get_storage
@@ -338,6 +342,19 @@ async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
         changes["plan"] = normalize_plan(changes["plan"])
     # 创作要求：主题 / 受众同步到列上，其余与来源一起存进 brief。
     if changes.get("brief") is not None:
+        # 输出比例决定全片画布（安全区、分区与布局原型都按画幅排版）：已经有生成好的场景后不能再改，
+        # 否则新旧场景的画布对不上、也无法拼成一条视频。
+        requested = normalize_brief(changes["brief"])[0]["aspect_ratio"]
+        if requested != project.aspect_ratio:
+            rendered = await db.scalar(
+                select(func.count())
+                .select_from(Shot)
+                .where(Shot.project_id == project.id, Shot.scene.isnot(None))
+            )
+            if rendered:
+                raise ValueError(
+                    f"已有生成好的分镜，输出比例不能改成 {requested}；要换画幅请新建项目"
+                )
         _write_brief(project, changes["brief"], changes.get("origins"))
     for key in ("brief", "origins"):
         changes.pop(key, None)
@@ -375,10 +392,7 @@ async def apply_style_preset(db, project_id: str) -> Project:
         base.setdefault("scene_id", shot.id)
         base.setdefault("title", shot.title)
         base.setdefault("duration", shot.duration)
-        base.setdefault(
-            "canvas",
-            {"width": CANVAS_WIDTH, "height": CANVAS_HEIGHT, "background": "background"},
-        )
+        base.setdefault("canvas", scene_canvas(_project_canvas(project)))
         base["style"] = project.style_preset
         if shot.layout:
             try:
@@ -386,6 +400,8 @@ async def apply_style_preset(db, project_id: str) -> Project:
                     shot.layout,
                     scene_title=str(base.get("title") or shot.title),
                     style=project.style_preset,
+                    # 重新物化沿用场景自己的画布：横屏项目按横屏的几何排。
+                    canvas=base.get("canvas") or _project_canvas(project),
                 )
             except (KeyError, TypeError, ValueError) as error:
                 logger.warning("分镜 %s 应用样式失败：%s", shot.id, error)
@@ -666,6 +682,12 @@ async def generate_script(db, project_id: str) -> Project:
     return project
 
 
+def _project_canvas(project: Project) -> dict:
+    """项目的画布（由创作要求里的输出比例决定）：全片每个场景都用它。"""
+    settings = project.settings or {}
+    return {"width": settings.get("width"), "height": settings.get("height")}
+
+
 def _scene_payload(project: Project, shot: Shot, *, index: int, total: int) -> dict:
     """生成一个镜头的场景时交给导演的信息：脚本字段，以及它在全片里的位置。"""
     return dict(
@@ -680,6 +702,7 @@ def _scene_payload(project: Project, shot: Shot, *, index: int, total: int) -> d
         total=total,
         topic=project.topic,
         style=project.style_preset,
+        canvas=_project_canvas(project),
     )
 
 

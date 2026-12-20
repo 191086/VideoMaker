@@ -96,7 +96,8 @@ async def _export(db, job) -> tuple[str, Path]:
     await db.commit()
 
     final_local = render_service.renders_root() / "projects" / project.id / f"{job.id}.mp4"
-    canvas = scenes[0].get("canvas") or {}
+    # 画布随项目的输出比例走（竖屏 1080×1920、横屏 1920×1080）：场景里都带着，取第一个即可。
+    canvas = scenes[0].get("canvas") or project.settings or {}
     render_service.concat_videos(
         segments,
         final_local,

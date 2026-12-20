@@ -71,12 +71,50 @@ def _js_round(value: float) -> int:
     return math.floor(value + 0.5)
 
 
-def resolve_tokens(style: dict[str, Any] | None) -> dict[str, Any]:
+def default_frame_name() -> str:
+    """顶层令牌对应的画幅名：由默认画布的尺寸约分得到（1080×1920 → "9:16"）。"""
+    width = int(design_tokens()["canvas"]["width"])
+    height = int(design_tokens()["canvas"]["height"])
+    divisor = math.gcd(width, height)
+    return f"{width // divisor}:{height // divisor}"
+
+
+def frame_of_canvas(canvas: dict[str, Any] | None) -> str | None:
+    """画布对应的画幅名：尺寸与 frames 里某个画幅一致时用它，否则为 None（默认画幅）。"""
+    if not canvas:
+        return None
+    for name, frame in design_tokens()["frames"].items():
+        size = frame["canvas"]
+        if size["width"] == canvas.get("width") and size["height"] == canvas.get("height"):
+            return name
+    return None
+
+
+def frame_names() -> list[str]:
+    """全部可用的输出比例（画幅），默认画幅在前。"""
+    return [default_frame_name(), *design_tokens()["frames"]]
+
+
+def canvas_sizes() -> dict[str, tuple[int, int]]:
+    """输出比例 → 画布像素，顺序同 frame_names()。"""
+    raw = design_tokens()
+    sizes = {default_frame_name(): (raw["canvas"]["width"], raw["canvas"]["height"])}
+    for name, frame in raw["frames"].items():
+        sizes[name] = (frame["canvas"]["width"], frame["canvas"]["height"])
+    return sizes
+
+
+def resolve_tokens(
+    style: dict[str, Any] | None, canvas: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """按场景的样式预设解析令牌（与 TS 的 createTokens 等价）。
 
     返回平铺的字典：color 已按配色合并，type 已按字号缩放换算，typeBase 是未缩放字阶。
+    给出画布时按画幅切换画布、安全区、分区与布局原型的几何（frame 是画幅名）。
     """
     raw = design_tokens()
+    frame = frame_of_canvas(canvas)
+    frame_tokens = raw["frames"][frame] if frame else None
     palettes: dict[str, Any] = raw["palettes"]
     palette = style.get("palette") if style else None
     if palette not in palettes:
@@ -109,9 +147,11 @@ def resolve_tokens(style: dict[str, Any] | None) -> dict[str, Any]:
         "stagger": raw["stagger"],
         "density": raw["density"],
         "motion": raw["motion"],
-        "canvas": raw["canvas"],
-        "safeArea": raw["safeArea"],
-        "zones": raw["zones"],
+        "canvas": frame_tokens["canvas"] if frame_tokens else raw["canvas"],
+        "safeArea": frame_tokens["safeArea"] if frame_tokens else raw["safeArea"],
+        "zones": frame_tokens["zones"] if frame_tokens else raw["zones"],
+        "frame": frame or default_frame_name(),
+        "layouts": frame_tokens["layouts"] if frame_tokens else raw["layouts"],
     }
 
 
