@@ -94,3 +94,23 @@ def test_mix_plan_rejects_empty_segments_and_missing_music() -> None:
     plan = mix_plan({"key": "k", "trimStart": 20, "trimEnd": 20}, total=60, source_duration=30)
     assert (plan.trim_start, plan.trim_end) == (20.0, 20.5)
     assert mix_plan({"key": "k"}, total=0, source_duration=30) is None
+
+
+def test_mix_plan_clamps_trim_end_to_source_duration() -> None:
+    """trimEnd 超出素材时长时钳回素材末尾（回归：段长按虚构终点算，循环次数铺不满）。
+
+    素材 10s、裁 2~99：实际可用段是 2~10（8s）；片长 30 → 循环 ceil(30/8)-1 = 3。
+    """
+    plan = mix_plan({"key": "k", "trimStart": 2, "trimEnd": 99}, total=30, source_duration=10)
+    assert (plan.trim_start, plan.trim_end, plan.segment) == (2.0, 10.0, 8.0)
+    assert plan.loop_segments == 3
+    assert trim_filter(plan) == "atrim=start=2.000:end=10.000,asetpts=PTS-STARTPTS"
+
+    # 起点就在素材末尾之外：裁剪段为空 → 视为没有 BGM（None），不报错。
+    assert (
+        mix_plan({"key": "k", "trimStart": 20, "trimEnd": 30}, total=60, source_duration=10) is None
+    )
+
+    # 起点贴着素材末尾：退到剩余的短段。
+    tail = mix_plan({"key": "k", "trimStart": 9, "trimEnd": 99}, total=30, source_duration=10)
+    assert (tail.trim_start, tail.trim_end, tail.segment) == (9.0, 10.0, 1.0)

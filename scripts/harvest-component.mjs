@@ -71,7 +71,6 @@ if (!sceneDefined) {
   fail(`apps/render/golden/scenes.mjs 里没有 golden 场景 "${golden}"——先定义它`);
 }
 
-const propsPath = path.join(renderApp, "golden", "props", `${golden}.harvest.json`);
 const goldenDir = path.join(renderApp, "golden");
 const digests = [];
 if (!failed) {

@@ -84,9 +84,16 @@ def mix_plan(
     trim_start = float(data.get("trimStart", 0) or 0)
     trim_end = data.get("trimEnd")
     trim_end = float(trim_end) if trim_end is not None else None
-    if trim_end is not None and trim_end <= trim_start:
-        # 终点被裁到起点之前：钳到最短 0.5 秒的段，而不是报错。
-        trim_end = min(source_duration, trim_start + 0.5)
+    if trim_end is not None:
+        # 终点超出素材时长时钳回素材末尾：段长按实际素材算，循环次数才铺得满
+        # （source_duration 未知（0）时不钳，交给素材末尾的自然长度）。
+        if source_duration > 0:
+            trim_end = min(trim_end, source_duration)
+        if trim_end <= trim_start:
+            # 终点被裁到起点之前：钳到最短 0.5 秒的段，而不是报错。
+            trim_end = (
+                min(source_duration, trim_start + 0.5) if source_duration > 0 else trim_start + 0.5
+            )
     segment = (trim_end if trim_end is not None else source_duration) - trim_start
     if segment <= 0:
         return None

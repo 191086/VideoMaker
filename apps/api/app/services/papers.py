@@ -10,6 +10,7 @@ PDF 解析交给 Docling（IBM 开源）：布局模型正确还原双栏阅读�
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from app.core.paper import (
@@ -19,6 +20,7 @@ from app.core.paper import (
 )
 
 _converter = None
+_converter_lock = threading.Lock()
 
 
 def _new_converter():
@@ -28,10 +30,15 @@ def _new_converter():
 
 
 def _get_converter():
-    """DocumentConverter 单例：首次调用加载布局模型，进程内复用（加载以秒计，不能每请求重建）。"""
+    """DocumentConverter 单例：首次调用加载布局模型，进程内复用（加载以秒计，不能每请求重建）。
+
+    布局模型加载是重活且解析跑在线程池里：并发首请求加锁，只建一个转换器。
+    """
     global _converter
     if _converter is None:
-        _converter = _new_converter()
+        with _converter_lock:
+            if _converter is None:
+                _converter = _new_converter()
     return _converter
 
 

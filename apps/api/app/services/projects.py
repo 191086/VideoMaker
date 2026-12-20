@@ -898,6 +898,7 @@ async def render_shot_clip(db, shot_id: str) -> dict:
                 "scene": shot.scene,
                 "subtitles": subtitles,
                 "subtitleStyle": subtitle_style,
+                "narrationCues": shot.narration_cues or [],
                 "audio": hashlib.sha1(audio_bytes).hexdigest(),
                 "pipeline": render_service.RENDER_PIPELINE_VERSION,
             },

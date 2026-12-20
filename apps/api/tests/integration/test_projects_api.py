@@ -1373,3 +1373,11 @@ async def test_render_shot_clip_passes_subtitle_style_and_varies_cache_digest(
     styled_digest = styled.json()["url"].split("digest=")[1]
     assert styled_digest != plain_digest
     assert captured[-1]["subtitleStyle"] == {"position": "top", "color": "accent"}
+
+    # 词级时间戳变化也换缓存键（渲染 props 里有 narrationCues，回归：digest 漏它）。
+    shot_row.narration_cues = [{"start": 0.3, "end": 1.1, "text": "旁白"}]
+    await db.commit()
+    recued = await client.post(f"/api/shots/{shot_id}/render")
+    assert recued.status_code == 200
+    assert recued.json()["cached"] is False
+    assert recued.json()["url"].split("digest=")[1] != styled_digest
