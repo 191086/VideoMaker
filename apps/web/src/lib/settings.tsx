@@ -14,6 +14,10 @@ export interface Settings {
   aspectRatio: string;
   targetDuration: string;
   safeArea: boolean;
+  /** 安全区参考线的预设（PRD §7.3）：平台内置或自定义（仅预览用，不进成片）。 */
+  safeAreaPreset: "douyin" | "wechat-channels" | "bilibili" | "custom";
+  /** 自定义预设的四条边比例（0~1）。 */
+  safeAreaCustom: { top: number; bottom: number; left: number; right: number };
   publishPlatform: string;
 }
 
@@ -24,6 +28,8 @@ export const DEFAULT_SETTINGS: Settings = {
   aspectRatio: "9:16",
   targetDuration: "60",
   safeArea: false,
+  safeAreaPreset: "douyin",
+  safeAreaCustom: { top: 0.12, bottom: 0.855, left: 0.05, right: 0.05 },
   publishPlatform: "auto",
 };
 

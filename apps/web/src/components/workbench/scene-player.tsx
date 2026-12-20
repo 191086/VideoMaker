@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, resolveTokens, sampleScene, sceneUsesLatex, type ElementBox, type Point, type SubtitleStyle } from "@videomaker/animation";
+import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, sampleScene, sceneUsesLatex, type ElementBox, type Point, type SubtitleStyle } from "@videomaker/animation";
 import { DESIGN_TOKENS } from "@videomaker/scene-dsl";
 import { API_BASE, api } from "@/lib/api";
 import { bgmSourceTime, musicVolumeAt, type MusicData } from "@/lib/music";
+import { guideRect } from "@/lib/safe-areas";
 import { useSettings } from "@/lib/settings";
 import { MAX_ZOOM, MIN_ZOOM, anchoredScroll, fitScale, stepZoom, wheelZoom } from "@/lib/zoom";
 import type { Shot } from "@/lib/types";
@@ -86,31 +87,14 @@ export function ScenePlayer(props: ScenePlayerProps) {
  * 横屏：没有平台 UI 遮挡，画出令牌里这个画幅的安全区（虚线框）与字幕区（阴影）。
  */
 function SafeAreaGuides({ width, height }: { width: number; height: number }) {
+  const { settings } = useSettings();
   const mid = width / 2;
-  if (width > height) {
-    const { safeArea, zones } = resolveTokens(undefined, { width, height });
-    return (
-      <svg viewBox={`0 0 ${width} ${height}`} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
-        <g fill="#ffffff" fillOpacity={0.08}>
-          <rect x={zones.subtitle.x} y={zones.subtitle.y} width={zones.subtitle.width} height={zones.subtitle.height} />
-        </g>
-        <g fill="none" stroke="#ffffff" strokeOpacity={0.7} strokeWidth={1.5}>
-          <rect
-            x={safeArea.left}
-            y={safeArea.top}
-            width={width - safeArea.left - safeArea.right}
-            height={safeArea.bottom - safeArea.top}
-            strokeDasharray="24 16"
-            vectorEffect="non-scaling-stroke"
-          />
-          <path d={`M${mid} ${height / 2 - 48}v96M${mid - 48} ${height / 2}h96`} vectorEffect="non-scaling-stroke" />
-        </g>
-      </svg>
-    );
-  }
-  const inset = width * 0.05;
-  const top = height * 0.12;
-  const bottom = height * 0.855;
+  // 安全区预设（PRD §7.3）：遮挡阴影画在 top 之上与 bottom 之下，虚线框是安全框。
+  const ratios = guideRect({ width, height }, settings.safeAreaPreset, settings.safeAreaCustom);
+  const top = height * ratios.top;
+  const bottom = height * ratios.bottom;
+  const insetX = width * ratios.left;
+  const insetY = width * ratios.right;
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
       <g fill="#ffffff" fillOpacity={0.08}>
@@ -118,8 +102,14 @@ function SafeAreaGuides({ width, height }: { width: number; height: number }) {
         <rect x={0} y={bottom} width={width} height={height - bottom} />
       </g>
       <g fill="none" stroke="#ffffff" strokeOpacity={0.7} strokeWidth={1.5}>
-        <rect x={inset} y={inset} width={width - inset * 2} height={height - inset * 2} strokeDasharray="24 16" vectorEffect="non-scaling-stroke" />
-        <path d={`M0 ${top}h${width}M0 ${bottom}h${width}`} vectorEffect="non-scaling-stroke" />
+        <rect
+          x={insetX}
+          y={top}
+          width={width - insetX - insetY}
+          height={bottom - top}
+          strokeDasharray="24 16"
+          vectorEffect="non-scaling-stroke"
+        />
         <path d={`M${mid} ${height / 2 - 48}v96M${mid - 48} ${height / 2}h96`} vectorEffect="non-scaling-stroke" />
       </g>
     </svg>
