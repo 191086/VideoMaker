@@ -109,7 +109,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - LLM 调用走流式（`stream=true`）：read 超时只约束数据块之间的间隔，模型生成多久都不会整体超时（`openai_compatible.py` 的 `_post_stream` + `stream_content_lines` SSE 拼接，解析是纯函数可单测）；LLM 并发由 `llm_concurrency`（默认 1 = 串行）控制，生成分镜等并发路径共用这个上限——并发调大在账户限流的供应商上只会触发 429。429 的重试用限流专用长退避（15/30/60 秒）。
 - `LLM_API_KEY` 为空时自动切换确定性 Mock 导演，全链路可不依赖真实 key 开发测试；`llm_provider` 字段标明来源。
 - 技术内容审核（PRD §5.2.5）在生成分镜场景之前对脚本做技术检查：纯逻辑 `core/review.py::normalize_review` 是 LLM 输出的唯一规范化入口（level 白名单之外的降为 warning——错误级必须可信才能用于门禁、空 message 丢弃、shot_index 越界归 None），分级语义是 error 阻塞生成 / warning 提示复核 / suggestion 不影响流程。门禁在 `generate_storyboard`：首次生成（有要生成的镜头且非 regenerate）前跑 `Director.review_script`（`task="review"`，提示词 `REVIEW_SYSTEM` 按 PRD 的七个检查点），有 error 且 `confirmReviewErrors` 未带时抛 `ReviewBlockedError` → 409 带结构化问题清单；regenerate 不再审（旁白没变，之前生成过场景说明过了这道关口）。结果即时计算不落库（与导出前检查同口径）；前端「内容审核」按钮与 409 弹窗共用 `review-dialog`（三档分级呈现），Mock 审核按内容确定性探测（「100%」/「百分百」→ error、「绝对」/「必然」→ warning + 恒定 suggestion），改探测标记要同步集成测试。
-- 视觉自检回路（`POST /api/shots/{id}/ai-refine`）：渲染静帧 → 多模态模型评审（`{score, verdict, issues[]}`）→ 按问题修改 → 复评，达标即停且只保留评分更高的版本。回路在 `Director.refine_scene`，静帧靠 `render_still` 复用预构建 bundle；评审清单改 `CRITIQUE_SYSTEM`，不要另写第二套评审逻辑。
+- 视觉自检回路（`POST /api/shots/{id}/ai-refine`）：渲染静帧 → 多模态模型评审（`{score, verdict, issues[]}`）→ 按问题修改 → 复评，达标即停且只保留评分更高的版本。回路在 `Director.refine_scene`，静帧靠 `render_still` 复用预构建 bundle；评审清单改 `CRITIQUE_SYSTEM`，不要另写第二套评审逻辑。视觉自检升级（PRD 第三阶段）：取帧在中段采样点后追加一张相邻帧（`CRITIQUE_PAIR_OFFSET`，约 0.03 × 时长），frames 带 role（pair_head / pair_tail），CRITIQUE 清单的 motion 维度对比这对帧评审「运动是否连续（瞬移 / 闪烁 / 突现）与变化是否承载解释」——改取帧策略时 `_render_critique_frames` 与 `test_render_critique_frames_*` 两个采样断言要同步。
 
 ### 测试（apps/api/tests）
 

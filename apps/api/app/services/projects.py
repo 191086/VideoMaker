@@ -56,6 +56,7 @@ from app.services import render as render_service
 from app.services import tts as tts_service
 from app.services.director import (
     CRITIQUE_FRAME_RATIOS,
+    CRITIQUE_PAIR_OFFSET,
     Director,
     RefineResult,
     StillFrame,
@@ -1684,6 +1685,29 @@ async def _render_critique_frames(scene: dict, base_props: dict, tmp_dir: Path) 
                 time=round(frame_index / render_service.RENDER_FPS, 3), png=path.read_bytes()
             )
         )
+        # 相邻帧对（视觉自检升级，PRD 第三阶段）：中段采样点后紧跟一张 t+Δ 的帧，
+        # 评审对比这两张就能看到「运动是否连续」而不是只能猜静态构图。
+        if index == 1:
+            pair_index = min(
+                total - 1,
+                math.floor(
+                    float(scene["duration"])
+                    * (ratio + CRITIQUE_PAIR_OFFSET)
+                    * render_service.RENDER_FPS
+                ),
+            )
+            pair_path = tmp_dir / f"frame_{index}_pair.png"
+            await asyncio.to_thread(
+                render_service.render_still, {**base_props, "scene": scene}, pair_path, pair_index
+            )
+            frames.append(
+                StillFrame(
+                    time=round(pair_index / render_service.RENDER_FPS, 3),
+                    png=pair_path.read_bytes(),
+                    role="pair_tail",
+                )
+            )
+            frames[-2] = StillFrame(time=frames[-2].time, png=frames[-2].png, role="pair_head")
     return frames
 
 

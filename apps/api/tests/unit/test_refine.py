@@ -369,8 +369,10 @@ async def test_render_critique_frames_samples_mid_and_final_frames(monkeypatch, 
 
     frames = await _render_critique_frames(scene, base, tmp_path)
 
-    assert [frame for _, frame in seen] == [84, 168, 239]
-    assert [frame.time for frame in frames] == [2.8, 5.6, round(239 / 30, 3)]
+    # 中段采样点后紧跟一张相邻帧（帧对，视觉自检升级）：168 与 175 是一对。
+    assert [frame for _, frame in seen] == [84, 168, 175, 239]
+    assert [frame.time for frame in frames] == [2.8, 5.6, 5.833, round(239 / 30, 3)]
+    assert [frame.role for frame in frames] == ["single", "pair_head", "pair_tail", "single"]
     assert all(props["scene"] is scene and props["narrationCues"] for props, _ in seen)
 
 
@@ -409,5 +411,6 @@ async def test_render_critique_frames_avoids_a_fade_out_at_the_end(monkeypatch, 
 
     frames = await _render_critique_frames(scene, {"subtitles": []}, tmp_path)
 
-    assert seen == [84, 168, 225]
+    assert seen == [84, 168, 175, 225]
     assert frames[-1].time == 7.5
+    assert [frame.role for frame in frames] == ["single", "pair_head", "pair_tail", "single"]

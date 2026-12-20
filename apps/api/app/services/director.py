@@ -49,15 +49,22 @@ FrameRenderer = Callable[[dict], Awaitable[list["StillFrame"]]]
 
 @dataclass
 class StillFrame:
-    """评审用静帧：时间（秒）与 PNG 字节。"""
+    """评审用静帧：时间（秒）与 PNG 字节。
+
+    role 标记取帧意图：single 是常规采样点；pair_head / pair_tail 是一对紧密相邻的
+    帧（间隔约 0.03 × 时长）——评审把它们放在一起对比运动的连续性（第三阶段升级）。
+    """
 
     time: float
     png: bytes
+    role: str = "single"
 
 
 # 评审静帧的取帧位置（场景时长的比例）：中段看内容是否逐步呈现，末帧看完整构图。
 # 末帧若正有元素处于淡出中途，渲染侧改取淡出开始前的一帧（projects._final_visible_frame）。
 CRITIQUE_FRAME_RATIOS = (0.35, 0.7, 1.0)
+# 相邻帧对的间隔（场景时长比例）：足够近才能对比「运动是否连续」，又足够远能看到位移。
+CRITIQUE_PAIR_OFFSET = 0.03
 
 
 @dataclass
@@ -510,7 +517,8 @@ class Director:
             },
             "scene": scene,
             "frames": [
-                {"index": i, "time": round(frame.time, 2)} for i, frame in enumerate(frames)
+                {"index": i, "time": round(frame.time, 2), "role": frame.role}
+                for i, frame in enumerate(frames)
             ],
             "frame_guide": frame_guide(scene.get("canvas") or None),
         }
