@@ -672,6 +672,43 @@ async def test_apply_style_keeps_hero_title_from_scene_not_shot_title(
     assert title["props"]["text"] == "场景标题"
 
 
+async def test_narrative_pattern_organizes_plan_and_script(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    """叙事节拍（PRD 第三阶段）：outline 与镜头按节拍序列组织（Mock 与真实 LLM 同源）。"""
+    created = await client.post(
+        "/api/projects",
+        json={"name": "谜题式 NMS", "topic": "NMS", "audience": "算法工程师", "narrative_pattern": "puzzle"},
+    )
+    assert created.status_code == 201, created.text
+    pid = created.json()["id"]
+
+    planned = await client.post(f"/api/projects/{pid}/plan")
+    assert planned.status_code == 200, planned.text
+    outline_titles = [step["title"] for step in planned.json()["plan"]["outline"]]
+    # 谜题型节拍：outline 的段落就是节拍名（谜题 → 线索 → 反转 → 原理 → 收束）。
+    assert outline_titles == ["谜题", "线索", "反转", "原理", "收束"]
+
+    scripted = await client.post(f"/api/projects/{pid}/script")
+    assert scripted.status_code == 200, scripted.text
+    shot_titles = [shot["title"] for shot in scripted.json()["shots"]]
+    assert shot_titles == ["谜题", "线索", "反转", "原理", "收束"]
+
+
+async def test_unknown_narrative_pattern_is_rejected(client: AsyncClient, project: dict) -> None:
+    response = await client.patch(
+        f"/api/projects/{project['id']}", json={"narrative_pattern": "vlog"}
+    )
+    assert response.status_code == 400
+    assert "叙事节拍" in response.json()["detail"]
+
+    ok = await client.patch(
+        f"/api/projects/{project['id']}", json={"narrative_pattern": "derivation"}
+    )
+    assert ok.status_code == 200
+    assert ok.json()["narrative_pattern"] == "derivation"
+
+
 async def test_apply_style_without_preset_returns_400(client: AsyncClient, project: dict) -> None:
     response = await client.post(f"/api/projects/{project['id']}/apply-style")
 

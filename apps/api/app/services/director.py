@@ -14,6 +14,7 @@ from typing import get_args
 
 from app.core.brief import normalize_brief, source_excerpt
 from app.core.config import get_settings
+from app.core.narrative import narrative_payload, resolve_pattern
 from app.core.plan import PLAN_SECTION_LABELS, PLAN_SECTIONS, normalize_plan
 from app.core.review import ReviewIssue, normalize_review
 from app.core.templates import template_payload
@@ -241,8 +242,9 @@ class Director:
         brief: dict | None = None,
         source: tuple[str, str] | None = None,
         template: dict | None = None,
+        narrative_pattern: str | None = None,
     ) -> dict:
-        """生成策划；给了内容模板（PRD §6）时 outline 按模板的结构组织。"""
+        """生成策划。内容模板（PRD §6）定 outline 结构，叙事节拍（第三阶段）定揭示顺序。"""
         payload = {
             "topic": topic,
             "audience": audience or "通用技术受众",
@@ -250,6 +252,9 @@ class Director:
             "template": template_payload(template),
             **_direction(brief, source),
         }
+        pattern = resolve_pattern(narrative_pattern)
+        if pattern:
+            payload["narrative"] = narrative_payload(pattern)
         raw = await self.llm.complete_json(task="plan", system=prompts.PLAN_SYSTEM, payload=payload)
         # 用户指定了目标时长就以它为准；没指定时由模型按主题判断，缺省 60 秒。
         plan = normalize_plan(raw, target_duration=target_duration)
@@ -265,6 +270,7 @@ class Director:
         audience: str | None,
         plan: dict,
         template: dict | None = None,
+        narrative_pattern: str | None = None,
     ) -> dict:
         """只重新生成策划里的指定部分，其余部分原样保留。
 
@@ -280,6 +286,9 @@ class Director:
             "section": section,
             "template": template_payload(template),
         }
+        pattern = resolve_pattern(narrative_pattern)
+        if pattern:
+            payload["narrative"] = narrative_payload(pattern)
         raw = await self.llm.complete_json(
             task="plan_section",
             system=prompts.PLAN_SECTION_SYSTEM,
@@ -298,6 +307,7 @@ class Director:
         target_duration: int,
         brief: dict | None = None,
         source: tuple[str, str] | None = None,
+        narrative_pattern: str | None = None,
     ) -> list[dict]:
         payload = {
             "topic": topic,
@@ -305,6 +315,9 @@ class Director:
             "target_duration": target_duration,
             **_direction(brief, source),
         }
+        pattern = resolve_pattern(narrative_pattern)
+        if pattern:
+            payload["narrative"] = narrative_payload(pattern)
         data = await self.llm.complete_json(
             task="script", system=prompts.SCRIPT_SYSTEM, payload=payload
         )

@@ -120,6 +120,7 @@ class ProjectCreate(BaseModel):
     origins: BriefOrigins | None = None
     # 建项目时选的内容模板（PRD §6）：内置 key 或 "custom:<id>"。
     template_key: str | None = Field(default=None, max_length=160)
+    narrative_pattern: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _fill_topic_and_name(self) -> ProjectCreate:
@@ -170,6 +171,7 @@ class ProjectUpdate(BaseModel):
     subtitle_style: SubtitleStyleIn | None = None
     music: MusicIn | None = None
     template_key: str | None = Field(default=None, max_length=160)
+    narrative_pattern: str | None = Field(default=None, max_length=64)
     publish_copy: PublishCopyIn | None = None
     plan: PlanIn | None = None
     brief: BriefIn | None = None
@@ -255,6 +257,7 @@ class ProjectOut(_ORM):
     subtitle_style: dict | None
     music: dict | None
     template_key: str | None
+    narrative_pattern: str | None
     publish_copy: dict | None
     duration: float
     aspect_ratio: str

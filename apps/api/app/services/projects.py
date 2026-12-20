@@ -27,6 +27,7 @@ from app.core.brief import (
 from app.core.config import get_settings
 from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
 from app.core.music import normalize_music
+from app.core.narrative import NARRATIVE_PATTERNS, resolve_pattern
 from app.core.plan import apply_transition, normalize_plan
 from app.core.publish import banned_word_hits
 from app.core.review import ReviewIssue, has_errors
@@ -335,6 +336,7 @@ async def create_project(db, data: ProjectCreate) -> Project:
         source_kind=kind,
         source_content=content,
         template_key=data.template_key,
+        narrative_pattern=data.narrative_pattern,
     )
     if data.brief is not None:
         # 创作要求是主题与受众的来源：建项目时单独填的受众并入进去，
@@ -356,6 +358,12 @@ async def list_projects(db) -> list[Project]:
 async def update_project(db, project_id: str, data: ProjectUpdate) -> Project:
     project = await get_project(db, project_id)
     changes = data.model_dump(exclude_unset=True)
+    # 叙事节拍（第三阶段）：白名单校验，未知 key 直接拒绝（防止静默失效）。
+    if changes.get("narrative_pattern") is not None:
+        pattern = changes["narrative_pattern"]
+        if resolve_pattern(pattern) is None:
+            known = ", ".join(NARRATIVE_PATTERNS)
+            raise ValueError(f"未知的叙事节拍模板：{pattern}，可用：{known}")
     # 用户编辑过的策划与 LLM 生成的走同一个规范化入口：丢掉空项、截断超长内容。
     if changes.get("plan") is not None:
         changes["plan"] = normalize_plan(changes["plan"])
@@ -987,6 +995,7 @@ async def generate_plan(
             audience=project.audience,
             plan=project.plan,
             template=template,
+            narrative_pattern=project.narrative_pattern,
         )
     else:
         # 没指定时长时沿用已有策划的时长（重新生成不应该把用户定好的时长改掉），
@@ -1004,6 +1013,7 @@ async def generate_plan(
             brief=project.brief,
             source=_source_of(project),
             template=template,
+            narrative_pattern=project.narrative_pattern,
         )
     project.plan = plan
     project.llm_provider = director.provider
@@ -1038,6 +1048,7 @@ async def generate_script(db, project_id: str) -> Project:
         target_duration=target,
         brief=project.brief,
         source=_source_of(project),
+        narrative_pattern=project.narrative_pattern,
     )
 
     # 重新生成脚本会替换全部分镜（含已有的场景与配音）。

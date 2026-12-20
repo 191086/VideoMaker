@@ -175,6 +175,8 @@ export interface Project {
   music: MusicData | null;
   /** 建项目时选的内容模板（PRD §6）：内置 key 或 "custom:<id>"。 */
   template_key: string | null;
+  /** 叙事节拍模板（PRD 第三阶段）：谜题型 / 推导型 / 对比型。 */
+  narrative_pattern: string | null;
   /** 发布文案（PRD §5.8.5）：AI 生成后可编辑；warnings 是极限词提醒。 */
   publish_copy: { title: string; description: string; hashtags: string[]; warnings?: string[] } | null;
   duration: number;

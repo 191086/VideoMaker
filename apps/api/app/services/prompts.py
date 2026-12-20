@@ -57,6 +57,9 @@ PLAN_OUTPUT = (
 # 各部分的写法要求：整体生成与「只重写某一部分」共用，保证两种方式产出的形态一致。
 PLAN_REQUIREMENTS = (
     "各部分要求：\n"
+    "- payload.narrative（叙事节拍模板，第三阶段）存在时，outline 的段落必须对齐节拍序列："
+    "按 beats 的顺序与叙事功能组织段落（例如谜题型 = 谜题 → 线索 → 反转 → 原理 → 收束），"
+    "每段的 goal 写出该节拍的叙事功能（制造张力 / 揭示 / 回扣），不要改动节拍的顺序与数量；\n"
     "- title：视频标题，≤ 20 字且有信息量；\n"
     "- core_points：3~5 条核心观点，每条一句话；\n"
     "- narrative_logic：整条视频的讲解逻辑（为什么按这个顺序讲、各部分怎样承接），2~4 句；\n"
@@ -107,6 +110,9 @@ SCRIPT_SYSTEM = (
     "- 按策划拍：hook 决定开场（前 3 秒按它抛出问题或反直觉现象），core_points 与 outline 决定镜头的顺序与取舍，"
     "visual_suggestions 里提到的画面要用上；结尾 1 个镜头小结。\n"
     "- 可用元素类型：text, formula, bounding_box, shape, arrow, coordinate_system, function_curve, flowchart, bar_chart, line_chart, matrix, feature_map, code, image, video。\n"
+    "- payload.narrative（叙事节拍模板，第三阶段）存在时，镜头的顺序与内容必须对齐节拍序列："
+    "每个镜头对应一个节拍的叙事功能（例如谜题型先抛反直觉谜题、再揭晓反转），"
+    "旁白的写法符合该节拍的张力安排；不要增删节拍。\n"
     "- 镜头总时长应接近 target_duration。payload 里若有 brief（创作要求）与 source（用户最初的输入），"
     "内容重点、表达方式以 brief 为准，事实、公式与代码以 source 为准。\n"
     "- 技术细节必须正确：公式、变量含义、计算顺序不能出错。"

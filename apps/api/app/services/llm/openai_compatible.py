@@ -186,13 +186,20 @@ class OpenAICompatibleClient:
                     else:
                         lines = [line async for line in response.aiter_lines()]
                         content = stream_content_lines(lines)
-                        if content.strip():
+                        saw_done = any(line.strip() == "data: [DONE]" for line in lines)
+                        if content.strip() and saw_done:
                             return content
-                        last_error = LLMRequestError("LLM 流式响应没有返回内容")
+                        # 断流：内容截断（没收到 [DONE]）或整段为空都按可重试处理——
+                        # 拿截断的文本去解析只会得到误导性的语法错误。
+                        if content.strip():
+                            last_error = LLMRequestError("LLM 流式响应不完整（未收到结束标记）")
+                        else:
+                            last_error = LLMRequestError("LLM 流式响应没有返回内容")
                         if attempt >= self._max_retries:
                             raise last_error
                         logger.warning(
-                            "LLM 流式响应为空，%.0fs 后重试（%d/%d）",
+                            "%s，%.0fs 后重试（%d/%d）",
+                            last_error,
                             backoff,
                             attempt + 1,
                             self._max_retries,

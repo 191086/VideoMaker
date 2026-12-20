@@ -773,16 +773,28 @@ class MockLLMClient:
             topic = str(payload.get("topic", "算法主题"))
             # 选了内容模板（PRD §6）：outline 按模板的结构段落组织（真实模型也遵循这一约定）。
             template = payload.get("template") or {}
-            structure = [str(step) for step in template.get("structure") or []] or [
-                "问题引入",
-                "核心原理",
-                "过程演示",
-                "小结",
-            ]
+            narrative = payload.get("narrative") or {}
+            # 叙事节拍模板（第三阶段）优先：outline 段落按节拍序列命名（谜题型 = 谜题→…→收束）。
+            beats = [str(beat).split("：")[0] for beat in narrative.get("beats") or []]
+            structure = (
+                beats
+                or [str(step) for step in template.get("structure") or []]
+                or [
+                    "问题引入",
+                    "核心原理",
+                    "过程演示",
+                    "小结",
+                ]
+            )
             goals = {
                 "问题引入": "用一个具体例子说明为什么需要该算法",
                 "小结": "总结要点并给出实践建议",
             }
+            if beats:
+                goals = {
+                    name: (f"{name}：按「{narrative.get('label')}」节拍的叙事功能组织这一段")
+                    for name in structure
+                }
             return {
                 "title": f"{topic}：一个视频讲清楚",
                 "core_points": [
@@ -859,6 +871,24 @@ class MockLLMClient:
             topic = str(payload.get("topic", "算法主题"))
             plan = payload.get("plan") or {}
             target = int(payload.get("target_duration") or 60)
+            narrative = payload.get("narrative") or {}
+            beats = [str(beat).split("：")[0] for beat in narrative.get("beats") or []]
+            if beats:
+                # 节拍模板：镜头数与节拍数一致，标题就是节拍名（测试据此断言节拍生效）。
+                per = max(6, min(12, target // len(beats)))
+                shots = [
+                    {
+                        "title": name,
+                        "narration": f"{topic}的这一段讲「{name}」。",
+                        "visual": "结构化示意画面",
+                        "key_message": f"{name}：让观众明白这一节拍要交代的事",
+                        "transition": "fade" if i == 0 else "slide",
+                        "duration": per,
+                        "components": ["text"],
+                    }
+                    for i, name in enumerate(beats)
+                ]
+                return {"shots": shots}
             shots = [
                 (
                     "问题引入",

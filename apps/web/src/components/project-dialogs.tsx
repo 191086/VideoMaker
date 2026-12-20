@@ -48,6 +48,13 @@ export function CreateProjectDialog({
   // 内容模板（PRD §6）：决定策划 outline 的骨架；自定义模板可删除。
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [templateKey, setTemplateKey] = useState("");
+  // 叙事节拍模板（PRD 第三阶段）：内容模板管「讲什么」，这个管「如何揭示」。与后端 NARRATIVE_PATTERNS 一致。
+  const [narrativePattern, setNarrativePattern] = useState("");
+  const NARRATIVE_PATTERNS: { key: string; label: string; use: string; beats: string[] }[] = [
+    { key: "puzzle", label: "谜题型", use: "结论反直觉 / 现象需要解释", beats: ["谜题", "线索", "反转", "原理", "收束"] },
+    { key: "derivation", label: "推导型", use: "公式 / 定理类内容", beats: ["起点", "第一步", "展开", "结论", "边界"] },
+    { key: "comparison", label: "对比型", use: "方法 / 参数取舍类内容", beats: ["并排", "差异聚焦", "代价", "适用边界", "收束"] },
+  ];
   useEffect(() => {
     let cancelled = false;
     api.listTemplates().then(({ builtin, custom }) => {
@@ -191,6 +198,7 @@ export function CreateProjectDialog({
     try {
       const project = await api.createProject({
         template_key: templateKey || undefined,
+        narrative_pattern: narrativePattern || undefined,
         name: name.trim() || clean.topic,
         topic: clean.topic,
         audience: clean.audience || null,
@@ -380,6 +388,29 @@ export function CreateProjectDialog({
                         </button>
                       ) : null}
                     </div>
+                  ))}
+                </div>
+              </div>
+              {/* 叙事节拍（PRD 第三阶段）：决定「如何揭示」；策划与脚本按节拍序列组织。 */}
+              <div className="text-sm text-muted">
+                <span className="mb-1 block">叙事节拍（可选）</span>
+                <div role="radiogroup" aria-label="叙事节拍" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {NARRATIVE_PATTERNS.map((pattern) => (
+                    <button
+                      key={pattern.key}
+                      type="button"
+                      role="radio"
+                      aria-checked={narrativePattern === pattern.key}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 text-left transition-colors",
+                        narrativePattern === pattern.key ? "border-accent bg-selected" : "border-line hover:bg-hover",
+                      )}
+                      onClick={() => setNarrativePattern(narrativePattern === pattern.key ? "" : pattern.key)}
+                    >
+                      <span className="block text-sm text-ink">{pattern.label}</span>
+                      <span className="block text-xs text-muted">{pattern.use}</span>
+                      <span className="block text-xs text-muted">{pattern.beats.join(" → ")}</span>
+                    </button>
                   ))}
                 </div>
               </div>
