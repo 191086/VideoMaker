@@ -290,6 +290,9 @@ class ShotUpdate(BaseModel):
     visual: str | None = Field(default=None, max_length=2000)
     key_message: str | None = Field(default=None, max_length=300)
     transition: TransitionType | None = None
+    components: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(
+        default=None, max_length=12
+    )
     duration: float | None = Field(default=None, gt=0, le=120)
     scene: dict | None = None
     layout: dict | None = None
@@ -311,6 +314,18 @@ class ShotCreate(BaseModel):
 
 class ReorderRequest(BaseModel):
     order: list[str] = Field(min_length=1)
+
+
+class ShotSplitRequest(BaseModel):
+    """把一个镜头按旁白拆成几个：parts 是拆开后的各段旁白，拼起来必须与原旁白一致。"""
+
+    parts: list[Annotated[str, Field(min_length=1, max_length=2000)]] = Field(min_length=2)
+
+
+class ShotsMergeRequest(BaseModel):
+    """合并镜头：按给出的顺序，必须是项目里相邻的几个镜头。"""
+
+    shot_ids: list[str] = Field(min_length=2)
 
 
 class AIEditRequest(BaseModel):

@@ -61,6 +61,9 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 视频不画在 SVG 里：`SceneRenderer` 通过 `videoRenderer` 把 `video` 元素交给宿主（预览 `HtmlVideo`，成片 `OffthreadVideo`），画在 SVG 下方的视频层；位置换算只在 `packages/animation/src/video.ts`。`media://key` 的文件名规则（`mediaFileName`）TS 与 Python（`app/core/media.py`）必须一致，改一侧要同步另一侧。
 - 渲染器只在 `VideoLayer`（位于时间轴 `VideoTimeContext.Provider` 之下）里调用，不要在 `SceneRenderer` 里直接调用：`HtmlVideo` 靠 context 读场景时间，hooks 落到 Provider 之上就会一直读到 0、视频永远停在第 0 帧。预览宿主要传 `playing`，视频在时间轴停住时精确停在对应帧、播放时自己走（偏差超过 0.12s 才校正）。
 - 分镜旁白修改后，旧配音与字幕自动失效，需重新配音；不要绕过该状态判断。
+- 分镜的结构操作（复制 `duplicate_shot`、拆分 `split_shot`、合并 `merge_shots`）都保留「第一个镜头」所在的那一行：它的场景、布局与版本历史不丢，其余各段是紧跟其后的新镜头（场景待生成）；版本来源记 `duplicate` / `split` / `merge`，新增来源要同步 `VERSION_SOURCE_LABELS`。拆分只是把旁白重新分段（各段拼接必须等于原旁白，忽略空白），切句与归段的纯逻辑在 `apps/web/src/lib/shots.ts`。合并只能是相邻的镜头。
+- 单镜重新生成（`regenerate_shot`）只写这一个分镜（PRD §5.2.4：不影响其他已完成的镜头）；生成失败时上一版场景原样保留，接口返回 422 与校验问题，不要因为还留着旧场景就当成成功。
+- 增删分镜的服务在 commit 之后用 `_reload_project` 重新载入项目再返回：内存里的分镜集合是追加时的顺序，身份映射里已有的项目不会再查一次就重载集合，接口会按错误的顺序返回。
 - Manim 只以素材形式进入场景：`video` 元素写 `manim: {template, params}`，由 `app/services/manim.py` 渲染仓库内 `apps/api/manim_templates/` 的参数化模板并回填 `src`。不要让 LLM 或用户提交任意 Manim 代码；新增模板 = 新增一个 `Template` 场景文件 + 在 `TEMPLATES` 登记参数 Schema。模板不依赖 LaTeX（只用 Pango `Text`），文字字号按缩进竖屏画布后的可读性取（720p 下正文 ≥ 40）。任何测试都不真正运行 Manim：`conftest.py` 已换成假渲染与内存对象存储。
 - 布局原型的标题按标题区自适应：`fit_title`（Python `layouts.py`）与 `fitTitle`（TS `packages/animation/src/text-metrics.ts`）必须等价——标题在 `zones.title` 里放不下时逐级退到更小的字阶（仍是令牌名）、盒子随行数长高并在标题区内居中，短标题的几何不变。改一侧要同步另一侧；取值由两侧单测与 golden `layout_long_title` 钉住。标题区只有 130px，不要给标题写固定 90px 高的元素。
 

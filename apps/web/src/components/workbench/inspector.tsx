@@ -60,6 +60,20 @@ interface InspectorProps {
   onJumpHistory: (index: number) => void;
   onRestoreVersion: (version: number) => Promise<void>;
   busy: boolean;
+  /** 「分镜」页签顶部的镜头操作（PRD §5.2.4），由工作台执行。 */
+  shotActions: ShotActions;
+}
+
+/** 复制、拆分、合并、只重新生成这一镜：结构性的操作都从「分镜」页签发起。 */
+export interface ShotActions {
+  onDuplicate: () => void;
+  onSplit: () => void;
+  onMergeNext: () => void;
+  onRegenerate: () => void;
+  /** 后面还有镜头，才能与下一镜合并。 */
+  hasNext: boolean;
+  /** 旁白里至少要有一处停顿才能拆分。 */
+  canSplit: boolean;
 }
 
 export function Inspector(props: InspectorProps) {
@@ -206,10 +220,12 @@ function ShotTab({
   onPatchShot,
   onTTS,
   busy,
-}: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy">) {
+  shotActions,
+}: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy" | "shotActions">) {
   const [voice, setVoice] = useState("xiaoxiao");
   return (
     <>
+      <ShotActionRow actions={shotActions} busy={busy} />
       <Field label="标题">
         <Input value={shot!.title} onChange={(e) => onPatchShot({ title: e.target.value })} />
       </Field>
@@ -270,6 +286,47 @@ function ShotTab({
       </div>
       <p className="text-xs text-muted/70">场景版本 v{shot!.scene_version} · 最近保存 {new Date(shot!.updated_at).toLocaleTimeString()}</p>
     </>
+  );
+}
+
+const actionButton =
+  "inline-flex min-h-8 items-center justify-center gap-1 rounded-md border border-line bg-background px-2 text-xs font-medium text-ink/80 transition-colors hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40";
+
+function ShotActionRow({ actions, busy }: { actions: ShotActions; busy: boolean }) {
+  return (
+    <div className="grid grid-cols-2 gap-2" aria-label="镜头操作">
+      <button type="button" className={actionButton} onClick={actions.onDuplicate} disabled={busy} title="复制一份，紧跟在这一镜后面">
+        复制镜头
+      </button>
+      <button
+        type="button"
+        className={actionButton}
+        onClick={actions.onSplit}
+        disabled={busy || !actions.canSplit}
+        title={actions.canSplit ? "按句把这一镜拆成几个" : "旁白里没有可以拆开的停顿：先用标点断句"}
+      >
+        拆分镜头
+      </button>
+      <button
+        type="button"
+        className={actionButton}
+        onClick={actions.onMergeNext}
+        disabled={busy || !actions.hasNext}
+        title={actions.hasNext ? "与下一镜合并：保留这一镜的场景，两镜的旁白与画面描述并进来" : "后面没有镜头了"}
+      >
+        与下一镜合并
+      </button>
+      <button
+        type="button"
+        className={actionButton}
+        onClick={actions.onRegenerate}
+        disabled={busy}
+        title="只换这一镜的场景，其他镜头不受影响；上一版留在「历史」里"
+      >
+        <Icon name="sparkle" size={13} />
+        重新生成场景
+      </button>
+    </div>
   );
 }
 

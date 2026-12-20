@@ -119,6 +119,14 @@ export const api = {
   updateShot: (id: string, body: ShotUpdateBody) =>
     request<Shot>(`/api/shots/${id}`, { ...json(body), method: "PATCH" }),
   deleteShot: (id: string) => request<void>(`/api/shots/${id}`, { method: "DELETE" }),
+  // 镜头的结构操作（PRD §5.2.4）：都返回整个项目，分镜顺序以它为准。
+  duplicateShot: (id: string) => request<ProjectDetail>(`/api/shots/${id}/duplicate`, { method: "POST" }),
+  splitShot: (id: string, parts: string[]) =>
+    request<ProjectDetail>(`/api/shots/${id}/split`, { ...json({ parts }), method: "POST" }),
+  mergeShots: (projectId: string, shotIds: string[]) =>
+    request<ProjectDetail>(`/api/projects/${projectId}/shots/merge`, { ...json({ shot_ids: shotIds }), method: "POST" }),
+  // 只重新生成这一镜的场景；失败时后端保留上一版，返回 422 与校验问题。
+  regenerateShot: (id: string) => request<Shot>(`/api/shots/${id}/regenerate`, { method: "POST" }),
   aiEditShot: (id: string, instruction: string) => request<Shot>(`/api/shots/${id}/ai-edit`, json({ instruction })),
   // 同步接口：渲染静帧 + 多轮评审修改，真实模型下需要几分钟到十几分钟。
   aiRefineShot: (id: string) => request<RefineResult>(`/api/shots/${id}/ai-refine`, json({})),

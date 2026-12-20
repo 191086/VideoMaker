@@ -5,11 +5,13 @@
 
 import copy
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import SceneVersion, Shot
+from app.services import projects as svc
 
 SCENE = {
     "scene_id": "placeholder",
@@ -420,3 +422,240 @@ async def test_restore_version_brings_back_the_scene_and_layout(
     missing = await client.post(f"/api/shots/{shot_id}/versions/99/restore")
     assert missing.status_code == 404
     assert "该版本不存在" in missing.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 复制 / 拆分 / 合并 / 单镜重新生成（PRD §5.2.4）
+# ---------------------------------------------------------------------------
+
+
+async def _versions_of(db: AsyncSession, shot_id: str) -> list[tuple]:
+    rows = (
+        await db.execute(
+            select(SceneVersion)
+            .where(SceneVersion.shot_id == shot_id)
+            .order_by(SceneVersion.version)
+        )
+    ).scalars()
+    return [(row.version, row.source, row.note) for row in rows]
+
+
+async def test_duplicate_shot_inserts_a_copy_right_after_the_original(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    first = await _add_shot(client, project["id"], title="开场", narration="第一段旁白", duration=6)
+    await _add_shot(client, project["id"], title="结尾", narration="第二段旁白")
+    scene = {**copy.deepcopy(SCENE), "scene_id": first["id"]}
+    first = (
+        await client.patch(f"/api/shots/{first['id']}", json={"scene": scene, "transition": "fade"})
+    ).json()
+    await _give_audio(db, first["id"])
+
+    response = await client.post(f"/api/shots/{first['id']}/duplicate")
+
+    assert response.status_code == 200, response.text
+    shots = response.json()["shots"]
+    assert [shot["title"] for shot in shots] == ["开场", "开场", "结尾"]
+    clone = shots[1]
+    assert clone["id"] != first["id"]
+    assert clone["narration"] == "第一段旁白"
+    assert clone["duration"] == first["duration"] and clone["transition"] == "fade"
+    # 场景指向副本自己的 id，之后改副本不会串到原镜头；配音引用同一份。
+    assert clone["scene"]["scene_id"] == clone["id"]
+    assert clone["scene"]["narration_ref"] == clone["id"]
+    assert clone["has_audio"] is True
+    # 副本的版本历史从「复制镜头」这一版开始，原镜头的版本不受影响。
+    assert clone["scene_version"] == 1
+    assert await _versions_of(db, clone["id"]) == [(1, "duplicate", "复制自「开场」")]
+    assert shots[0]["scene_version"] == first["scene_version"]
+    assert [shot["order_index"] for shot in shots] == [0, 1, 2]
+
+
+async def test_split_shot_keeps_the_first_part_on_the_original(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    narration = "想象你站在山坡上。你要走到最低点。每一步都朝下坡方向迈。"
+    shot = await _add_shot(
+        client, project["id"], title="梯度下降", narration=narration, duration=12
+    )
+    tail = await _add_shot(client, project["id"], title="结尾", narration="结尾旁白。")
+    scene = {**copy.deepcopy(SCENE), "scene_id": shot["id"]}
+    shot = (
+        await client.patch(
+            f"/api/shots/{shot['id']}", json={"scene": scene, "key_message": "沿负梯度走"}
+        )
+    ).json()
+    await _give_audio(db, shot["id"])
+
+    response = await client.post(
+        f"/api/shots/{shot['id']}/split",
+        json={"parts": ["想象你站在山坡上。", "你要走到最低点。每一步都朝下坡方向迈。"]},
+    )
+
+    assert response.status_code == 200, response.text
+    shots = response.json()["shots"]
+    assert [item["narration"] for item in shots] == [
+        "想象你站在山坡上。",
+        "你要走到最低点。每一步都朝下坡方向迈。",
+        "结尾旁白。",
+    ]
+    assert [item["id"] for item in shots] == [shot["id"], shots[1]["id"], tail["id"]]
+    # 第一段留在原镜头上：场景与版本历史保留，旁白变短后配音失效。
+    head, rest = shots[0], shots[1]
+    assert head["title"] == "梯度下降" and head["scene"]["scene_id"] == shot["id"]
+    assert head["has_audio"] is False and head["subtitles"] is None
+    # 时长按字数占比分摊：9 字 / 19 字（标点计入）→ 3.86 秒 / 8.14 秒。
+    assert (head["duration"], rest["duration"]) == (3.86, 8.14)
+    assert await _versions_of(db, shot["id"]) == [
+        (1, "user", None),
+        (2, "split", "拆分：这一镜保留第 1 段，另分出 1 个镜头"),
+    ]
+    # 新镜头用旁白的开头当标题，带着原来的知识点，场景待生成、配音待生成。
+    assert rest["title"] == "你要走到最低点"
+    assert rest["key_message"] == "沿负梯度走" and rest["has_audio"] is False
+    assert rest["dsl_status"] == "none" and rest["scene"] is None and rest["layout"] is None
+
+
+async def test_split_shot_only_repartitions_the_narration(
+    client: AsyncClient, project: dict
+) -> None:
+    shot = await _add_shot(client, project["id"], narration="先给问题。再给解释。")
+
+    # 借拆分改内容、留空段、只给一段都不行。
+    response = await client.post(
+        f"/api/shots/{shot['id']}/split", json={"parts": ["先给问题。", "换了一套说法。"]}
+    )
+    assert response.status_code == 400
+    assert "必须与原旁白一致" in response.json()["detail"]
+    response = await client.post(
+        f"/api/shots/{shot['id']}/split", json={"parts": ["先给问题。", " "]}
+    )
+    assert response.status_code == 400
+    assert "不能为空" in response.json()["detail"]
+    response = await client.post(f"/api/shots/{shot['id']}/split", json={"parts": ["先给问题。"]})
+    assert response.status_code == 422
+    assert len((await client.get(f"/api/projects/{project['id']}")).json()["shots"]) == 1
+
+
+async def test_merge_shots_folds_adjacent_shots_into_the_first_one(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    project_id = project["id"]
+    first = await _add_shot(
+        client, project_id, title="开场", narration="第一段。", visual="画面一", duration=4
+    )
+    middle = await _add_shot(
+        client, project_id, title="展开", narration="第二段。", visual="画面二", duration=5
+    )
+    last = await _add_shot(client, project_id, title="结尾", narration="第三段。", duration=3)
+    scene = {**copy.deepcopy(SCENE), "scene_id": first["id"]}
+    first = (
+        await client.patch(
+            f"/api/shots/{first['id']}",
+            json={
+                "scene": scene,
+                "key_message": "要点一",
+                "transition": "fade",
+                "components": ["text"],
+            },
+        )
+    ).json()
+    await client.patch(
+        f"/api/shots/{middle['id']}",
+        json={"key_message": "要点二", "components": ["text", "curve"]},
+    )
+    await _give_audio(db, first["id"])
+
+    # 只能合并相邻的镜头：隔一个、顺序颠倒、不存在都不行。
+    for ids in ([first["id"], last["id"]], [middle["id"], first["id"]], [first["id"], "missing"]):
+        response = await client.post(
+            f"/api/projects/{project_id}/shots/merge", json={"shot_ids": ids}
+        )
+        assert response.status_code == 400, ids
+    assert len((await client.get(f"/api/projects/{project_id}")).json()["shots"]) == 3
+
+    response = await client.post(
+        f"/api/projects/{project_id}/shots/merge", json={"shot_ids": [first["id"], middle["id"]]}
+    )
+
+    assert response.status_code == 200, response.text
+    shots = response.json()["shots"]
+    assert [item["id"] for item in shots] == [first["id"], last["id"]]
+    assert [item["order_index"] for item in shots] == [0, 1]
+    merged = shots[0]
+    # 第一个镜头保留标题、转场与场景；旁白、画面描述、知识点按顺序并进来，动画类型去重。
+    assert merged["narration"] == "第一段。\n第二段。"
+    assert merged["title"] == "开场" and merged["transition"] == "fade"
+    assert merged["visual"] == "画面一\n画面二"
+    assert merged["key_message"] == "要点一；要点二"
+    assert merged["components"] == ["text", "curve"]
+    assert (merged["duration"], merged["scene"]["duration"]) == (9, 9)
+    assert merged["scene"]["scene_id"] == first["id"]
+    # 旁白变了：配音失效；合并本身记一条版本。
+    assert merged["has_audio"] is False
+    assert await _versions_of(db, first["id"]) == [
+        (1, "user", None),
+        (2, "merge", "合并：「展开」"),
+    ]
+
+
+async def test_regenerate_shot_leaves_every_other_shot_untouched(
+    client: AsyncClient, project: dict, db: AsyncSession
+) -> None:
+    project_id = project["id"]
+    ids = [
+        (
+            await _add_shot(
+                client, project_id, title=f"分镜 {index}", narration=f"第 {index} 段旁白。"
+            )
+        )["id"]
+        for index in range(3)
+    ]
+    before = {
+        shot["id"]: shot
+        for shot in (await client.post(f"/api/projects/{project_id}/storyboard")).json()["shots"]
+    }
+
+    response = await client.post(f"/api/shots/{ids[1]}/regenerate")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["dsl_status"] == "ok"
+    assert body["scene_version"] == before[ids[1]]["scene_version"] + 1
+    assert (await _versions_of(db, ids[1]))[-1] == (2, "ai", "重新生成这一镜")
+    after = {
+        shot["id"]: shot
+        for shot in (await client.get(f"/api/projects/{project_id}")).json()["shots"]
+    }
+    for shot_id in (ids[0], ids[2]):
+        assert after[shot_id] == before[shot_id]
+    # 脚本字段不变，只换了场景。
+    assert (body["narration"], body["title"]) == ("第 1 段旁白。", "分镜 1")
+
+
+class _BrokenSceneLLM:
+    """永远给不出合法场景的模型：用来检查生成失败时上一版是否保得住。"""
+
+    provider = "stub"
+
+    async def complete_json(self, *, task: str, system: str, payload: dict, **_: object) -> dict:
+        return {}
+
+
+async def test_regenerate_shot_reports_failure_and_keeps_the_previous_scene(
+    client: AsyncClient, project: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_id = project["id"]
+    shot_id = (await _add_shot(client, project_id, narration="一段旁白。"))["id"]
+    before = (await client.post(f"/api/projects/{project_id}/storyboard")).json()["shots"][0]
+    monkeypatch.setattr(svc, "get_llm", lambda: _BrokenSceneLLM())
+
+    response = await client.post(f"/api/shots/{shot_id}/regenerate")
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["message"] == "Scene DSL 校验失败"
+    after = (await client.get(f"/api/projects/{project_id}")).json()["shots"][0]
+    # 上一版场景与版本号都保住了；错误记在分镜上。
+    assert after["scene"] == before["scene"]
+    assert after["scene_version"] == before["scene_version"]
+    assert after["dsl_status"] == "ok" and after["dsl_errors"]

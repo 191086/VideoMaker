@@ -5,11 +5,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db
 from app.schemas.api import (
     AIEditRequest,
+    ProjectDetail,
     RefineOut,
     RefineRequest,
     RefineRoundOut,
     SceneVersionOut,
     ShotOut,
+    ShotSplitRequest,
     ShotUpdate,
     TTSRequest,
 )
@@ -27,6 +29,27 @@ async def update_shot(shot_id: str, payload: ShotUpdate, db: AsyncSession = Depe
 @router.delete("/{shot_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_shot(shot_id: str, db: AsyncSession = Depends(get_db)):
     await svc.delete_shot(db, shot_id)
+
+
+@router.post("/{shot_id}/duplicate", response_model=ProjectDetail)
+async def duplicate_shot(shot_id: str, db: AsyncSession = Depends(get_db)):
+    """复制镜头：副本紧跟在原镜头后面。返回整个项目，分镜顺序以它为准。"""
+    return await svc.duplicate_shot(db, shot_id)
+
+
+@router.post("/{shot_id}/split", response_model=ProjectDetail)
+async def split_shot(shot_id: str, payload: ShotSplitRequest, db: AsyncSession = Depends(get_db)):
+    """把镜头按旁白拆成几个：第一段留在原镜头上，其余紧跟其后。"""
+    return await svc.split_shot(db, shot_id, payload.parts)
+
+
+@router.post("/{shot_id}/regenerate", response_model=ShotOut)
+async def regenerate_shot(shot_id: str, db: AsyncSession = Depends(get_db)):
+    """只重新生成这一个镜头的场景，其他镜头不受影响。
+
+    生成失败返回 422 与校验问题，上一版场景原样保留。
+    """
+    return await svc.regenerate_shot(db, shot_id)
 
 
 @router.post("/{shot_id}/ai-edit", response_model=ShotOut)

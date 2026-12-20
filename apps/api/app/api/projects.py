@@ -13,6 +13,7 @@ from app.schemas.api import (
     RenderJobOut,
     ShotCreate,
     ShotOut,
+    ShotsMergeRequest,
     StoryboardRequest,
     TTSRequest,
 )
@@ -117,6 +118,14 @@ async def export_project(project_id: str, db: AsyncSession = Depends(get_db)):
 @router.post("/{project_id}/shots", response_model=ShotOut, status_code=status.HTTP_201_CREATED)
 async def add_shot(project_id: str, payload: ShotCreate, db: AsyncSession = Depends(get_db)):
     return await svc.add_shot(db, project_id, payload)
+
+
+@router.post("/{project_id}/shots/merge", response_model=ProjectDetail)
+async def merge_shots(
+    project_id: str, payload: ShotsMergeRequest, db: AsyncSession = Depends(get_db)
+):
+    """合并相邻的几个镜头：第一个镜头保留，其余并入。"""
+    return await svc.merge_shots(db, project_id, payload.shot_ids)
 
 
 @router.post("/{project_id}/shots/reorder", response_model=ProjectDetail)

@@ -7,6 +7,7 @@ import copy
 import hashlib
 import logging
 import math
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -121,6 +122,9 @@ VERSION_SOURCE_LABELS = {
     "media": "渲染片段",
     "restore": "恢复版本",
     "history": "撤销 / 重做",
+    "duplicate": "复制镜头",
+    "split": "拆分镜头",
+    "merge": "合并镜头",
 }
 
 _UNSET = object()
@@ -169,6 +173,14 @@ def record_scene_version(
             layout=copy.deepcopy(source_layout) if source_layout else None,
         )
     )
+
+
+def _invalidate_audio(shot: Shot) -> None:
+    """旁白变了：旧配音与字幕失效。"""
+    shot.audio_key = None
+    shot.audio_duration = None
+    shot.subtitles = None
+    shot.narration_cues = None
 
 
 def _reindex(project: Project) -> None:
@@ -414,6 +426,33 @@ async def delete_project(db, project_id: str) -> None:
             logger.warning("删除项目 %s 的素材对象失败：%s", project_id, key, exc_info=True)
 
 
+def _copy_shot(source: Shot, *, order_index: int, scene_version: int = 0) -> Shot:
+    """分镜的副本：脚本字段、布局、状态与配音引用一并带上，场景由调用方在拿到新 id 之后改写。
+
+    版本历史不跟着复制（新分镜从自己的一版开始），项目复制时由调用方逐条搬过去并沿用版本号。
+    """
+    return Shot(
+        order_index=order_index,
+        title=source.title,
+        narration=source.narration,
+        visual=source.visual,
+        key_message=source.key_message,
+        transition=source.transition,
+        components=copy.deepcopy(source.components),
+        duration=source.duration,
+        layout=copy.deepcopy(source.layout),
+        locked_elements=copy.deepcopy(source.locked_elements),
+        scene_version=scene_version,
+        dsl_status=source.dsl_status,
+        dsl_errors=copy.deepcopy(source.dsl_errors),
+        audio_key=source.audio_key,
+        audio_duration=source.audio_duration,
+        voice=source.voice,
+        subtitles=copy.deepcopy(source.subtitles),
+        narration_cues=copy.deepcopy(source.narration_cues),
+    )
+
+
 async def duplicate_project(db, project_id: str) -> Project:
     """复制项目：策划、样式、封面、素材、分镜（含场景、配音引用、字幕）与版本历史一并带上。
 
@@ -457,26 +496,7 @@ async def duplicate_project(db, project_id: str) -> Project:
     # 封面若是某张素材（或它的缩略图），跟着指向副本自己的那份。
     clone_project.cover_key = asset_map.get(source.cover_key or "", source.cover_key)
     for src in sorted(source.shots, key=lambda item: item.order_index):
-        clone = Shot(
-            order_index=src.order_index,
-            title=src.title,
-            narration=src.narration,
-            visual=src.visual,
-            key_message=src.key_message,
-            transition=src.transition,
-            components=copy.deepcopy(src.components),
-            duration=src.duration,
-            layout=copy.deepcopy(src.layout),
-            locked_elements=copy.deepcopy(src.locked_elements),
-            scene_version=src.scene_version,
-            dsl_status=src.dsl_status,
-            dsl_errors=copy.deepcopy(src.dsl_errors),
-            audio_key=src.audio_key,
-            audio_duration=src.audio_duration,
-            voice=src.voice,
-            subtitles=copy.deepcopy(src.subtitles),
-            narration_cues=copy.deepcopy(src.narration_cues),
-        )
+        clone = _copy_shot(src, order_index=src.order_index, scene_version=src.scene_version)
         clone_project.shots.append(clone)
         await db.flush()
         if src.scene:
@@ -646,6 +666,47 @@ async def generate_script(db, project_id: str) -> Project:
     return project
 
 
+def _scene_payload(project: Project, shot: Shot, *, index: int, total: int) -> dict:
+    """生成一个镜头的场景时交给导演的信息：脚本字段，以及它在全片里的位置。"""
+    return dict(
+        shot_id=shot.id,
+        shot_title=shot.title,
+        narration=shot.narration,
+        visual=shot.visual,
+        duration=shot.duration,
+        key_message=shot.key_message,
+        components=shot.components or [],
+        index=index,
+        total=total,
+        topic=project.topic,
+        style=project.style_preset,
+    )
+
+
+async def _store_generated_scene(db, shot: Shot, result, *, note: str | None = None) -> None:
+    """把一次场景生成的结果写回这一个分镜。
+
+    成功：带 manim 的视频元素在这里渲染并回填 src（单个片段失败只记录警告，不影响这个分镜）；
+    脚本给这个镜头的转场写进场景——渲染与导出按 scene.transition 取，不让模型自己决定。
+    失败：保留上一个可用版本，只记录错误（PRD §13「失败可恢复」）。
+    """
+    if result.success:
+        scene, media_warnings = await manim_service.prepare_scene_media(
+            apply_transition(result.scene, shot.transition)
+        )
+        shot.scene = scene
+        shot.layout = result.layout
+        shot.dsl_status = "ok"
+        shot.dsl_errors = media_warnings or None
+        record_scene_version(db, shot, source="ai", note=note)
+    else:
+        shot.dsl_status = "ok" if shot.scene else "error"
+        shot.dsl_errors = [issue.as_dict() for issue in result.issues]
+        logger.warning(
+            "分镜 %s 的场景生成失败：%s", shot.id, [i.message for i in result.issues][:3]
+        )
+
+
 async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) -> Project:
     project = await get_project(db, project_id, with_shots=True)
     if not project.shots:
@@ -664,40 +725,13 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
     async def generate(index: int, shot: Shot):
         async with semaphore:
             return await director.scene(
-                shot_id=shot.id,
-                shot_title=shot.title,
-                narration=shot.narration,
-                visual=shot.visual,
-                duration=shot.duration,
-                key_message=shot.key_message,
-                components=shot.components or [],
-                index=index,
-                total=len(project.shots),
-                topic=project.topic,
-                style=project.style_preset,
+                **_scene_payload(project, shot, index=index, total=len(project.shots))
             )
 
     results = await asyncio.gather(*(generate(index, shot) for index, shot in targets))
 
     for (_, shot), result in zip(targets, results, strict=True):
-        if result.success:
-            # 带 manim 的视频元素在这里渲染并回填 src；单个片段失败只记录警告，不影响这个分镜。
-            # 脚本给这个镜头的转场写进场景：渲染与导出按 scene.transition 取，不让模型自己决定。
-            scene, media_warnings = await manim_service.prepare_scene_media(
-                apply_transition(result.scene, shot.transition)
-            )
-            shot.scene = scene
-            shot.layout = result.layout
-            shot.dsl_status = "ok"
-            shot.dsl_errors = media_warnings or None
-            record_scene_version(db, shot, source="ai")
-        else:
-            # 失败时保留上一个可用版本，只记录错误（PRD §13「失败可恢复」）。
-            shot.dsl_status = "ok" if shot.scene else "error"
-            shot.dsl_errors = [issue.as_dict() for issue in result.issues]
-            logger.warning(
-                "分镜 %s 的场景生成失败：%s", shot.id, [i.message for i in result.issues][:3]
-            )
+        await _store_generated_scene(db, shot, result)
         await db.commit()
 
     project.llm_provider = director.provider
@@ -706,6 +740,28 @@ async def generate_storyboard(db, project_id: str, *, regenerate: bool = False) 
     await db.commit()
     await db.refresh(project)
     return project
+
+
+async def regenerate_shot(db, shot_id: str) -> Shot:
+    """只重新生成这一个镜头的场景，其余镜头（包括已经完成的）一律不动（PRD §5.2.4）。
+
+    旁白、画面描述等脚本字段不变；上一版场景留在版本历史里，可以恢复。
+    """
+    shot = await get_shot(db, shot_id)
+    project = await get_project(db, shot.project_id, with_shots=True)
+    ordered = sorted(project.shots, key=lambda item: item.order_index)
+    index = next(i for i, item in enumerate(ordered) if item.id == shot.id)
+    director = Director(get_llm())
+    result = await director.scene(**_scene_payload(project, shot, index=index, total=len(ordered)))
+    await _store_generated_scene(db, shot, result, note="重新生成这一镜")
+    project.llm_provider = director.provider
+    await db.commit()
+    if not result.success:
+        # 上一版场景原样保留（已经提交）。单镜重新生成是一次明确的操作：没生成出来要告诉调用方原因，
+        # 不能因为还留着旧场景就被当成成功。
+        raise SceneValidationError(result.issues)
+    await db.refresh(shot)
+    return shot
 
 
 async def generate_tts(db, project_id: str, voice: str | None) -> Project:
@@ -801,7 +857,15 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
             dict.fromkeys(str(item) for item in (changes["locked_elements"] or []))
         )
 
-    for key in ("title", "narration", "visual", "key_message", "duration", "subtitles"):
+    for key in (
+        "title",
+        "narration",
+        "visual",
+        "key_message",
+        "components",
+        "duration",
+        "subtitles",
+    ):
         if key in changes:
             setattr(shot, key, changes[key])
 
@@ -813,11 +877,7 @@ async def update_shot(db, shot_id: str, data: ShotUpdate) -> Shot:
             scene_changed = True
 
     if narration_changed:
-        # 旁白变了，旧配音与字幕失效。
-        shot.audio_key = None
-        shot.audio_duration = None
-        shot.subtitles = None
-        shot.narration_cues = None
+        _invalidate_audio(shot)
 
     _sync_scene_duration(shot)
     # 工作台的自动保存总是提交全量字段：场景内容没变（只改了旁白、标题……）就不记版本，
@@ -838,6 +898,157 @@ async def delete_shot(db, shot_id: str) -> None:
     _reindex(project)
     await refresh_project_duration(db, project.id)
     await db.commit()
+
+
+async def _reload_project(db, project_id: str) -> Project:
+    """增删分镜之后从库里重新载入项目。
+
+    内存里的分镜集合是追加时的顺序，身份映射里已有的项目也不会因为再查一次就重载集合；
+    populate_existing 让这次查询把集合按 order_index 重新装进来，接口才能按顺序返回。
+    调用点都在 commit 之后，内存里没有未保存的改动。
+    """
+    stmt = (
+        select(Project)
+        .where(Project.id == project_id)
+        .options(selectinload(Project.shots))
+        .execution_options(populate_existing=True)
+    )
+    return (await db.execute(stmt)).scalar_one()
+
+
+async def duplicate_shot(db, shot_id: str) -> Project:
+    """复制镜头：紧跟在原镜头后面插入一份副本，内容、场景与配音引用一并带上。"""
+    source = await get_shot(db, shot_id)
+    project = await get_project(db, source.project_id, with_shots=True)
+    shots = sorted(project.shots, key=lambda item: item.order_index)
+    position = next(i for i, item in enumerate(shots) if item.id == source.id) + 1
+
+    clone = _copy_shot(source, order_index=position)
+    project.shots.append(clone)
+    await db.flush()
+    if source.scene:
+        clone.scene = _rebind_scene(copy.deepcopy(source.scene), clone.id)
+        record_scene_version(db, clone, source="duplicate", note=f"复制自「{source.title}」")
+    for index, item in enumerate([*shots[:position], clone, *shots[position:]]):
+        item.order_index = index
+    await refresh_project_duration(db, project.id)
+    await db.commit()
+    return await _reload_project(db, project.id)
+
+
+_SENTENCE_END = re.compile(r"[。！？!?；;，,、\n]")
+
+
+def _title_from_narration(text: str, limit: int = 20) -> str:
+    """拆出来的镜头用旁白的开头当标题：取到第一个标点为止。"""
+    head = _SENTENCE_END.split(text.strip(), maxsplit=1)[0].strip()
+    return head[:limit] or "未命名分镜"
+
+
+def _compact(text: str) -> str:
+    return "".join(text.split())
+
+
+async def split_shot(db, shot_id: str, parts: list[str]) -> Project:
+    """把一个镜头按旁白拆成几个。
+
+    第一段留在原镜头上——场景、布局与版本历史都保留，只是旁白变短；其余各段是紧跟其后的
+    新镜头，带着原来的画面描述与知识点，场景待生成。旁白变了，配音与字幕按既有规则失效。
+    """
+    shot = await get_shot(db, shot_id)
+    project = await get_project(db, shot.project_id, with_shots=True)
+    pieces = [part.strip() for part in parts]
+    if any(not piece for piece in pieces):
+        raise ValueError("拆分后的每一段旁白都不能为空")
+    if _compact("".join(pieces)) != _compact(shot.narration):
+        raise ValueError("拆分只是把旁白分开：各段拼起来必须与原旁白一致，改内容请在拆分之后编辑")
+
+    total_chars = max(1, len(_compact(shot.narration)))
+
+    def share(piece: str) -> float:
+        """时长按字数占比分摊，每段至少 2 秒。"""
+        return max(2.0, round(float(shot.duration) * len(_compact(piece)) / total_chars, 2))
+
+    shots = sorted(project.shots, key=lambda item: item.order_index)
+    position = next(i for i, item in enumerate(shots) if item.id == shot.id)
+
+    created: list[Shot] = []
+    for offset, piece in enumerate(pieces[1:], start=1):
+        new = Shot(
+            order_index=position + 1 + offset,
+            title=_title_from_narration(piece),
+            narration=piece,
+            visual=shot.visual,
+            key_message=shot.key_message,
+            transition=shot.transition,
+            components=copy.deepcopy(shot.components),
+            duration=share(piece),
+        )
+        project.shots.append(new)
+        created.append(new)
+
+    shot.narration = pieces[0]
+    shot.duration = share(pieces[0])
+    _invalidate_audio(shot)
+    _sync_scene_duration(shot)
+    if shot.scene:
+        record_scene_version(
+            db, shot, source="split", note=f"拆分：这一镜保留第 1 段，另分出 {len(created)} 个镜头"
+        )
+    await db.flush()
+    for index, item in enumerate([*shots[: position + 1], *created, *shots[position + 1 :]]):
+        item.order_index = index
+    await refresh_project_duration(db, project.id)
+    await db.commit()
+    return await _reload_project(db, project.id)
+
+
+async def merge_shots(db, project_id: str, shot_ids: list[str]) -> Project:
+    """合并相邻的几个镜头。
+
+    第一个镜头保留——标题、入场转场、场景、布局与版本历史都是它的；旁白、画面描述与知识点
+    按顺序并进来，时长取各镜之和，建议的动画类型去重合并。旁白变了，配音与字幕失效。
+    """
+    project = await get_project(db, project_id, with_shots=True)
+    shots = sorted(project.shots, key=lambda item: item.order_index)
+    order = [item.id for item in shots]
+    ids = list(dict.fromkeys(shot_ids))
+    if len(ids) < 2 or any(shot_id not in order for shot_id in ids):
+        raise ValueError("要合并的镜头不存在")
+    positions = [order.index(shot_id) for shot_id in ids]
+    if positions != list(range(positions[0], positions[0] + len(ids))):
+        raise ValueError("只能合并相邻的镜头，请按顺序选择")
+
+    by_id = {item.id: item for item in shots}
+    first = by_id[ids[0]]
+    others = [by_id[shot_id] for shot_id in ids[1:]]
+    group = [first, *others]
+
+    def joined(values: list[str | None], separator: str) -> str | None:
+        lines = [value.strip() for value in values if value and value.strip()]
+        return separator.join(dict.fromkeys(lines)) or None
+
+    first.narration = joined([item.narration for item in group], "\n") or ""
+    first.visual = joined([item.visual for item in group], "\n") or ""
+    first.key_message = joined([item.key_message for item in group], "；")
+    first.components = list(dict.fromkeys(c for item in group for c in (item.components or [])))
+    first.duration = round(sum(float(item.duration) for item in group), 2)
+    _invalidate_audio(first)
+    _sync_scene_duration(first)
+    if first.scene:
+        record_scene_version(
+            db,
+            first,
+            source="merge",
+            note="合并：" + "、".join(f"「{item.title}」" for item in others),
+        )
+    for item in others:
+        project.shots.remove(item)
+    await db.flush()
+    _reindex(project)
+    await refresh_project_duration(db, project.id)
+    await db.commit()
+    return await _reload_project(db, project.id)
 
 
 async def reorder_shots(db, project_id: str, order: list[str]) -> Project:

@@ -17,6 +17,7 @@ import {
 } from "@videomaker/scene-dsl";
 import { ApiError, api, assetUsagesOf, describeError, type ShotUpdateBody } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
+import { splitSentences } from "@/lib/shots";
 import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
 import type { Asset, Project, ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -25,7 +26,8 @@ import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
 import { AssetsPanel, type AssetUpload } from "./assets-panel";
 import { PlanDialog, PlanSummary } from "./plan-dialog";
-import { Inspector } from "./inspector";
+import { SplitShotDialog } from "./split-shot-dialog";
+import { Inspector, type ShotActions } from "./inspector";
 import { ScenePlayer } from "./scene-player";
 import { ShotList } from "./shot-list";
 
@@ -116,6 +118,8 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [job, setJob] = useState<RenderJob | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [planOpen, setPlanOpen] = useState(false);
+  // 拆分镜头的对话框（PRD §5.2.4）：对当前选中的分镜操作。
+  const [splitOpen, setSplitOpen] = useState(false);
   const [showStyle, setShowStyle] = useState(false);
   // 素材库（项目级）。上传不占用全局 busy：大文件要传一会儿，期间照样能编辑分镜。
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("shots");
@@ -595,6 +599,43 @@ export function Workbench({ projectId }: { projectId: string }) {
     api.reorderShots(projectId, next.map((s) => s.id)).catch((err: unknown) => setError(describeError(err)));
   };
 
+  /** 复制镜头：副本紧跟在原镜头后面，选中它方便接着改。 */
+  const duplicateShot = (shotId: string) =>
+    run("复制镜头", async () => {
+      const detail = await api.duplicateShot(shotId);
+      const index = detail.shots.findIndex((s) => s.id === shotId);
+      applyDetail(detail, detail.shots[index + 1]?.id ?? shotId);
+    });
+
+  const splitShot = (parts: string[]) =>
+    run("拆分镜头", async () => {
+      if (!selectedShot) return;
+      const detail = await api.splitShot(selectedShot.id, parts);
+      setSplitOpen(false);
+      applyDetail(detail, selectedShot.id);
+    });
+
+  /** 与下一镜合并：只能是相邻的两个，所以直接在列表里取下一个。 */
+  const mergeWithNext = (shotId: string) => {
+    const index = shots.findIndex((s) => s.id === shotId);
+    const next = shots[index + 1];
+    if (!next) return;
+    const title = next.title || "未命名分镜";
+    if (!window.confirm(`与下一镜「${title}」合并？这一镜的场景保留，两镜的旁白与画面描述并进来，配音需要重新生成。`)) return;
+    run("合并镜头", async () => {
+      const detail = await api.mergeShots(projectId, [shotId, next.id]);
+      applyDetail(detail, shotId);
+    });
+  };
+
+  // 只换这一镜的场景：作为一步可撤销的操作进入会话历史，上一版也在服务端的版本快照里。
+  const regenerateShot = useCallback(async () => {
+    if (!selectedShot) return;
+    const saved = await api.regenerateShot(selectedShot.id);
+    history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), "重新生成场景");
+    syncShot(saved);
+  }, [history, selectedShot, syncShot]);
+
   /** 策划生成或保存之后：合入服务端返回的项目字段，分镜以工作台为准。 */
   const mergeProject = useCallback(
     (next: Project) => setProject((prev) => (prev ? { ...prev, ...next, shots: prev.shots } : prev)),
@@ -667,6 +708,20 @@ export function Workbench({ projectId }: { projectId: string }) {
     );
   }
 
+  const selectedIndex = selectedShot ? shots.findIndex((s) => s.id === selectedShot.id) : -1;
+  const shotActions: ShotActions = {
+    onDuplicate: () => {
+      if (selectedShot) void duplicateShot(selectedShot.id);
+    },
+    onSplit: () => setSplitOpen(true),
+    onMergeNext: () => {
+      if (selectedShot) mergeWithNext(selectedShot.id);
+    },
+    onRegenerate: () => void run("重新生成场景", () => regenerateShot()),
+    hasNext: selectedIndex >= 0 && selectedIndex < shots.length - 1,
+    canSplit: selectedShot ? splitSentences(selectedShot.narration).length >= 2 : false,
+  };
+
   return (
     <Shell>
       <div className="flex h-screen flex-col">
@@ -724,6 +779,10 @@ export function Workbench({ projectId }: { projectId: string }) {
           </Button>
         </div>
       </header>
+
+      {splitOpen && selectedShot ? (
+        <SplitShotDialog key={selectedShot.id} shot={selectedShot} busy={busy === "拆分镜头"} close={() => setSplitOpen(false)} onSplit={splitShot} />
+      ) : null}
 
       {planOpen && project ? (
         <PlanDialog project={project} busy={busy} close={() => setPlanOpen(false)} onProject={mergeProject} onSaveError={setError} />
@@ -935,6 +994,7 @@ export function Workbench({ projectId }: { projectId: string }) {
               if (failure) throw failure;
             }}
             busy={!!busy}
+            shotActions={shotActions}
           />
         </aside>
       </div>
