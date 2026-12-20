@@ -113,6 +113,12 @@ jobs:
       - name: 视觉回归（13 个 golden scene 与 baseline 像素对比）
         run: |
           docker run --rm videomaker-dev:ci sh -c '
-            pnpm --filter @videomaker/render exec remotion browser ensure &&
+            ok=0
+            for i in 1 2 3; do
+              pnpm --filter @videomaker/render exec remotion browser ensure && { ok=1; break; }
+              echo "remotion browser ensure 第 ${i} 次失败，重试..."
+              sleep 5
+            done
+            [ "$ok" = 1 ] || exit 1
             pnpm --filter @videomaker/render visual
           '
