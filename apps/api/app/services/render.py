@@ -8,6 +8,7 @@ import math
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -698,7 +699,38 @@ def run_video_qc(path: Path) -> dict:
     )
 
 
-def cleanup_tmp() -> None:
+def cleanup_tmp(max_age_hours: float = 24.0) -> None:
+    """清掉 renders/tmp 里的陈旧产物（评审静帧、配音与导出的临时文件）。
+
+    只删超过 max_age 的条目：API 与 worker 共用这个目录，并发进行中的导出 / 单镜渲染
+    可能正在读写新文件，整目录 rmtree 有竞态；陈旧缓存按修改时间逐个删除。
+    """
     tmp = renders_root() / "tmp"
-    if tmp.exists():
-        shutil.rmtree(tmp, ignore_errors=True)
+    if not tmp.exists():
+        return
+    cutoff = time.time() - max_age_hours * 3600
+    for entry in tmp.iterdir():
+        try:
+            if entry.is_file() and entry.stat().st_mtime < cutoff:
+                entry.unlink()
+            elif entry.is_dir():
+                _prune_tree(entry, cutoff)
+        except OSError:
+            continue
+
+
+def _prune_tree(directory: Path, cutoff: float) -> None:
+    empty = True
+    for entry in directory.iterdir():
+        try:
+            if entry.is_file() and entry.stat().st_mtime < cutoff:
+                entry.unlink()
+            elif entry.is_dir():
+                _prune_tree(entry, cutoff)
+            if entry.exists():
+                empty = False
+        except OSError:
+            empty = False
+            continue
+    if empty:
+        shutil.rmtree(directory, ignore_errors=True)

@@ -1956,12 +1956,24 @@ async def tts_shot(
     return shot
 
 
+def shot_audio_cache_name(shot: Shot) -> str:
+    """配音的本地缓存文件名：带 audio_key 哈希，换配音后是新文件，不会复用旧音频。"""
+    digest = hashlib.sha1((shot.audio_key or "").encode()).hexdigest()[:12]
+    return f"{shot.id}-{digest}.mp3"
+
+
 async def read_shot_audio(shot: Shot, tmp_dir: Path) -> Path:
-    """把配音放到本地（供渲染使用），返回本地路径。"""
+    """把配音放到本地（供渲染使用），返回本地路径。
+
+    缓存按 audio_key 区分（对象 key 不可变，同一 key 的内容恒定）；本地文件与对象
+    大小一致才复用，半途写入的残缺文件按对象重新落盘。只看「文件存在」会先静音导出、
+    后配音再导出时装进静音文件（旧配音同理），不要退回去。
+    """
     if not shot.audio_key:
         raise ValueError("该分镜还没有配音")
-    target = tmp_dir / f"{shot.id}.mp3"
+    target = tmp_dir / shot_audio_cache_name(shot)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.exists():
+    expected_size = get_storage().stat(shot.audio_key).size
+    if not target.exists() or target.stat().st_size != expected_size:
         target.write_bytes(get_storage().get_bytes(shot.audio_key))
     return target

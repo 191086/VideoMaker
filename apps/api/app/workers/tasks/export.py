@@ -63,6 +63,9 @@ async def _export(db, job) -> tuple[str, Path]:
     total = len(shots)
     tmp_audio = render_service.renders_root() / "tmp" / "audio"
     tmp_audio.mkdir(parents=True, exist_ok=True)
+    # 陈旧的临时产物（上次导出残留、写坏的片段缓存）在导出开始清掉：只删超过一天的
+    # 文件，并发进行中的导出或单镜渲染不受影响。
+    await asyncio.to_thread(render_service.cleanup_tmp)
     segments = []
     pending: list[tuple[object, dict, Path]] = []
 
@@ -83,7 +86,11 @@ async def _export(db, job) -> tuple[str, Path]:
             audio_path = await svc.read_shot_audio(shot, tmp_audio)
             audio_bytes = audio_path.read_bytes()
         else:
-            audio_path = render_service.make_silence(shot.duration, tmp_audio / f"{shot.id}.mp3")
+            # 静音文件与配音缓存区分开：read_shot_audio 的缓存名带 audio_key 哈希，
+            # 这里不能占同一个名字（先静音导出、后配音再导出会装进静音）。
+            audio_path = render_service.make_silence(
+                shot.duration, tmp_audio / f"{shot.id}-silence-{shot.duration:.2f}.mp3"
+            )
             audio_bytes = audio_path.read_bytes()
 
         audio_src = render_service.install_audio_for_render(shot.id, audio_bytes)
