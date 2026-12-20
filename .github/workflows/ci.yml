@@ -95,3 +95,36 @@ jobs:
 
       - name: pytest（unit + integration + e2e）
         run: uv run pytest -q
+
+  # 视觉回归必须在 Linux + 镜像内字体环境跑（baseline 由同一 Dockerfile 生成，
+  # 见 apps/render/golden/baselines/provenance.json），防止 visual:update 在
+  # 其他平台洗掉 baseline。
+  visual-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 构建开发镜像（与本地同一 Dockerfile，字体 / 系统库一致）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: videomaker-dev:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 视觉回归（13 个 golden scene 与 baseline 像素对比）
+        run: |
+          docker run --rm videomaker-dev:ci sh -c '
+            ok=0
+            for i in 1 2 3; do
+              pnpm --filter @videomaker/render exec remotion browser ensure && { ok=1; break; }
+              echo "remotion browser ensure 第 ${i} 次失败，重试..."
+              sleep 5
+            done
+            [ "$ok" = 1 ] || exit 1
+            pnpm --filter @videomaker/render visual
+          '

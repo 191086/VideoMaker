@@ -15,26 +15,28 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 | `apps/render` | Remotion 合成：分镜 Scene + 配音 + 字幕 → MP4 |
 | `packages/scene-dsl` | Scene DSL zod Schema（TS），前后端契约的唯一事实来源；`tokens/design-tokens.json` 是设计令牌的唯一事实来源 |
 | `packages/animation` | 动画组件注册表 + `SceneRenderer` + 字幕层，web 预览与成片共用 |
-| `scripts/services.sh` | Homebrew 本地服务管理（PostgreSQL / Redis / MinIO），本仓库不用 Docker |
+| `scripts/services.sh` | Docker 本地服务管理（PostgreSQL / Redis / MinIO + api / web / worker 开发容器） |
 
 ## 常用命令
 
+开发环境全部跑在 Docker 里：先 `scripts/services.sh start`，再用 `scripts/services.sh exec <命令>`（或 `scripts/services.sh shell` 后直接执行）。
+
 | 命令 | 用途 |
 |---|---|
-| `pnpm dev` | web :3000 + api :8000 并行启动 |
-| `pnpm worker` | Celery worker（导出任务：Remotion 渲染 + FFmpeg 拼接） |
-| `pnpm typecheck` / `pnpm lint` / `pnpm build` | 全 workspace 类型检查 / lint / 构建 |
-| `pnpm --filter @videomaker/api test` | 后端 pytest 全量（`uv run pytest -q`：unit + integration + e2e） |
-| `pnpm --filter @videomaker/api test:unit` / `test:integration` / `test:e2e` | 只跑某一层（`uv run pytest -q -m <layer>`） |
-| `pnpm --filter @videomaker/api check` | ruff check + ruff format --check + `import app.main` 冒烟（含 migrations） |
-| `pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
-| `pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
-| `pnpm render:studio` | Remotion Studio 预览合成 |
-| `pnpm test` | 前端纯逻辑测试（node test）：动画锚点、公式与视频换算、设计令牌解析、渲染代码无硬编码视觉值、撤销历史状态机 |
-| `pnpm --filter @videomaker/render visual` | 视觉回归：golden scene 渲染后与 baseline 做像素对比（`visual:update` 更新 baseline） |
-| `scripts/services.sh start / stop / status` | 本地 PG / Redis / MinIO |
+| `pnpm dev` / `pnpm worker` | 宿主机直跑（不用 Docker 的方式）：web :3000 + api :8000 并行启动 / Celery worker |
+| `scripts/services.sh start` / `stop` / `restart` | 启动 / 停止 / 重启开发环境（PG / Redis / MinIO / API / Web / Worker） |
+| `scripts/services.sh status` / `logs` | 查看容器与健康状态 / 跟踪日志 |
+| `scripts/services.sh exec pnpm typecheck` / `pnpm lint` / `pnpm build` | 全 workspace 类型检查 / lint / 构建 |
+| `scripts/services.sh exec pnpm --filter @videomaker/api test` | 后端 pytest 全量（`uv run pytest -q`：unit + integration + e2e） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api test:unit` / `test:integration` / `test:e2e` | 只跑某一层（`uv run pytest -q -m <layer>`） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api check` | ruff check + ruff format --check + `import app.main` 冒烟（含 migrations） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api migrate` | 应用数据库迁移（`alembic upgrade head`） |
+| `scripts/services.sh exec pnpm --filter @videomaker/api db:revision "message"` | autogenerate 新迁移 |
+| `scripts/services.sh exec pnpm render:studio` | Remotion Studio 预览合成 |
+| `pnpm test`（或容器内 `scripts/services.sh exec pnpm test`） | 前端纯逻辑测试（node test）：动画锚点、公式与视频换算、设计令牌解析、渲染代码无硬编码视觉值、撤销历史状态机 |
+| `scripts/services.sh exec pnpm --filter @videomaker/render visual` | 视觉回归：golden scene 渲染后与 baseline 做像素对比（`visual:update` 仅限开发容器内，更新后随 provenance.json 一起提交） |
 
-后端命令也可 `cd apps/api && uv run ...` 直接执行。LLM 连通性冒烟：`uv run python -m scripts.llm_smoke`；第一阶段验收全流程：`uv run python -m scripts.acceptance`（真实 LLM，约 5 分钟）。
+后端命令也可在容器内 `cd apps/api && uv run ...` 执行。LLM 连通性冒烟：`scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.llm_smoke"`；第一阶段验收全流程：`scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"`（真实 LLM，约 5 分钟）。
 
 ## 关键规则
 
@@ -135,11 +137,13 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 
 - JS/TS 一律 pnpm（勿用 npm / yarn）；workspace 内部依赖写 `workspace:*`。
 - Python 一律 `uv run`，勿直接用 pip。
-- 本地依赖服务用 `scripts/services.sh` 管理，不使用 Docker / docker-compose。
+- 本地开发环境用 `scripts/services.sh` + `compose.yaml` 管理，全部依赖（Node / Python / PG / Redis / MinIO / FFmpeg / Cairo / Pango）都在容器内；宿主机只需 Docker。
 - `apps/api/.env` 从 `.env.example` 复制，已被 gitignore；不要提交任何密钥。
 
 ## 完成前验证
 
-1. TS 侧改动：`pnpm typecheck && pnpm lint`。
-2. Python 侧改动：`pnpm --filter @videomaker/api test && pnpm --filter @videomaker/api check`。
-3. 改了设计令牌、Scene DSL、动画组件、布局原型或渲染管线：`pnpm --filter @videomaker/render visual` 确认 golden 对比结果——纯重构应与 baseline 像素一致，有意的视觉变化才用 `visual:update` 更新 baseline 并说明原因；必要时 `pnpm render:studio` 目视确认或跑 `uv run python -m scripts.acceptance` 验收全流程。必须跑**全量**并以最后一次代码改动之后的结果为准：只跑 `--only=` 新增场景、或沿用改动之前的通过记录，都不算验证通过（`SceneComposition` 里的 `parseScene` 规范化曾让 layout 槽位默认值生效、改变了旧 golden 的画面，而当时只验证了新场景）。
+以下命令都在开发容器内执行（`scripts/services.sh exec ...`）；宿主机直跑时把前缀换掉即可（`pnpm ...`、`cd apps/api && uv run ...`）。
+
+1. TS 侧改动：`scripts/services.sh exec pnpm typecheck && scripts/services.sh exec pnpm lint`。
+2. Python 侧改动：`scripts/services.sh exec pnpm --filter @videomaker/api test && scripts/services.sh exec pnpm --filter @videomaker/api check`。
+3. 改了设计令牌、Scene DSL、动画组件、布局原型或渲染管线：`scripts/services.sh exec pnpm --filter @videomaker/render visual` 确认 golden 对比结果——纯重构应与 baseline 像素一致，有意的视觉变化才用 `visual:update` 更新 baseline（仅限开发容器内，连同生成的 provenance.json 一起提交）并说明原因；必要时 `scripts/services.sh exec pnpm render:studio` 目视确认或跑 `scripts/services.sh exec sh -c "cd apps/api && uv run python -m scripts.acceptance"` 验收全流程。必须跑**全量**并以最后一次代码改动之后的结果为准：只跑 `--only=` 新增场景、或沿用改动之前的通过记录，都不算验证通过（`SceneComposition` 里的 `parseScene` 规范化曾让 layout 槽位默认值生效、改变了旧 golden 的画面，而当时只验证了新场景）。
