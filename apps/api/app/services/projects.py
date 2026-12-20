@@ -24,6 +24,7 @@ from app.core.brief import (
     normalize_brief,
     normalize_source,
 )
+from app.core.config import get_settings
 from app.core.media import MEDIA_SCHEME, is_media_ref, media_key
 from app.core.music import normalize_music
 from app.core.plan import apply_transition, normalize_plan
@@ -1168,7 +1169,7 @@ async def generate_storyboard(
             raise ReviewBlockedError(issues)
 
     # LLM 调用并发执行（限 3 路），结果再顺序写库：AsyncSession 不能跨任务并发使用。
-    semaphore = asyncio.Semaphore(3)
+    semaphore = asyncio.Semaphore(get_settings().llm_concurrency)
 
     async def generate(index: int, shot: Shot):
         async with semaphore:

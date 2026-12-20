@@ -143,16 +143,15 @@ async def test_openai_client_switches_to_vision_model_only_for_image_requests(mo
     )
     bodies = []
 
-    async def fake_post(body):
+    async def fake_post_stream(body):
         bodies.append(body)
-        return SimpleNamespace(
-            status_code=200, json=lambda: {"choices": [{"message": {"content": '{"ok": true}'}}]}
-        )
+        return '{"ok": true}'
 
-    monkeypatch.setattr(client, "_post", fake_post)
+    monkeypatch.setattr(client, "_post_stream", fake_post_stream)
     await client.complete_json(task="edit", system="s", payload={"a": 1})
     await client.complete_json(task="critique", system="s", payload={"a": 1}, images=[b"png"])
     assert [body["model"] for body in bodies] == ["text-model", "vision-model"]
+    assert all(body["stream"] is True for body in bodies), "请求走流式（生成再久不会整体超时）"
     assert isinstance(bodies[0]["messages"][1]["content"], str)
     assert bodies[1]["messages"][1]["content"][1]["type"] == "image_url"
 

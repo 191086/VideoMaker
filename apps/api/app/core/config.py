@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     llm_model: str = "glm-5.3-flash"
     llm_timeout: float = 240.0
+    # LLM 并发调用上限（生成分镜场景等并发路径共用）：1 = 串行，配合流式响应最稳。
+    llm_concurrency: int = 1
     llm_max_retries: int = 2
     llm_max_repair_attempts: int = 3
     # 评审静帧用的多模态模型；为空时沿用 llm_model。
