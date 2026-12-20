@@ -114,6 +114,11 @@ class Shot(Base):
     audio_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     audio_duration: Mapped[float | None] = mapped_column(Float, nullable=True)
     voice: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    """上次配音实际使用的音色（完整 voice id）。"""
+    voice_style: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    """上次配音的声音风格（VOICE_STYLES 的 key）；没有选风格时为空。"""
+    voice_rate: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    """上次配音的语速（归一化的百分比偏移，如 "+10%"）。"""
     subtitles: Mapped[list | None] = mapped_column(JSON, nullable=True)
     """edge-tts 的词级时间戳，供字幕与后续动画锚点使用。"""
     narration_cues: Mapped[list | None] = mapped_column(JSON, nullable=True)

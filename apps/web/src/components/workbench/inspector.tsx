@@ -15,6 +15,7 @@ import {
 } from "@videomaker/scene-dsl";
 import { isMediaRef, type SubtitleCue } from "@videomaker/animation";
 import { Alert, Button, Field, Input, NumberField, Select, Textarea, TextField } from "@/components/ui";
+import type { TTSOptions } from "@/lib/api";
 import { Icon } from "@/components/icon";
 import { api } from "@/lib/api";
 import { assetAspectRatio } from "@/lib/assets";
@@ -36,6 +37,32 @@ export const TTS_VOICES = [
   { value: "xiaoyi", label: "晓伊（女声，活泼）" },
   { value: "yunxi", label: "云希（男声，年轻）" },
   { value: "yunyang", label: "云扬（男声，播报）" },
+];
+
+/** 声音风格（PRD §5.7.1）：每种风格是一组音色 / 语速的缺省值，与后端 VOICE_STYLES 一一对应。 */
+export const TTS_STYLES = [
+  { value: "professional", label: "专业技术讲解", hint: "播报音色，语速稍慢" },
+  { value: "natural", label: "自然口语", hint: "温和女声，正常语速" },
+  { value: "teaching", label: "教学讲解", hint: "活泼女声，语速稍慢" },
+  { value: "energetic", label: "短视频节奏", hint: "活泼女声，语速稍快" },
+];
+
+/** 语速的快捷档位（相对正常的百分比偏移）。 */
+/** 把分镜里存的完整 voice id 映射回音色 key（id 里的音色名首字母大写，按小写匹配）；自定义 id 对不上时返回 null。 */
+function voiceKeyOf(shot: Shot | null): string | null {
+  const id = shot?.voice?.toLowerCase();
+  if (!id) return null;
+  const match = TTS_VOICES.find((v) => id.includes(v.value));
+  return match?.value ?? null;
+}
+
+export const TTS_RATES = [
+  { value: "auto", label: "跟随风格" },
+  { value: "-20", label: "慢速 −20%" },
+  { value: "-10", label: "稍慢 −10%" },
+  { value: "0", label: "标准" },
+  { value: "10", label: "稍快 +10%" },
+  { value: "20", label: "快速 +20%" },
 ];
 
 interface InspectorProps {
@@ -60,7 +87,7 @@ interface InspectorProps {
   onAiEdit: (instruction: string) => Promise<void>;
   /** 视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。失败时抛错，由调用方提示。 */
   onAiRefine: () => Promise<RefineResult | null>;
-  onTTS: (voice?: string) => Promise<void>;
+  onTTS: (options?: TTSOptions) => Promise<void>;
   /** 渲染场景里带 manim 的视频片段并回填 src（参数没变的片段直接命中缓存）。 */
   onRenderMedia?: () => Promise<void>;
   /** 项目素材库：image / video 元素从这里选来源。 */
@@ -164,7 +191,7 @@ export function Inspector(props: InspectorProps) {
           </Alert>
         ) : null}
 
-        {tab === "shot" ? <ShotTab {...props} shot={shot} /> : null}
+        {tab === "shot" ? <ShotTab key={shot.id} {...props} shot={shot} /> : null}
         {tab === "element" ? (
           <>
             <Field label="选择元素">
@@ -235,7 +262,16 @@ function ShotTab({
   busy,
   shotActions,
 }: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy" | "shotActions">) {
-  const [voice, setVoice] = useState("xiaoxiao");
+  // 配音参数的本地草稿：风格提供缺省值，音色与语速可以单独覆盖；切分镜时跟随该分镜上次配音的取值。
+  const [style, setStyle] = useState(shot?.voice_style ?? "natural");
+  const [voice, setVoice] = useState(voiceKeyOf(shot) ?? "auto");
+  const [rate, setRate] = useState(shot?.voice_rate ?? "auto");
+
+  const speech = (): TTSOptions => ({
+    style,
+    ...(voice === "auto" ? {} : { voice }),
+    ...(rate === "auto" ? {} : { rate: Number(rate) }),
+  });
   return (
     <>
       <ShotActionRow actions={shotActions} busy={busy} />
@@ -281,15 +317,32 @@ function ShotTab({
       </Field>
       <div className="rounded-lg border border-line bg-background p-3">
         <div className="mb-2 text-xs font-medium text-muted">配音</div>
-        <div className="flex items-center gap-2">
-          <Select value={voice} onChange={(e) => setVoice(e.target.value)} wrapperClassName="flex-1">
-            {TTS_VOICES.map((v) => (
-              <option key={v.value} value={v.value}>
-                {v.label}
+        <div className="grid gap-2">
+          <Select value={style} onChange={(e) => setStyle(e.target.value)}>
+            {TTS_STYLES.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label} · {item.hint}
               </option>
             ))}
           </Select>
-          <Button variant="primary" size="sm" loading={busy} onClick={() => onTTS(voice)} disabled={!shot!.narration.trim()}>
+          <div className="flex items-center gap-2">
+            <Select value={voice} onChange={(e) => setVoice(e.target.value)} wrapperClassName="flex-1" aria-label="音色">
+              <option value="auto">音色：跟随风格</option>
+              {TTS_VOICES.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </Select>
+            <Select value={rate} onChange={(e) => setRate(e.target.value)} wrapperClassName="flex-1" aria-label="语速">
+              {TTS_RATES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  语速：{item.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <Button variant="primary" size="sm" loading={busy} onClick={() => void onTTS(speech())} disabled={!shot!.narration.trim() || busy}>
             {shot!.has_audio ? "重新配音" : "生成配音"}
           </Button>
         </div>

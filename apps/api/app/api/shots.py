@@ -120,7 +120,13 @@ async def render_shot_media(shot_id: str, db: AsyncSession = Depends(get_db)):
 async def tts_shot(
     shot_id: str, payload: TTSRequest | None = None, db: AsyncSession = Depends(get_db)
 ):
-    return await svc.tts_shot(db, shot_id, payload.voice if payload else None)
+    return await svc.tts_shot(
+        db,
+        shot_id,
+        payload.voice if payload else None,
+        payload.style if payload else None,
+        payload.rate if payload else None,
+    )
 
 
 @router.get("/{shot_id}/audio")

@@ -65,6 +65,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 文本度量走 canvas `measureText`，font 简写统一经 `canvasFontSpec`（`packages/animation/src/text-metrics.ts`）生成：canvas 不认 `medium` 字重关键字，Chrome 会拒绝整条赋值并沿用上一次的字体，medium 字重的文字（字幕层）换行就会全错。不要在别处直接拼 `ctx.font`。
 - 渲染器只在 `VideoLayer`（位于时间轴 `VideoTimeContext.Provider` 之下）里调用，不要在 `SceneRenderer` 里直接调用：`HtmlVideo` 靠 context 读场景时间，hooks 落到 Provider 之上就会一直读到 0、视频永远停在第 0 帧。预览宿主要传 `playing`，视频在时间轴停住时精确停在对应帧、播放时自己走（偏差超过 0.12s 才校正）。
 - 分镜旁白修改后，旧配音与字幕自动失效，需重新配音；不要绕过该状态判断。
+- 配音参数（PRD §5.7.1）：四种声音风格是 `tts.py::VOICE_STYLES` 一张表（音色 / 语速 / 音量 / 音调的一组缺省值），解析只走 `resolve_speech`（显式 > 风格预设 > 分镜上次配音 > 系统缺省；显式选了风格就整套生效）。取值存 `Shot.voice_style` / `voice_rate`（`voice` 存实际用的完整音色 id）；音频缓存键包含全部发声参数，改语速或风格就是新音频。用户输入错误（未知风格、语速格式）抛 `ValueError` → 400，合成本身的失败才是 `TTSError` → 502。新增风格 / 音色只改 `VOICE_STYLES` / `VOICES`，前端 `TTS_STYLES` / `TTS_VOICES` 与提示词目录跟随。
 - 分镜的结构操作（复制 `duplicate_shot`、拆分 `split_shot`、合并 `merge_shots`）都保留「第一个镜头」所在的那一行：它的场景、布局与版本历史不丢，其余各段是紧跟其后的新镜头（场景待生成）；版本来源记 `duplicate` / `split` / `merge`，新增来源要同步 `VERSION_SOURCE_LABELS`。拆分只是把旁白重新分段（各段拼接必须等于原旁白，忽略空白），切句与归段的纯逻辑在 `apps/web/src/lib/shots.ts`。合并只能是相邻的镜头。
 - 单镜重新生成（`regenerate_shot`）只写这一个分镜（PRD §5.2.4：不影响其他已完成的镜头）；生成失败时上一版场景原样保留，接口返回 422 与校验问题，不要因为还留着旧场景就当成成功。
 - 增删分镜的服务在 commit 之后用 `_reload_project` 重新载入项目再返回：内存里的分镜集合是追加时的顺序，身份映射里已有的项目不会再查一次就重载集合，接口会按错误的顺序返回。

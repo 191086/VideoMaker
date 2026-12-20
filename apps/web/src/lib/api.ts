@@ -24,6 +24,14 @@ export type ShotUpdateBody = Partial<
   history_label?: string;
 };
 
+/** 配音的发声参数（PRD §5.7.1）：风格是一组缺省值，音色与语速可以单独覆盖它。 */
+export interface TTSOptions {
+  voice?: string;
+  style?: string;
+  /** 语速的百分比偏移（-50 ~ 50）。 */
+  rate?: number;
+}
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export { ApiError, describeError } from "./api-error";
@@ -109,7 +117,9 @@ export const api = {
   generateStoryboard: (id: string, regenerate = false) =>
     request<ProjectDetail>(`/api/projects/${id}/storyboard`, json({ regenerate })),
   applyStyle: (id: string) => request<ProjectDetail>(`/api/projects/${id}/apply-style`, { method: "POST" }),
-  generateTTS: (id: string, voice?: string) => request<ProjectDetail>(`/api/projects/${id}/tts`, json(voice ? { voice } : {})),
+  /** 配音参数：都不传时各分镜沿用自己上次配音的取值。 */
+  generateTTS: (id: string, options?: TTSOptions) =>
+    request<ProjectDetail>(`/api/projects/${id}/tts`, json(options ?? {})),
   exportProject: (id: string) => request<RenderJob>(`/api/projects/${id}/export`, { method: "POST" }),
 
   addShot: (projectId: string, body: { after_shot_id?: string | null }) =>
@@ -130,7 +140,7 @@ export const api = {
   aiEditShot: (id: string, instruction: string) => request<Shot>(`/api/shots/${id}/ai-edit`, json({ instruction })),
   // 同步接口：渲染静帧 + 多轮评审修改，真实模型下需要几分钟到十几分钟。
   aiRefineShot: (id: string) => request<RefineResult>(`/api/shots/${id}/ai-refine`, json({})),
-  ttsShot: (id: string, voice?: string) => request<Shot>(`/api/shots/${id}/tts`, json(voice ? { voice } : {})),
+  ttsShot: (id: string, options?: TTSOptions) => request<Shot>(`/api/shots/${id}/tts`, json(options ?? {})),
   // 渲染（或从缓存取）场景里带 manim 的视频片段；参数没变的片段不会重复渲染。
   listShotVersions: (id: string) => request<SceneVersionSummary[]>(`/api/shots/${id}/versions`),
   restoreShotVersion: (id: string, version: number) =>

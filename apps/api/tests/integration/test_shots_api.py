@@ -49,6 +49,32 @@ def _element(scene: dict, element_id: str) -> dict:
     return next(element for element in scene["elements"] if element["id"] == element_id)
 
 
+async def _audio_key(db: AsyncSession, shot_id: str) -> str | None:
+    """分镜当前指向的音频对象（缓存键）。"""
+    shot = (await db.execute(select(Shot).where(Shot.id == shot_id))).scalar_one()
+    await db.refresh(shot)
+    return shot.audio_key
+
+
+# 假的 edge-tts：记录每次合成用的发声参数，返回固定的时长与词级时间戳。
+@pytest.fixture
+def fake_speech(monkeypatch):
+    from app.services import tts as tts_service
+
+    calls: list[dict] = []
+
+    async def fake_synthesize(text, voice, out_path, *, rate="+0%", volume="+0%", pitch="+0Hz"):
+        calls.append({"text": text, "voice": voice, "rate": rate, "volume": volume, "pitch": pitch})
+        out_path.write_bytes(b"ID3fake-audio")
+        return tts_service.SpeechResult(
+            duration=4.2,
+            words=[tts_service.WordCue(start=0.2, end=1.0, text="旁白")],
+        )
+
+    monkeypatch.setattr(tts_service, "synthesize_speech", fake_synthesize)
+    return calls
+
+
 # ---------------------------------------------------------------------------
 # 更新分镜
 # ---------------------------------------------------------------------------
@@ -659,3 +685,98 @@ async def test_regenerate_shot_reports_failure_and_keeps_the_previous_scene(
     assert after["scene"] == before["scene"]
     assert after["scene_version"] == before["scene_version"]
     assert after["dsl_status"] == "ok" and after["dsl_errors"]
+
+
+# ---------------------------------------------------------------------------
+# 配音参数（语速与风格预设，PRD §5.7.1）
+# ---------------------------------------------------------------------------
+
+
+async def test_tts_applies_style_and_rate_and_persists_them(
+    client: AsyncClient, project: dict, fake_speech
+) -> None:
+    shot = await _add_shot(client, project["id"], narration="一段旁白。")
+    response = await client.post(
+        f"/api/shots/{shot['id']}/tts", json={"style": "professional", "rate": 10}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # 显式语速覆盖风格的语速；风格的音量 / 音调仍生效；取值落库。
+    assert body["voice_style"] == "professional"
+    assert body["voice_rate"] == "+10%"
+    assert fake_speech == [
+        {
+            "text": "一段旁白。",
+            "voice": "zh-CN-YunyangNeural",
+            "rate": "+10%",
+            "volume": "+0%",
+            "pitch": "-2Hz",
+        }
+    ]
+    stored = await client.get(f"/api/projects/{project['id']}")
+    saved = next(shot for shot in stored.json()["shots"] if shot["id"] == shot["id"])
+    assert saved["voice_style"] == "professional" and saved["voice_rate"] == "+10%"
+    assert saved["has_audio"] and saved["subtitles"] and saved["narration_cues"]
+
+
+async def test_tts_without_params_reuses_the_stored_style(
+    client: AsyncClient, project: dict, db: AsyncSession, fake_speech
+) -> None:
+    shot = await _add_shot(client, project["id"], narration="一段旁白。")
+    await client.post(f"/api/shots/{shot['id']}/tts", json={"style": "teaching"})
+    fake_speech.clear()
+    # 重新配音不传参数：沿用上次的风格与音色。
+    again = await client.post(f"/api/shots/{shot['id']}/tts", json={})
+    assert again.status_code == 200
+    assert again.json()["voice"] == "zh-CN-XiaoyiNeural"
+    assert again.json()["voice_rate"] == "-4%"
+    assert fake_speech[0]["voice"] == "zh-CN-XiaoyiNeural" and fake_speech[0]["rate"] == "-4%"
+
+
+async def test_tts_audio_cache_key_follows_the_speech_options(
+    client: AsyncClient, project: dict, db: AsyncSession, fake_speech, isolated_media
+) -> None:
+    shot = await _add_shot(client, project["id"], narration="一段旁白。")
+    await client.post(f"/api/shots/{shot['id']}/tts", json={"style": "natural"})
+    key_a = await _audio_key(db, shot["id"])
+    fake_speech.clear()
+    # 语速不同 → 缓存键不同（音频内容不同）。
+    faster = await client.post(
+        f"/api/shots/{shot['id']}/tts", json={"style": "natural", "rate": 20}
+    )
+    key_b = await _audio_key(db, shot["id"])
+    assert key_b != key_a
+    assert faster.json()["voice_rate"] == "+20%"
+    fake_speech.clear()
+    # 参数与上一次相同 → 同一个音频对象（不合成第三份）。
+    await client.post(f"/api/shots/{shot['id']}/tts", json={"style": "natural", "rate": 20})
+    key_c = await _audio_key(db, shot["id"])
+    assert key_c == key_b
+    assert len({key_a, key_b, key_c}) == 2
+    # 音频对象确实在存储里。
+    assert {key_a, key_b} <= set(isolated_media.objects)
+
+
+async def test_tts_rejects_unknown_style_and_out_of_range_rate(
+    client: AsyncClient, project: dict
+) -> None:
+    shot = await _add_shot(client, project["id"], narration="一段旁白。")
+    unknown = await client.post(f"/api/shots/{shot['id']}/tts", json={"style": "whisper"})
+    assert unknown.status_code == 400
+    assert "不支持的配音风格" in unknown.json()["detail"]
+    fast = await client.post(f"/api/shots/{shot['id']}/tts", json={"rate": 80})
+    assert fast.status_code == 422
+    assert fast.json()["detail"][0]["loc"] == ["body", "rate"]
+
+
+async def test_project_tts_passes_the_options_to_every_shot(
+    client: AsyncClient, project: dict, fake_speech
+) -> None:
+    await _add_shot(client, project["id"], narration="第一镜。")
+    await _add_shot(client, project["id"], narration="第二镜。")
+    response = await client.post(f"/api/projects/{project['id']}/tts", json={"style": "energetic"})
+    assert response.status_code == 200, response.text
+    assert [call["voice"] for call in fake_speech] == ["zh-CN-XiaoyiNeural"] * 2
+    assert all(call["rate"] == "+10%" and call["volume"] == "+8%" for call in fake_speech)
+    for shot in response.json()["shots"]:
+        assert shot["voice_style"] == "energetic" and shot["voice_rate"] == "+10%"

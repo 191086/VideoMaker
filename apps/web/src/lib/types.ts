@@ -117,6 +117,10 @@ export interface Shot {
   has_audio: boolean;
   audio_duration: number | null;
   voice: string | null;
+  /** 上次配音的声音风格（后端 VOICE_STYLES 的 key）；没选风格时为 null。 */
+  voice_style: string | null;
+  /** 上次配音的语速（归一化的百分比偏移，如 "+10%"）。 */
+  voice_rate: string | null;
   subtitles: SubtitleCue[] | null;
   narration_cues: WordCue[] | null;
   updated_at: string;

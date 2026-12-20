@@ -189,6 +189,8 @@ class ShotOut(_ORM):
     has_audio: bool
     audio_duration: float | None
     voice: str | None
+    voice_style: str | None
+    voice_rate: str | None
     subtitles: list | None
     narration_cues: list | None
     updated_at: datetime
@@ -333,7 +335,14 @@ class AIEditRequest(BaseModel):
 
 
 class TTSRequest(BaseModel):
+    """配音参数：都不传时沿用分镜上次配音的取值（第一次配音用系统缺省）。
+
+    风格（style）提供音色 / 语速 / 音量的一组缺省值；显式的 voice / rate 可以单独覆盖它。
+    """
+
     voice: str | None = Field(default=None, max_length=64)
+    style: str | None = Field(default=None, max_length=32)
+    rate: int | None = Field(default=None, ge=-50, le=50, description="语速的百分比偏移")
 
 
 class RefineRequest(BaseModel):

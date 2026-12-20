@@ -105,7 +105,9 @@ async def generate_tts(
     project_id: str, payload: TTSRequest | None = None, db: AsyncSession = Depends(get_db)
 ):
     voice = payload.voice if payload else None
-    return await svc.generate_tts(db, project_id, voice)
+    style = payload.style if payload else None
+    rate = payload.rate if payload else None
+    return await svc.generate_tts(db, project_id, voice, style=style, rate=rate)
 
 
 @router.post(

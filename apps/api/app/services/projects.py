@@ -464,6 +464,8 @@ def _copy_shot(source: Shot, *, order_index: int, scene_version: int = 0) -> Sho
         audio_key=source.audio_key,
         audio_duration=source.audio_duration,
         voice=source.voice,
+        voice_style=source.voice_style,
+        voice_rate=source.voice_rate,
         subtitles=copy.deepcopy(source.subtitles),
         narration_cues=copy.deepcopy(source.narration_cues),
     )
@@ -787,12 +789,15 @@ async def regenerate_shot(db, shot_id: str) -> Shot:
     return shot
 
 
-async def generate_tts(db, project_id: str, voice: str | None) -> Project:
+async def generate_tts(
+    db, project_id: str, voice: str | None, style: str | None = None, rate: int | None = None
+) -> Project:
+    """给全部分镜配音。参数传给每一镜；不传时各镜沿用自己上次配音的取值。"""
     project = await get_project(db, project_id, with_shots=True)
     for shot in project.shots:
         if not shot.narration.strip():
             continue
-        await synthesize_shot(shot, voice=voice)
+        await synthesize_shot(shot, voice=voice, style=style, rate=rate)
         await db.commit()
     # 配音可能把分镜拉长到不短于音频：项目总时长跟着更新。
     await refresh_project_duration(db, project.id)
@@ -1286,25 +1291,50 @@ async def ai_refine_shot(
 # ---------------------------------------------------------------------------
 
 
-async def synthesize_shot(shot: Shot, *, voice: str | None) -> Shot:
-    """合成分镜旁白：生成音频、上传 MinIO、生成字幕，并按音频长度调整时长。"""
-    voice_id = tts_service.resolve_voice(voice or shot.voice)
+async def synthesize_shot(
+    shot: Shot, *, voice: str | None = None, style: str | None = None, rate: int | None = None
+) -> Shot:
+    """合成分镜旁白：生成音频、上传 MinIO、生成字幕，并按音频长度调整时长。
+
+    发声参数按「显式 > 风格预设 > 分镜上次配音 > 系统缺省」解析；音频缓存键包含全部
+    发声参数：旁白、音色、语速或风格任一不同都是不同的音频。
+    """
+    options = tts_service.resolve_speech(
+        voice,
+        style,
+        rate,
+        stored_voice=shot.voice,
+        stored_style=shot.voice_style,
+        stored_rate=shot.voice_rate,
+    )
     if not shot.narration.strip():
         raise ValueError("旁白为空，无法配音")
 
     tmp_dir = render_service.renders_root() / "tmp" / "tts"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     local = tmp_dir / f"{shot.id}.mp3"
-    speech = await tts_service.synthesize_speech(shot.narration, voice_id, local)
+    speech = await tts_service.synthesize_speech(
+        shot.narration,
+        options.voice,
+        local,
+        rate=options.rate,
+        volume=options.volume,
+        pitch=options.pitch,
+    )
     audio_duration = speech.duration
 
-    digest = hashlib.sha1(f"{shot.narration}|{voice_id}".encode()).hexdigest()[:12]
+    digest_source = (
+        f"{shot.narration}|{options.voice}|{options.rate}|{options.volume}|{options.pitch}"
+    )
+    digest = hashlib.sha1(digest_source.encode()).hexdigest()[:12]
     key = f"tts/{shot.id}/{digest}.mp3"
     get_storage().put_file(key, local, content_type="audio/mpeg")
 
     shot.audio_key = key
     shot.audio_duration = round(audio_duration, 3)
-    shot.voice = voice_id
+    shot.voice = options.voice
+    shot.voice_style = options.style
+    shot.voice_rate = options.rate
     shot.subtitles = tts_service.build_cues(shot.narration, audio_duration, words=speech.words)
     shot.narration_cues = [word.as_dict() for word in speech.words]
 
@@ -1405,9 +1435,12 @@ def _version_out(row: SceneVersion, *, with_scene: bool) -> SceneVersionOut:
     )
 
 
-async def tts_shot(db, shot_id: str, voice: str | None) -> Shot:
+async def tts_shot(
+    db, shot_id: str, voice: str | None, style: str | None = None, rate: int | None = None
+) -> Shot:
+    """只给这一个分镜配音（分镜独立配音，PRD §5.7.1）。"""
     shot = await get_shot(db, shot_id)
-    await synthesize_shot(shot, voice=voice)
+    await synthesize_shot(shot, voice=voice, style=style, rate=rate)
     await refresh_project_duration(db, shot.project_id)
     await db.commit()
     await db.refresh(shot)

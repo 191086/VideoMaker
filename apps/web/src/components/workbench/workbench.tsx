@@ -26,7 +26,7 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, assetUsagesOf, describeError, type ShotUpdateBody } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, describeError, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
 import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
@@ -482,9 +482,9 @@ export function Workbench({ projectId }: { projectId: string }) {
   }, [history, selectedShot]);
 
   const ttsShot = useCallback(
-    async (voice?: string) => {
+    async (options?: TTSOptions) => {
       if (!selectedShot) return;
-      const saved = await api.ttsShot(selectedShot.id, voice);
+      const saved = await api.ttsShot(selectedShot.id, options);
       history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), "重新配音");
       synced.current.set(saved.id, JSON.stringify(saved));
     },
@@ -1010,7 +1010,7 @@ export function Workbench({ projectId }: { projectId: string }) {
               });
               return outcome;
             }}
-            onTTS={async (voice) => run("配音", () => ttsShot(voice))}
+            onTTS={async (options) => run("配音", () => ttsShot(options))}
             onRenderMedia={async () => {
               run("渲染片段", () => renderMedia());
             }}
