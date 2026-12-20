@@ -14,7 +14,7 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.core.media import media_file_name, media_refs
-from app.core.music import MusicMixPlan, afade_filter
+from app.core.music import MusicMixPlan, afade_filter, trim_filter
 from app.core.transitions import Transition, transition_filter_graph
 from app.core.video_qc import parse_blackdetect, parse_silencedetect, summarize_qc
 from app.services.storage import get_storage
@@ -459,45 +459,75 @@ def _concat_with_transitions(
 def mix_music(video: Path, music_path: Path, plan: MusicMixPlan, out_path: Path) -> None:
     """把背景音乐混进拼接后的成片（PRD §5.7.3）。
 
-    视频流直接 copy，只重编码音频：BGM 的裁剪 / 音量 / 淡入淡出滤镜由 core.music 生成
-    （纯逻辑、可单测），循环用输入端的 -stream_loop（裁剪段整段重复），两路音频 amix
-    （normalize=0 保持各自音量，配音不被压低），时长以成片为准。
+    视频流直接 copy，只重编码音频：两路音频 amix（normalize=0 保持各自音量，配音不被
+    压低），时长以成片为准。裁剪与循环分两步——先把 [trimStart, trimEnd] 落成临时段
+    文件，再对这一段 -stream_loop；循环只能套在裁剪后的段上（滤镜由 core.music 生成，
+    纯逻辑、可单测），反过来会在循环拼接的时间流上裁全局时间戳，段不成立于循环。
     """
     settings = get_settings()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    command = [
-        settings.ffmpeg_bin,
-        "-y",
-        "-loglevel",
-        "error",
-        "-i",
-        str(video.resolve()),
-    ]
-    if plan.loop_segments > 0:
-        command.extend(["-stream_loop", str(plan.loop_segments)])
-    command.extend(["-i", str(music_path.resolve())])
-    command.extend(
-        [
-            "-filter_complex",
-            f"[1:a]{afade_filter(plan)}[bgm];[0:a][bgm]amix=inputs=2:duration=first:normalize=0[aout]",
-            "-map",
-            "0:v",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-movflags",
-            "+faststart",
-            str(out_path.resolve()),
+    source = music_path
+    segment_file = out_path.with_name(f"{out_path.stem}.bgm-segment.wav")
+    trim = trim_filter(plan)
+    if trim:
+        extracted = subprocess.run(
+            [
+                settings.ffmpeg_bin,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(music_path.resolve()),
+                "-af",
+                trim,
+                "-c:a",
+                "pcm_s16le",
+                str(segment_file.resolve()),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if extracted.returncode != 0 or not segment_file.exists():
+            raise RenderError(f"背景音乐裁剪失败：\n{extracted.stderr[-800:]}")
+        source = segment_file
+    try:
+        command = [
+            settings.ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(video.resolve()),
         ]
-    )
-    result = subprocess.run(command, capture_output=True, text=True, timeout=600)
-    if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
-        raise RenderError(f"背景音乐混音失败：\n{result.stderr[-800:]}")
+        if plan.loop_segments > 0:
+            command.extend(["-stream_loop", str(plan.loop_segments)])
+        command.extend(["-i", str(source.resolve())])
+        command.extend(
+            [
+                "-filter_complex",
+                f"[1:a]{afade_filter(plan)}[bgm];[0:a][bgm]amix=inputs=2:duration=first:normalize=0[aout]",
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-movflags",
+                "+faststart",
+                str(out_path.resolve()),
+            ]
+        )
+        result = subprocess.run(command, capture_output=True, text=True, timeout=600)
+        if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            raise RenderError(f"背景音乐混音失败：\n{result.stderr[-800:]}")
+    finally:
+        if segment_file.exists():
+            segment_file.unlink(missing_ok=True)
 
 
 def probe_media_duration(path: Path) -> float:

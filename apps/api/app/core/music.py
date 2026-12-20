@@ -57,6 +57,8 @@ class MusicMixPlan:
     """裁剪段的起点；None 的 trim_end 表示不设终点（裁到素材末尾）。"""
     trim_end: float | None
     loop_segments: int
+    segment: float
+    """裁剪段长度（秒）：mix_music 先裁出这一段，再对它做 -stream_loop 循环。"""
     volume: float
     fade_in_duration: float
     fade_out_start: float
@@ -107,6 +109,7 @@ def mix_plan(
         trim_start=trim_start,
         trim_end=trim_end,
         loop_segments=loop_segments,
+        segment=segment,
         volume=volume,
         fade_in_duration=fade_in,
         fade_out_start=max(0.0, total - fade_out),
@@ -114,18 +117,22 @@ def mix_plan(
     )
 
 
-def afade_filter(plan: MusicMixPlan) -> str:
-    """BGM 音频链的 FFmpeg 滤镜：裁剪 → 音量 → 淡入 → 淡出。
+def trim_filter(plan: MusicMixPlan) -> str:
+    """裁剪段的 FFmpeg 滤镜（空字符串 = 不裁剪，整段素材直接用）。
 
-    循环用输入端的 -stream_loop（见 mix_music），这里只处理裁剪与包络。
+    裁剪发生在循环之前（mix_music 先把 [trimStart, trimEnd] 落成临时段文件，再对
+    这一段 -stream_loop）：-stream_loop 在输入端先复制、后 atrim 会把全局时间戳
+    [trimStart, trimEnd] 裁进循环拼接里，循环段不从 trimStart 起、end 语义也错。
     """
-    parts = []
-    if plan.trim_start > 0 or plan.trim_end is not None:
-        # 循环流的时间戳连续递增，atrim 只裁掉全局的开头 / 结尾：语义是「裁剪段整段循环」。
-        end = f":end={plan.trim_end:.3f}" if plan.trim_end is not None else ""
-        parts.append(f"atrim=start={plan.trim_start:.3f}{end}")
-        parts.append("asetpts=PTS-STARTPTS")
-    parts.append(f"volume={plan.volume:.3f}")
+    if plan.trim_start <= 0 and plan.trim_end is None:
+        return ""
+    end = f":end={plan.trim_end:.3f}" if plan.trim_end is not None else ""
+    return f"atrim=start={plan.trim_start:.3f}{end},asetpts=PTS-STARTPTS"
+
+
+def afade_filter(plan: MusicMixPlan) -> str:
+    """BGM 音频链的包络滤镜：音量 → 淡入 → 淡出（作用在裁剪段循环后的完整时间线上）。"""
+    parts = [f"volume={plan.volume:.3f}"]
     if plan.fade_in_duration > 0:
         parts.append(f"afade=t=in:st=0.000:d={plan.fade_in_duration:.3f}")
     if plan.fade_out_duration > 0:
