@@ -632,34 +632,110 @@ def probe_video(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def normalize_loudness(video: Path) -> float:
-    """统一响度（PRD 第三阶段）：EBU R128 的单通 loudnorm，目标 -16 LUFS（短视频平台标准）。
+# 统一响度的目标（EBU R128，短视频平台标准）：目标响度 -16 LUFS、真峰值 -1.5 dBTP、
+# 响度范围 11 LU。两遍归一化都用同一组目标参数。
+LOUDNORM_TARGET = "I=-16:TP=-1.5:LRA=11"
+# 成片音频统一 48kHz（响度归一在动态模式下会把采样率重采样到 192kHz）。
+LOUDNORM_SAMPLE_RATE = 48000
 
-    视频流 copy 只重编码音频；返回归一化后的时长。有 BGM 与没有 BGM 的成片从此同一响度，
-    多镜拼接的音量差也被拉平。
+
+def parse_loudnorm_measurements(output: str) -> dict | None:
+    """解析单通 loudnorm 的 print_format=json 测量结果（混在 ffmpeg 日志输出里）。
+
+    解析失败（找不到 JSON 或字段缺失）返回 None，由调用方退回动态单通模式。
     """
+    start, end = output.find("{"), output.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(output[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    fields = (
+        ("input_i", "measured_I"),
+        ("input_tp", "measured_TP"),
+        ("input_lra", "measured_LRA"),
+        ("input_thresh", "measured_threshold"),
+        ("target_offset", "target_offset"),
+    )
+    if not all(source in data for source, _ in fields):
+        return None
+    return {alias: data[source] for source, alias in fields}
+
+
+def loudnorm_filter(measurements: dict | None) -> str:
+    """响度归一化的 -af 滤镜：有测量参数时走两遍线性模式，否则动态单通。
+
+    单通 loudnorm 是动态处理，会把 48kHz 源重采样到 192kHz、且对整片增益估计偏保守；
+    两遍 linear=true 按实测参数做纯增益，响度精确落在目标上（审查 M9）。
+    """
+    if measurements is None:
+        return f"loudnorm={LOUDNORM_TARGET}"
+    params = ":".join(f"{key}={value}" for key, value in measurements.items())
+    return f"loudnorm={LOUDNORM_TARGET}:linear=true:{params}"
+
+
+def build_loudnorm_command(ffmpeg_bin: str, video: Path, out_path: Path, measurements: dict | None):
+    """第二遍（应用增益）的完整命令：视频流 copy 只重编码音频，输出统一 48kHz。"""
+    return [
+        ffmpeg_bin,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(video.resolve()),
+        "-af",
+        loudnorm_filter(measurements),
+        "-ar",
+        str(LOUDNORM_SAMPLE_RATE),
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "160k",
+        "-movflags",
+        "+faststart",
+        str(out_path.resolve()),
+    ]
+
+
+def measure_loudness(video: Path) -> dict | None:
+    """第一遍：跑 loudnorm 测量（不产出文件），返回解析出的实测参数。"""
     settings = get_settings()
-    normalized = video.with_name(video.stem + ".loudnorm.mp4")
     result = subprocess.run(
         [
             settings.ffmpeg_bin,
-            "-y",
-            "-loglevel",
-            "error",
+            "-hide_banner",
             "-i",
             str(video.resolve()),
             "-af",
-            "loudnorm=I=-16:TP=-1.5:LRA=11",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-movflags",
-            "+faststart",
-            str(normalized.resolve()),
+            f"loudnorm={LOUDNORM_TARGET}:print_format=json",
+            "-f",
+            "null",
+            "-",
         ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    if result.returncode != 0:
+        raise RenderError(f"响度测量失败：\n{(result.stderr or result.stdout)[-800:]}")
+    return parse_loudnorm_measurements(result.stderr or "")
+
+
+def normalize_loudness(video: Path) -> float:
+    """统一响度（PRD 第三阶段）：EBU R128 两遍 loudnorm，目标 -16 LUFS。
+
+    第一遍测量整片实测响度，第二遍 linear 模式按实测参数加增益（响度准确落点，
+    不做动态处理），输出统一 48kHz。视频流 copy 只重编码音频；返回归一化后的时长。
+    有 BGM 与没有 BGM 的成片从此同一响度，多镜拼接的音量差也被拉平。
+    """
+    settings = get_settings()
+    measurements = measure_loudness(video)
+    normalized = video.with_name(video.stem + ".loudnorm.mp4")
+    result = subprocess.run(
+        build_loudnorm_command(settings.ffmpeg_bin, video, normalized, measurements),
         capture_output=True,
         text=True,
         timeout=600,
