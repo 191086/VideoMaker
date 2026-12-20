@@ -1,0 +1,11 @@
+{
+  "generatedAt": "2026-12-20T17:47:19.123Z",
+  "platform": "linux/arm64",
+  "inContainer": true,
+  "gitSha": null,
+  "fontStixTwoMath": "STIX Two Math|/usr/local/share/fonts/opentype/stix-two/STIXTwoMath-Regular.ttf",
+  "fontSongtiFallback": "Inter|/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+  "fontInter": "Inter|/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+  "chromeHeadlessShell": "158.0.8127.2-remotion-v3 (Chromium 158.0.8127.2)",
+  "remotion": "4.0.550"
+}
