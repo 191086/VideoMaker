@@ -106,13 +106,29 @@ def test_sandbox_python_check_parses_real_scene_py_with_insertions(staging_root:
     assert '"iou_demo": IouDemoProps,' in sandbox_scene
 
 
-def test_sandbox_typecheck_builds_patched_sandbox(monkeypatch, staging_root: Path) -> None:
+def test_sandbox_typecheck_builds_patched_sandbox(monkeypatch, tmp_path: Path) -> None:
     """沙箱副本里 schema 补了 props 与联合分支、组件文件落位、依赖指到沙箱副本。
 
+    fixture 是自建的迷你仓库（含 node_modules 桩目录，测试数据而非 mock 被测单元）：
+    不依赖真实仓库的 workspace 依赖是否安装——CI 只装 Python 依赖时 node_modules
+    不存在，此前 _link_node_modules 对缺失的 source 直接 iterdir 崩溃（回归）。
     tsc 本身由人工验收跑（这里替换 _run_status 避免真编译）。
     """
-    staging = staging_root / "iou_demo"
+    repo = _seed_workspace(tmp_path)
+    (repo / "packages/animation/node_modules/@videomaker").mkdir(parents=True, exist_ok=True)
+    for package in ("packages/animation", "packages/scene-dsl"):
+        (repo / package / "node_modules").mkdir(parents=True, exist_ok=True)
+        (repo / package / "tsconfig.json").write_text('{"compilerOptions": {"noEmit": true}}\n')
+        (repo / package / "package.json").write_text('{"name": "stub"}\n')
+    (repo / "packages/scene-dsl/tokens").mkdir(parents=True, exist_ok=True)
+    (repo / "packages/scene-dsl/tokens/design-tokens.json").write_text("{}\n")
+    (repo / "packages/animation/src/registry.ts").write_text("export const x = 1;\n")
+
+    monkeypatch.setattr(harvest_service, "_repo_path", lambda *parts: repo.joinpath(*parts))
+    monkeypatch.setattr(harvest_service, "_staging_root", lambda: tmp_path / "harvest")
     monkeypatch.setattr(harvest_service, "_run_status", lambda command, cwd=None: (True, ""))
+
+    staging = tmp_path / "harvest" / "iou_demo"
     ok, report = harvest_service._sandbox_typecheck(_component(), staging)
     assert ok, report
 

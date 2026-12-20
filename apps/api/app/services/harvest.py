@@ -368,24 +368,29 @@ def _link_node_modules(
     """把包的 node_modules 结构镜像成沙箱内的符号链接（target 必须是真实目录）。
 
     整目录 symlink 的话覆盖其中的子条目会动到真实仓库的文件，这里逐条目链接；
-    skip 的条目不镜像（由调用方用覆盖 / 单独调用处理）。
+    skip 的条目不镜像（由调用方用覆盖 / 单独调用处理）。source 不存在（CI 只装了
+    Python 依赖、workspace 未安装）时直接跳过：没有内容可链接，链接步本身是 no-op。
     """
+    if not source.exists():
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
     target.mkdir(exist_ok=True)
     overrides = overrides or {}
     skip = skip or set()
     for entry in source.iterdir():
-        if entry.name in skip:
+        if entry.name in skip or entry.name in overrides:
             continue
         link = target / entry.name
         if not link.exists():
-            if entry.name in overrides:
-                os.symlink(overrides[entry.name].resolve(), link)
-            else:
-                # 绝对目标：相对路径在 macOS 的 /tmp → /private/var 这类目录差异下会
-                # 算错层数（relpath 不解析符号链接），链出来的 .bin 是死链。沙箱与克隆
-                # 都是本机临时目录，绝对目标没有跨机器问题。
-                os.symlink(entry.resolve(), link)
+            # 绝对目标：相对路径在 macOS 的 /tmp → /private/var 这类目录差异下会
+            # 算错层数（relpath 不解析符号链接），链出来的 .bin 是死链。沙箱与克隆
+            # 都是本机临时目录，绝对目标没有跨机器问题。
+            os.symlink(entry.resolve(), link)
+    # overrides 与 source 内容无关（比如空目录里的 @videomaker/scene-dsl）：单独成环。
+    for name, dest in overrides.items():
+        link = target / name
+        if not link.exists():
+            os.symlink(dest.resolve(), link)
 
 
 def _sandbox_python_check(component: dict, staging: Path) -> tuple[bool, str]:
