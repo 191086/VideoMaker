@@ -130,6 +130,21 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 中性提示（如「已另存为模板」）：与错误分开，避免成功的消息顶着红色。
   const [notice, setNotice] = useState<string | null>(null);
   const [componentOpen, setComponentOpen] = useState(false);
+  const componentImportRef = useRef<HTMLInputElement>(null);
+  const importComponentPackage = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const packageData = JSON.parse(await file.text()) as { key?: string };
+      const result = await api.importComponentPackage(packageData);
+      setNotice(
+        result.audit_pass
+          ? `组件 ${result.key} 已导入并通过契约检查（工作区未提交，评审后随仓库提交）`
+          : `组件 ${result.key} 导入后未通过契约检查：${result.audit ?? ""}`,
+      );
+    } catch (err) {
+      setError(describeError(err));
+    }
+  };
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [sceneIssues, setSceneIssues] = useState<SceneIssue[]>([]);
@@ -1119,9 +1134,35 @@ export function Workbench({ projectId }: { projectId: string }) {
                 />
               ) : sidebarTab === "assets" ? (
                 <div className="flex min-h-0 flex-col gap-2">
-                <Button size="sm" onClick={() => setComponentOpen(true)}>
-                  AI 生成组件
-                </Button>
+                <div className="flex gap-1.5">
+                  <Button size="sm" onClick={() => setComponentOpen(true)}>
+                    AI 生成组件
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const key = window.prompt("要分享的组件 key（如 feature_map）：");
+                      if (key) window.open(api.componentShareUrl(key.trim()), "_blank");
+                    }}
+                    title="导出组件分享包（JSON）：TSX 实现、两侧 props 与目录说明一并带走"
+                  >
+                    导出组件
+                  </Button>
+                  <Button size="sm" onClick={() => componentImportRef.current?.click()} title="导入组件分享包（应用到工作区，评审后提交）">
+                    导入组件
+                  </Button>
+                  <input
+                    ref={componentImportRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    aria-label="选择组件分享包文件"
+                    onChange={(event) => {
+                      void importComponentPackage(event.target.files?.[0]);
+                      event.target.value = "";
+                    }}
+                  />
+                </div>
                 <AssetsPanel
                   assets={assets ?? []}
                   loading={assets === null}

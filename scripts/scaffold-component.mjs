@@ -159,6 +159,12 @@ for (const [relativePath, old, replacement] of [
     "code, image, video。",
     `code, ${name}, image, video。`,
   ],
+  // 清单被格式化拆行时第一处锚点可能失配：兜底再试「video。」在行内的形态。
+  [
+    "apps/api/app/services/prompts.py",
+    "image, video。",
+    `${name}, image, video。`,
+  ],
   ["apps/api/app/services/layouts.py", '    "code",\n}', `    "code",\n    "${name}",\n}`],
   ["packages/animation/src/layouts.ts", '"code"]);', `"code", "${name}"]);`],
 ]) {

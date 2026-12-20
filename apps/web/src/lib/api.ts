@@ -161,6 +161,13 @@ export const api = {
       json(body),
     );
   },
+  // 组件分享（第四阶段）：导出下载链接；导入分享包（应用到工作区并跑契约检查）。
+  componentShareUrl: (key: string) => `${API_BASE}/api/components/${key}/share`,
+  importComponentPackage: (packageData: unknown) =>
+    request<{ key: string; steps: string[]; audit_pass: boolean; audit?: string }>(
+      "/api/components/import",
+      json(packageData),
+    ),
   // 自然语言自定义组件（第四阶段）：LLM 生成登记代码 → 应用到工作区 → 契约检查。
   // 生成的组件在工作区（未提交），人工评审后随仓库提交。
   generateComponent: (instruction: string) =>

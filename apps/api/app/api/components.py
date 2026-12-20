@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import re
+
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.schemas.scene import ELEMENT_TYPES
@@ -22,6 +24,45 @@ MAX_ATTEMPTS = 3
 
 class ComponentGenerateRequest(BaseModel):
     instruction: str = Field(min_length=4, max_length=2000)
+
+
+@router.get("/{key}/share")
+async def share_component(key: str):
+    """导出组件分享包：四个登记片段（TSX 实现、两侧 props、目录说明）。
+
+    导入方走同一份 apply 路径落库，再跑契约检查——与生成共用一条收获管线。
+    """
+    try:
+        package = harvest_service.extract_component_package(key)
+    except harvest_service.HarvestError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return package
+
+
+@router.post("/import")
+async def import_component(package: dict):
+    """导入组件分享包：应用到工作区（未提交）并跑契约检查；失败返回问题清单。"""
+    key = str(package.get("key") or "")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", key):
+        raise HTTPException(status_code=400, detail=f"组件 key 不合法：{key!r}")
+    missing = [
+        f
+        for f in ("props_ts", "python_props", "component_tsx", "catalog_props")
+        if not str(package.get(f) or "").strip()
+    ]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"分享包缺少字段：{', '.join(missing)}")
+    if key in list(ELEMENT_TYPES):
+        raise HTTPException(status_code=409, detail=f"组件 {key} 已存在（分享前请先移除同名组件）")
+
+    applied = harvest_service.apply_generated_component(package)
+    passed, audit = harvest_service.audit_component(key)
+    return {
+        "key": key,
+        "steps": applied,
+        "audit_pass": passed,
+        "audit": audit,
+    }
 
 
 @router.post("/generate")

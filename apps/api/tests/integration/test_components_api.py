@@ -83,3 +83,39 @@ async def test_gate_failure_feeds_audit_back_for_retry(
 async def test_generate_component_requires_instruction(client: AsyncClient) -> None:
     response = await client.post("/api/components/generate", json={"instruction": ""})
     assert response.status_code == 422
+
+
+async def test_component_share_roundtrip(client: AsyncClient, fake_harvest) -> None:
+    """组件分享（PRD 第四阶段）：从仓库提取已登记组件 → 导入走同一 apply 路径。"""
+
+    exported = await client.get("/api/components/feature_map/share")
+    assert exported.status_code == 200, exported.text
+    package = exported.json()
+    assert package["key"] == "feature_map"
+    # feature_map 的实现合并放在 DataViz.tsx（含其它组件）：全文导出但断言关键内容即可。
+    assert "ElementComponent" in package["component_tsx"]
+    assert "FeatureMapProps" in package["python_props"]
+    assert "values" in package["props_ts"]
+
+    # 已存在同名组件时拒绝导入（防止覆盖已登记资产）。
+    conflict = await client.post("/api/components/import", json=package)
+    assert conflict.status_code == 409
+
+    # 导入成功路径：改 key 绕开同名冲突（走 apply 的 fake：记录写入的 key）。
+    package = {**package, "key": "shared_feature_map"}
+    fake_harvest["audit_results"] = [(True, "component registry audit passed: 1/1")]
+
+    def fake_apply(component):
+        fake_harvest["applied"].append(component["key"])
+        return ["scaffold", "写入"]
+
+    import_response = await client.post("/api/components/import", json=package)
+    assert import_response.status_code == 200, import_response.text
+    assert import_response.json()["audit_pass"] is True
+    assert fake_harvest["applied"] == ["shared_feature_map"]
+
+
+async def test_component_share_unknown_key_returns_404(client: AsyncClient) -> None:
+    response = await client.get("/api/components/does_not_exist/share")
+    assert response.status_code == 404
+    assert "没有实现文件" in response.json()["detail"] or "builtins" in response.json()["detail"]

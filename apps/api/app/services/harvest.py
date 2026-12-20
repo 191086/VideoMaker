@@ -101,6 +101,64 @@ def json_dumps(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
+def extract_component_package(key: str) -> dict:
+    """从仓库提取一个已登记组件的分享包（PRD 第四阶段：组件分享给其他用户复用）。
+
+    四个登记片段用锚点正则抽取：TSX 实现全文、schema 的 props 块、Python 的 props 类、
+    目录条目（label / desc 从目录条目解析）。组件未登记时抛 HarvestError。
+    """
+    class_name = "".join(part.title() for part in key.split("_"))
+    # 实现文件从 builtins 的 import 解析：组件不一定一文件一类
+    # （BarChart / Matrix 都合并放在 DataViz.tsx）。
+    builtins = _repo_path("packages", "animation", "src", "builtins.ts").read_text(encoding="utf-8")
+    import_match = re.search(
+        rf'import \{{ [^}}]*\b{class_name}\b[^}}]*\}} from "(\./components/[A-Za-z]+)"',
+        builtins,
+    )
+    if not import_match:
+        raise HarvestError(f"builtins.ts 里找不到 {key} 的实现 import")
+    tsx = _repo_path("packages", "animation", "src", import_match.group(1) + ".tsx")
+    if not tsx.exists():
+        raise HarvestError(f"组件 {key} 的实现文件不存在：{import_match.group(1)}.tsx")
+
+    schema_ts = _repo_path("packages", "scene-dsl", "src", "schema.ts").read_text(encoding="utf-8")
+    props_pattern = r"^  " + re.escape(key) + r": baseProps\.extend\(\{\n(.*?\n)  \}\),$\n?"
+    props_match = re.search(props_pattern, schema_ts, re.MULTILINE | re.DOTALL)
+    if not props_match:
+        raise HarvestError(f"schema.ts 里没有 {key} 的 props 块")
+    props_ts = "  " + key + ": baseProps.extend({\n" + props_match.group(1) + "  }),"
+
+    python_src = _repo_path("apps", "api", "app", "schemas", "scene.py").read_text(encoding="utf-8")
+    class_pattern = r"^class " + class_name + r"Props\(BoxProps\):\n(.*?)(?=\n\nclass |\n\ndef )"
+    class_match = re.search(class_pattern, python_src, re.MULTILINE | re.DOTALL)
+    if not class_match:
+        raise HarvestError(f"scene.py 里没有 {class_name}Props 类")
+    python_props = ("class " + class_name + "Props(BoxProps):\n" + class_match.group(1)).rstrip()
+
+    catalog_src = _repo_path("apps", "api", "app", "services", "catalog.py").read_text(
+        encoding="utf-8"
+    )
+    catalog_pattern = r'^    "' + re.escape(key) + r'": \{\n(.*?\n)    \},$'
+    catalog_match = re.search(catalog_pattern, catalog_src, re.MULTILINE | re.DOTALL)
+    if not catalog_match:
+        raise HarvestError(f"catalog.py 里没有 {key} 的目录条目")
+    label_match = re.search(r'"desc": "([^"]+)', catalog_match.group(1))
+    desc = label_match.group(1) if label_match else key
+    label = desc.split("：")[0][:20]
+    catalog_props_match = re.search(r'"props": "([^"]+)"', catalog_match.group(1))
+    catalog_props = catalog_props_match.group(1) if catalog_props_match else "TODO"
+
+    return {
+        "key": key,
+        "label": label,
+        "desc": desc,
+        "props_ts": props_ts,
+        "python_props": python_props,
+        "component_tsx": tsx.read_text(encoding="utf-8").rstrip() + "\n",
+        "catalog_props": catalog_props,
+    }
+
+
 def audit_component(key: str) -> tuple[bool, str]:
     """契约检查：登记链完整返回 (True, 输出)；失败返回 (False, FAIL 清单)。"""
     output = _run(["node", "scripts/component-registry.mjs", key], cwd=_repo_path())
