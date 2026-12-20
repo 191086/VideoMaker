@@ -57,7 +57,7 @@ export type PlanSection = "title" | "core_points" | "narrative_logic" | "outline
 export type TransitionType = "none" | "fade" | "slide" | "wipe";
 
 /** 内容输入的类型（PRD §5.2.1）。PDF / 论文解析属于第三阶段。 */
-export type InputKind = "topic" | "text" | "markdown" | "txt" | "script" | "formula" | "code";
+export type InputKind = "topic" | "text" | "markdown" | "txt" | "script" | "formula" | "code" | "paper";
 
 /** 创作要求：从用户输入里提取，用户显式给出的字段与 AI 推断的字段分开记录。 */
 export interface Brief {
@@ -79,6 +79,14 @@ export interface BriefExtraction {
   brief: Brief;
   origins: Record<BriefField, FieldOrigin>;
   name: string;
+}
+
+/** 论文 PDF 解析（PRD 第三阶段）：后端 Docling 提取正文 + 导演提取创作简报。 */
+export interface PaperExtraction extends BriefExtraction {
+  pages: number;
+  text_chars: number;
+  excerpt: string;
+  llm_provider: string;
 }
 
 export interface SceneIssue {

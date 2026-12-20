@@ -21,14 +21,16 @@ import type { Brief, BriefField, InputKind } from "./types.ts";
 
 const inferred: Origins = { topic: "inferred", audience: "inferred", target_duration: "inferred", focus_points: "inferred", tone: "inferred", aspect_ratio: "inferred" };
 
-test("输入类型覆盖 PRD §5.2.1 列出的几种（PDF / 论文属于第三阶段的论文解析）", () => {
+test("输入类型覆盖 PRD §5.2.1 列出的几种（论文 PDF 由后端 Docling 解析）", () => {
   assert.deepEqual(
     INPUT_KINDS.map((kind) => kind.value).sort(),
-    (["code", "formula", "markdown", "script", "text", "topic", "txt"] as InputKind[]).sort(),
+    (["code", "formula", "markdown", "paper", "script", "text", "topic", "txt"] as InputKind[]).sort(),
   );
   // 主题类型不需要单独的内容框；其余都说明了用途。
   assert.equal(INPUT_KINDS.find((kind) => kind.value === "topic")?.isTopic, true);
   assert.ok(INPUT_KINDS.filter((kind) => !kind.isTopic).every((kind) => kind.hint && kind.placeholder));
+  // 论文 PDF 走后端解析端点，不是把文件读进文本框。
+  assert.equal(INPUT_KINDS.find((kind) => kind.value === "paper")?.isPaper, true);
 });
 
 test("改过的字段以用户为准，来源记为「你填写」", () => {

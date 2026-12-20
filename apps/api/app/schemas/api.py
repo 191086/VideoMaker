@@ -86,7 +86,7 @@ class BriefOrigins(BaseModel):
 class BriefExtractRequest(BaseModel):
     """从用户输入里提取创作要求。explicit 是用户已经填好的字段：以用户为准，不让 AI 覆盖。"""
 
-    kind: Literal["topic", "text", "markdown", "txt", "script", "formula", "code"]
+    kind: Literal["topic", "text", "markdown", "txt", "script", "formula", "code", "paper"]
     content: str = Field(max_length=200000)
     explicit: BriefIn | None = None
 
@@ -112,9 +112,9 @@ class ProjectCreate(BaseModel):
     audience: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=2000)
     # 用户最初的输入与创作要求；brief 里的主题 / 受众与 topic / audience 一致（以 brief 为准同步）。
-    source_kind: Literal["topic", "text", "markdown", "txt", "script", "formula", "code"] | None = (
-        None
-    )
+    source_kind: (
+        Literal["topic", "text", "markdown", "txt", "script", "formula", "code", "paper"] | None
+    ) = None
     source_content: str | None = Field(default=None, max_length=200000)
     brief: BriefIn | None = None
     origins: BriefOrigins | None = None

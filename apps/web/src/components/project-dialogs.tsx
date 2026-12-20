@@ -106,6 +106,26 @@ export function CreateProjectDialog({
 
   const pickFile = async (file: File | undefined) => {
     if (!file) return;
+    if (info.isPaper) {
+      // 论文 PDF：上传给后端 Docling 解析 + 导演提取核心技术点，结果直接填充创作要求。
+      setExtracting(true);
+      setError(null);
+      try {
+        const result = await api.extractPaper(file);
+        // 上传时表单里还没有可保留的显式字段：直接以提取结果为准（merge 保护逻辑照走）。
+        const merged = mergeExtraction(brief, initial.origins, result.brief, result.origins);
+        setBrief(merged.brief);
+        setOrigins(merged.origins);
+        setContent(result.excerpt);
+        if (!nameTyped.current) setName(result.name);
+        setExtracted(true);
+      } catch (err) {
+        setError(describeError(err));
+      } finally {
+        setExtracting(false);
+      }
+      return;
+    }
     try {
       setContent(await readFileAsText(file));
     } catch (err) {
@@ -231,8 +251,13 @@ export function CreateProjectDialog({
                   <label htmlFor="create-source">{info.label}</label>
                   {info.accepts ? (
                     <>
-                      <button type="button" className="rounded px-2 py-1 text-xs text-accent-ink hover:bg-selected" onClick={() => fileRef.current?.click()}>
-                        选择文件
+                      <button
+                        type="button"
+                        className="rounded px-2 py-1 text-xs text-accent-ink hover:bg-selected disabled:opacity-50"
+                        disabled={extracting}
+                        onClick={() => fileRef.current?.click()}
+                      >
+                        {extracting && info.isPaper ? "解析中…" : "选择文件"}
                       </button>
                       <input
                         ref={fileRef}

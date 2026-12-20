@@ -17,6 +17,8 @@ export interface InputKindInfo {
   accepts?: string;
   /** 这个类型不需要单独的内容框：内容就是主题本身。 */
   isTopic?: boolean;
+  /** 这个类型选文件走后端解析端点（PDF 上传），不是把文件内容读进文本框。 */
+  isPaper?: boolean;
 }
 
 export const INPUT_KINDS: InputKindInfo[] = [
@@ -27,6 +29,7 @@ export const INPUT_KINDS: InputKindInfo[] = [
   { value: "script", label: "已有脚本", hint: "现成的视频脚本：可以直接导入为分镜，不必让 AI 重写", placeholder: "大家好，今天讲……\n\n（一个段落一个镜头）" },
   { value: "formula", label: "公式", hint: "要讲清楚的数学公式", placeholder: "A_t = r_t + γV(s_{t+1}) − V(s_t)" },
   { value: "code", label: "代码", hint: "Python / PyTorch 代码", placeholder: "def gae(rewards, values, gamma=0.99):\n    ..." },
+  { value: "paper", label: "论文 PDF", hint: "上传论文 PDF，AI 提取核心技术点进创作要求", placeholder: "上传后这里显示从论文里提取的正文", accepts: ".pdf,application/pdf", isPaper: true },
 ];
 
 /** 表达方式：与后端 TONES 一致。 */

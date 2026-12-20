@@ -11,6 +11,7 @@ from app.api.assets import router as assets_router
 from app.api.manim import router as manim_router
 from app.api.media import router as media_router
 from app.api.metrics import router as metrics_router
+from app.api.papers import router as papers_router
 from app.api.projects import router as projects_router
 from app.api.render_jobs import router as render_jobs_router
 from app.api.shots import router as shots_router
@@ -56,6 +57,7 @@ def create_app() -> FastAPI:
     application.include_router(manim_router)
     application.include_router(assets_router)
     application.include_router(templates_router)
+    application.include_router(papers_router)
     application.include_router(metrics_router)
 
     @application.exception_handler(NotFoundError)

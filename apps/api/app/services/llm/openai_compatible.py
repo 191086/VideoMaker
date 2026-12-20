@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 import httpx
 
@@ -184,7 +184,8 @@ class OpenAICompatibleClient:
                             self._max_retries,
                         )
                     else:
-                        content = stream_content_lines(aiter_lines(response))
+                        lines = [line async for line in response.aiter_lines()]
+                        content = stream_content_lines(lines)
                         if content.strip():
                             return content
                         last_error = LLMRequestError("LLM 流式响应没有返回内容")
@@ -212,8 +213,3 @@ class OpenAICompatibleClient:
             await asyncio.sleep(backoff)
             backoff *= 2
         raise LLMRequestError(f"LLM 请求失败：{last_error}")
-
-
-async def aiter_lines(response: httpx.Response) -> AsyncIterator[str]:
-    async for line in response.aiter_lines():
-        yield line

@@ -149,6 +149,28 @@ def fake_upload_bytes(filename: str, size: int = 64) -> bytes:
 
 
 @pytest.fixture(autouse=True)
+def fake_paper_parse(monkeypatch):
+    """论文解析不真跑 Docling（下载布局模型权重 + torch 推理）：假实现返回 fixture
+    PDF 的已知文本。真实解析由人工验收覆盖（真实论文 PDF 上传）。"""
+    from app.services import papers as papers_service
+
+    def fake_extract(data):
+        from app.core.paper import PaperParseError, clean_paper_text, is_pdf_bytes
+
+        if not is_pdf_bytes(data):
+            raise PaperParseError("文件不是 PDF（缺少 %PDF 头），请上传真正的论文文件")
+        if len(data) > 30 * 1024 * 1024:
+            raise PaperParseError("PDF 超过 30 MB 的大小上限")
+        text = clean_paper_text(
+            "Gradient Descent: A Survey of First-Order Methods\n\n"
+            "We review gradient descent, momentum and adaptive learning rates."
+        )
+        return text, 2
+
+    monkeypatch.setattr(papers_service, "extract_pdf_markdown", fake_extract)
+
+
+@pytest.fixture(autouse=True)
 def fake_silence_pad(monkeypatch):
     """叙事留白的补静默不真跑 FFmpeg：假实现按节拍直接报告加长后的时长。
 

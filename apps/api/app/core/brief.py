@@ -16,7 +16,7 @@ from app.core.plan import DEFAULT_TARGET_DURATION, MAX_TARGET_DURATION, MIN_TARG
 # 输出比例就是设计令牌里的画幅：每个画幅带自己的画布、安全区、分区与布局原型几何。
 from app.core.tokens import canvas_sizes, default_frame_name, frame_names
 
-InputKind = Literal["topic", "text", "markdown", "txt", "script", "formula", "code"]
+InputKind = Literal["topic", "text", "markdown", "txt", "script", "formula", "code", "paper"]
 INPUT_KINDS: tuple[str, ...] = (
     "topic",
     "text",

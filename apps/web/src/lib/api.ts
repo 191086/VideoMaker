@@ -2,6 +2,7 @@ import type {
   Asset,
   Brief,
   BriefExtraction,
+  PaperExtraction,
   BriefField,
   FieldOrigin,
   InputKind,
@@ -148,6 +149,12 @@ export const api = {
   // 从一段输入里提取创作要求：explicit 是用户已经填好的字段，AI 不覆盖它们。
   extractBrief: (body: { kind: InputKind; content: string; explicit?: Partial<Brief> }) =>
     request<BriefExtraction>("/api/projects/extract-brief", json(body)),
+  // 论文 PDF 解析（第三阶段）：上传 → Docling 提取正文 → 导演提取核心技术点进简报。不落库。
+  extractPaper: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return upload<PaperExtraction>("/api/papers/extract", form);
+  },
   // 带着视频脚本建的项目：把脚本原文整理成分镜（替换现有分镜）。
   importScript: (id: string) => request<ProjectDetail>(`/api/projects/${id}/import-script`, { method: "POST" }),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
