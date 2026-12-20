@@ -895,6 +895,7 @@ _EXEMPT_OVERLAP = {
     "bar_chart",
     "line_chart",
 }
+_TEXT_TYPES = {"text", "formula"}
 _CONTAINER_TYPES = {
     "shape",
     "bounding_box",
@@ -1063,8 +1064,8 @@ def lint_layout(scene: dict[str, Any]) -> list[SceneIssue]:
             min_area = min(box_a[2] * box_a[3], box_b[2] * box_b[3])
             if overlap < min_area * 0.18:
                 continue
-            a_text = a.get("type") in ("text", "formula")
-            b_text = b.get("type") in ("text", "formula")
+            a_text = a.get("type") in _TEXT_TYPES
+            b_text = b.get("type") in _TEXT_TYPES
             if a_text and b.get("type") in _CONTAINER_TYPES and _inside(box_a, box_b):
                 continue
             if b_text and a.get("type") in _CONTAINER_TYPES and _inside(box_b, box_a):

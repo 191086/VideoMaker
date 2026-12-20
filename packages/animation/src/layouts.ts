@@ -747,6 +747,7 @@ export interface LayoutIssue {
 }
 
 const EXEMPT_OVERLAP = new Set(["arrow", "function_curve", "coordinate_system", "flowchart", "bar_chart", "line_chart"]);
+const TEXT_TYPES = new Set(["text", "formula"]);
 const CONTAINER_TYPES = new Set(["shape", "bounding_box", "image", "video", "bar_chart", "line_chart", "matrix", "feature_map", "code"]);
 
 function elementBox(element: SceneElement): { x: number; y: number; width: number; height: number } {
@@ -839,8 +840,8 @@ export function validateLayout(scene: Scene): LayoutIssue[] {
       const minArea = Math.min(boxA.width * boxA.height, boxB.width * boxB.height);
       if (overlap < minArea * 0.18) continue;
       // 文本完全落在卡片/图片内时视为标签，不报重叠。
-      const aText = a.type === "text" || a.type === "formula";
-      const bText = b.type === "text" || b.type === "formula";
+      const aText = TEXT_TYPES.has(a.type);
+      const bText = TEXT_TYPES.has(b.type);
       if (aText && CONTAINER_TYPES.has(b.type) && inside(boxA, boxB)) continue;
       if (bText && CONTAINER_TYPES.has(a.type) && inside(boxB, boxA)) continue;
       issues.push({

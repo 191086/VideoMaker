@@ -41,7 +41,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 ### Scene DSL（前后端契约）
 
 - `packages/scene-dsl/src/schema.ts` 是唯一事实来源；修改它时必须同步 `apps/api/app/schemas/scene.py` 的 Python 校验模型，并提升 `DSL_VERSION`。
-- 新增元素组件需登记：`ELEMENT_PROP_SCHEMAS`、`elementSchema` 联合类型、`packages/animation` 的组件实现（`builtins.ts` 注册）、`apps/api/app/schemas/scene.py`，以及给 LLM 看的目录（`catalog.py` 的 `ELEMENT_CATALOG` / `BOX_PROPS` 与 `prompts.py` 里的元素列表）和布局 lint 的类型集合（`layouts.py` 与 `layouts.ts` 的 overlap 豁免 / 容器类型，两侧保持一致）。可选字段不要给 zod 默认值（Pydantic 侧写 `None` 并靠 `exclude_none` 丢掉），历史场景的规范化输出才不会多出键。
+- 新增元素组件需登记：`ELEMENT_PROP_SCHEMAS`、`elementSchema` 联合类型、`packages/animation` 的组件实现（`builtins.ts` 注册）、`apps/api/app/schemas/scene.py`，以及给 LLM 看的目录（`catalog.py` 的 `ELEMENT_CATALOG` / `BOX_PROPS` 与 `prompts.py` 里的元素列表）和布局 lint 的类型集合（`layouts.py` 与 `layouts.ts` 的 overlap 豁免 / 容器 / 文字类型集合，两侧保持一致）。可选字段不要给 zod 默认值（Pydantic 侧写 `None` 并靠 `exclude_none` 丢掉），历史场景的规范化输出才不会多出键。这套登记链由收获管线的两个脚本守护（PRD §5.4）：`scripts/scaffold-component.mjs <name> [说明]` 在全部登记点生成最小可编译骨架（幂等，可重复执行），`scripts/component-registry.mjs [type]` 做契约检查——`packages/animation/src/registry-audit.test.ts` 让任何一处手工遗漏直接变红；改登记点结构（锚点行、清单内容）时要同步这两个脚本的锚点。
 - 时间字段单位统一为「秒」，fps 固定 30（`apps/render` 的 `FPS`），画布 1080×1920。
 - 校验入口 `parseScene()` / `validate_scene()`，失败返回 `[{ path, message }]`；该结构可直接回传给 LLM 修复，最多 3 次，超限保留上一个可用版本。
 - 颜色字段（`color` / `stroke` / `fill` / `bracketColor` / `canvas.background`）写设计令牌名或 `#RRGGBB`，`fontSize` 写字阶令牌名或像素值；其他写法（颜色单词、`rgb()`）校验不通过。
