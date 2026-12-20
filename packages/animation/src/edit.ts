@@ -39,3 +39,68 @@ function shiftElement(element: SceneElement, dx: number, dy: number): SceneEleme
   const { x, y } = element.props;
   return { ...element, props: { ...element.props, x: x + dx, y: y + dy } } as SceneElement;
 }
+
+/** 元素盒（画布坐标）。 */
+export interface ElementBox extends Point {
+  width: number;
+  height: number;
+}
+
+export type Corner = "nw" | "ne" | "sw" | "se";
+
+/** 四个角的缩放光标：与被拖动方向的斜率一致。 */
+export const RESIZE_CURSORS: Record<Corner, string> = {
+  nw: "nwse-resize",
+  se: "nwse-resize",
+  ne: "nesw-resize",
+  sw: "nesw-resize",
+};
+
+/**
+ * 拖动角柄缩放（纯几何）：被拖的角跟着指针走，对面的角保持不动；
+ * lockRatio 时按原宽高比等比缩放，取两个方向里变化幅度更大的那个。
+ * 结果对齐到整像素，宽高至少 1。
+ */
+export function resizeFromCorner(box: ElementBox, corner: Corner, delta: Point, lockRatio: boolean): ElementBox {
+  const west = corner === "nw" || corner === "sw";
+  const north = corner === "nw" || corner === "ne";
+  // 指针相对被拖角的位移：向外拉为正。
+  const outwardX = west ? -delta.x : delta.x;
+  const outwardY = north ? -delta.y : delta.y;
+  let width = Math.max(1, box.width + outwardX);
+  let height = Math.max(1, box.height + outwardY);
+  if (lockRatio) {
+    const alongX = Math.abs(outwardX) / box.width;
+    const alongY = Math.abs(outwardY) / box.height;
+    const scale = Math.max(
+      1 / Math.max(box.width, box.height),
+      alongX >= alongY ? width / box.width : height / box.height,
+    );
+    width = box.width * scale;
+    height = box.height * scale;
+  }
+  width = Math.max(1, Math.round(width));
+  height = Math.max(1, Math.round(height));
+  return {
+    x: west ? box.x + box.width - width : box.x,
+    y: north ? box.y + box.height - height : box.y,
+    width,
+    height,
+  };
+}
+
+/**
+ * 把缩放结果写回场景：只改盒状元素的 x / y / width / height。
+ * arrow 没有尺寸（两个绝对端点），原样返回。
+ */
+export function resizeElement(scene: Scene, elementId: string, box: ElementBox): Scene {
+  return {
+    ...scene,
+    elements: scene.elements.map((element) =>
+      element.id === elementId && element.type !== "arrow"
+        ? // 只改四个数值字段，断言与 shiftElement 同理。
+          ({ ...element, props: { ...element.props, x: box.x, y: box.y, width: box.width, height: box.height } }) as SceneElement
+        : element,
+    ),
+  };
+}

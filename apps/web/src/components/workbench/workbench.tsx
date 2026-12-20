@@ -2,7 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { expandLayout, mediaKeyOf, translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
+import {
+  expandLayout,
+  mediaKeyOf,
+  resizeElement as applyElementBox,
+  translateElement,
+  validateLayout,
+  type ElementBox as ResizeBox,
+  type Point,
+  type SubtitleCue,
+} from "@videomaker/animation";
 import {
   DSL_VERSION,
   DESIGN_TOKENS,
@@ -18,6 +27,7 @@ import {
 import { ApiError, api, assetUsagesOf, describeError, type ShotUpdateBody } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
+import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
 import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
 import type { Asset, Project, ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -410,6 +420,22 @@ export function Workbench({ projectId }: { projectId: string }) {
   const dragElement = useCallback(
     (elementId: string, delta: Point) => {
       mutateScene((scene) => translateElement(scene as Scene, elementId, delta));
+    },
+    [mutateScene],
+  );
+
+  // 画布缩放：角柄拖完才提交最终的位置与尺寸，同样一步一条撤销记录。
+  const resizeElement = useCallback(
+    (elementId: string, box: ResizeBox) => {
+      mutateScene((scene) => applyElementBox(scene as Scene, elementId, box));
+    },
+    [mutateScene],
+  );
+
+  // 层级：只挪这一个元素，其余元素的相对顺序不变。
+  const reorderElement = useCallback(
+    (elementId: string, action: LayerAction) => {
+      mutateScene((scene) => ({ ...scene, elements: reorder(scene.elements, elementId, action) }), `${LAYER_LABELS[action]}：${elementId}`);
     },
     [mutateScene],
   );
@@ -949,6 +975,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
             onDragStartElement={setSelectedElementId}
             onDragElement={dragElement}
+            onResizeElement={resizeElement}
           />
         </section>
 
@@ -964,6 +991,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             onApplyLayout={applyLayout}
             onChangeElementProps={changeElementProps}
             onDeleteElement={deleteElement}
+            onChangeElementOrder={reorderElement}
             onChangeAnimations={changeAnimations}
             onChangeSubtitles={changeSubtitles}
             onAiEdit={async (instruction) => run("AI 修改", () => aiEdit(instruction))}

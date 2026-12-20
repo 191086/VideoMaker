@@ -22,6 +22,7 @@ import type { HistoryEntry } from "@/lib/history";
 import { cn, relativeTime } from "@/lib/utils";
 import type { Asset, RefineIssue, RefineResult, SceneVersionSummary, Shot } from "@/lib/types";
 import { AssetPicker } from "./assets-panel";
+import { canReorder, LAYER_LABELS, type LayerAction } from "@/lib/elements";
 import { ImageAnnotationFields, LineChartFields, TensorFields } from "./data-editors";
 
 type Tab = "shot" | "element" | "layout" | "ai" | "subtitles" | "history";
@@ -52,6 +53,8 @@ interface InspectorProps {
   onApplyLayout: (layout: SceneLayout) => void;
   onChangeElementProps: (elementId: string, props: Record<string, unknown>) => void;
   onDeleteElement: (elementId: string) => void;
+  /** 调整叠放顺序：后画的元素盖在先画的上面。 */
+  onChangeElementOrder: (elementId: string, action: LayerAction) => void;
   onChangeAnimations: (animations: unknown[]) => void;
   onChangeSubtitles: (cues: SubtitleCue[]) => void;
   onAiEdit: (instruction: string) => Promise<void>;
@@ -182,6 +185,9 @@ export function Inspector(props: InspectorProps) {
                 locked={(shot.locked_elements ?? []).includes(element.id)}
                 onChangeProps={(next) => props.onChangeElementProps(element.id, next)}
                 onDelete={() => props.onDeleteElement(element.id)}
+                layerIndex={shot.scene?.elements.findIndex((e) => e.id === element.id) ?? -1}
+                layerCount={shot.scene?.elements.length ?? 0}
+                onChangeOrder={(action) => props.onChangeElementOrder(element.id, action)}
                 onChangeAnimations={props.onChangeAnimations}
                 onRenderMedia={props.onRenderMedia}
                 assets={props.assets}
@@ -851,6 +857,10 @@ interface ElementEditorProps {
   assets: Asset[];
   busy: boolean;
   onToggleLock: () => void;
+  /** 元素在叠放顺序里的位置（0 是最底层）与总数。 */
+  layerIndex: number;
+  layerCount: number;
+  onChangeOrder: (action: LayerAction) => void;
 }
 
 function ElementEditor({
@@ -859,6 +869,9 @@ function ElementEditor({
   locked,
   onChangeProps,
   onDelete,
+  layerIndex,
+  layerCount,
+  onChangeOrder,
   onChangeAnimations,
   onRenderMedia,
   assets,
@@ -940,6 +953,15 @@ function ElementEditor({
               删除元素
             </Button>
           </div>
+        </div>
+        {/* 层级：后画的元素盖在先画的上面；贴边时对应的操作禁用。 */}
+        <div className="mb-3 flex flex-wrap items-center gap-1 text-xs">
+          <span className="mr-1 text-muted">层级 {layerIndex + 1} / {layerCount}</span>
+          {(["back", "backward", "forward", "front"] as LayerAction[]).map((action) => (
+            <Button key={action} size="sm" variant="ghost" disabled={!canReorder(layerIndex, layerCount, action)} onClick={() => onChangeOrder(action)}>
+              {LAYER_LABELS[action]}
+            </Button>
+          ))}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {isArrow ? (
@@ -1101,7 +1123,7 @@ function ElementEditor({
           <Textarea rows={Math.min(14, Math.max(4, animText.split("\n").length))} className="mt-2 font-mono text-[11px]" value={animText} onChange={(e) => setAnimText(e.target.value)} onBlur={applyAnimations} />
         </details>
       </div>
-      <p className="text-xs text-muted/70">提示：更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
+      <p className="text-xs text-muted/70">提示：拖动选中框四角的手柄可以缩放元素（按住 Shift 锁定宽高比）；更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
     </>
   );
 }

@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, sampleScene, sceneUsesLatex, type Point } from "@videomaker/animation";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { SceneEntrance, SceneRenderer, isMediaRef, loadLatexFonts, mediaKeyOf, sampleScene, sceneUsesLatex, type ElementBox, type Point } from "@videomaker/animation";
 import { DESIGN_TOKENS } from "@videomaker/scene-dsl";
 import { API_BASE, api } from "@/lib/api";
 import { useSettings } from "@/lib/settings";
+import { MAX_ZOOM, MIN_ZOOM, anchoredScroll, fitScale, stepZoom, wheelZoom } from "@/lib/zoom";
 import type { Shot } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Icon } from "@/components/icon";
@@ -18,14 +19,28 @@ interface ScenePlayerProps {
   onDragStartElement?: (id: string) => void;
   /** 拖动结束：提交累计位移（画布坐标）。 */
   onDragElement: (id: string, delta: Point) => void;
+  /** 拖动角柄缩放结束：提交新的位置与尺寸（画布坐标）。 */
+  onResizeElement?: (id: string, box: ElementBox) => void;
 }
 
 interface PlayerProps extends ScenePlayerProps {
   guides: boolean;
   onToggleGuides: () => void;
+  /** null = 适应窗口；其余是相对适应尺寸的倍率。 */
+  zoom: number | null;
+  onZoom: Dispatch<SetStateAction<number | null>>;
 }
 
 const FALLBACK_SCENE = sampleScene;
+
+/** 预览区的内边距（与下方 p-4 一致）：量可用尺寸、算滚轮缩放的锚点时都要去掉它。 */
+const VIEWPORT_PADDING = 16;
+
+interface ZoomAnchor {
+  offset: { x: number; y: number };
+  scroll: { left: number; top: number };
+  previous: number;
+}
 
 /** 画布预览与本地时间轴。与 Remotion 成片共用 SceneRenderer 与字幕层。 */
 export function ScenePlayer(props: ScenePlayerProps) {
@@ -33,8 +48,19 @@ export function ScenePlayer(props: ScenePlayerProps) {
   // null = 跟随工作区设置；用户在播放器里切换后以本次选择为准。放在外层，切分镜不重置。
   const [guidesOverride, setGuidesOverride] = useState<boolean | null>(null);
   const guides = guidesOverride ?? settings.safeArea;
+  // null = 适应窗口（100%）；其余倍率都相对适应尺寸。同样放在外层：切分镜时保留用户放大的状态。
+  const [zoom, setZoom] = useState<number | null>(null);
   // 以分镜 id 作为 key 重挂载，切换分镜时时间轴自然归零。
-  return <PlayerInner key={props.shot?.id ?? "none"} {...props} guides={guides} onToggleGuides={() => setGuidesOverride(!guides)} />;
+  return (
+    <PlayerInner
+      key={props.shot?.id ?? "none"}
+      {...props}
+      guides={guides}
+      onToggleGuides={() => setGuidesOverride(!guides)}
+      zoom={zoom}
+      onZoom={setZoom}
+    />
+  );
 }
 
 /** 竖屏平台 UI 遮挡区与安全边距参考线：仅预览用，不进成片。顶部 12% 为状态栏 / 标题区，底部与字幕层下沿对齐。 */
@@ -64,9 +90,56 @@ function syncAudioTime(audio: HTMLAudioElement, time: number) {
   audio.currentTime = Math.min(time, Math.max(audio.duration - 0.01, 0));
 }
 
-function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement, guides, onToggleGuides }: PlayerProps) {
+function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom }: PlayerProps) {
   const scene = shot?.scene ?? FALLBACK_SCENE;
   const duration = shot?.scene ? shot.scene.duration : 0;
+  // 画布缩放：先量出预览区能给出多大，再按倍率撑开画布；超过预览区的部分靠滚动平移。
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const factor = zoom ?? 1;
+  const wheelAnchorRef = useRef<ZoomAnchor | null>(null);
+  useEffect(() => {
+    const node = viewportRef.current;
+    if (!node) return;
+    const measure = () => setViewport({ width: node.clientWidth, height: node.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  // Ctrl / ⌘ + 滚轮缩放：React 的 wheel 监听是 passive 的，拦不住浏览器自己的页面缩放，这里用原生监听。
+  useEffect(() => {
+    const node = viewportRef.current;
+    if (!node) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const rect = node.getBoundingClientRect();
+      const offset = { x: event.clientX - rect.left - VIEWPORT_PADDING, y: event.clientY - rect.top - VIEWPORT_PADDING };
+      const scroll = { left: node.scrollLeft, top: node.scrollTop };
+      // 函数式更新：连续的捏合手势每一下都接着上一下的结果；锚点记下缩放前的倍率。
+      onZoom((current) => {
+        const previous = current ?? 1;
+        wheelAnchorRef.current = { offset, scroll, previous };
+        return wheelZoom(previous, event.deltaY);
+      });
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  }, [onZoom]);
+  // 滚轮缩放后，让光标下的那个画布点留在原处（在浏览器绘制之前校正滚动位置，不闪）。
+  useLayoutEffect(() => {
+    const anchor = wheelAnchorRef.current;
+    const node = viewportRef.current;
+    if (!anchor || !node) return;
+    wheelAnchorRef.current = null;
+    const next = anchoredScroll(anchor.scroll, anchor.offset, anchor.previous, factor);
+    node.scrollLeft = next.left;
+    node.scrollTop = next.top;
+  }, [factor]);
+  const scale = fitScale(viewport, scene.canvas);
+  const canvasWidth = shot ? Math.round(scene.canvas.width * scale * factor) : 0;
+  const canvasHeight = shot ? Math.round(scene.canvas.height * scale * factor) : 0;
   const shotId = shot?.id;
   const hasAudio = shot?.has_audio ?? false;
   // 选中分镜时显示末帧（完整画面），按播放时从头开始。
@@ -151,9 +224,10 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
 
   return (
     <div className="flex h-full flex-col rounded-xl border border-line bg-sidebar p-3">
-      <div className="flex flex-1 items-center justify-center overflow-hidden rounded-lg border border-line bg-[#1a1e20] p-4">
-        {/* 画布尺寸由宿主给出：入场层是绝对定位的，父元素要自己撑出画布的宽高比。 */}
-        <div className="relative h-full max-h-full" style={shot ? { aspectRatio: `${scene.canvas.width} / ${scene.canvas.height}`, maxWidth: "100%" } : undefined}>
+      <div ref={viewportRef} className="flex flex-1 flex-col overflow-auto rounded-lg border border-line bg-[#1a1e20] p-4">
+        <div className="flex min-h-full min-w-full flex-1 items-center justify-center">
+        {/* 画布尺寸由宿主给出：入场层是绝对定位的，父元素要自己撑出画布的宽高比。放大后由外层滚动平移。 */}
+        <div className="relative shrink-0" style={shot ? { width: canvasWidth, height: canvasHeight } : undefined}>
           {shot ? (
             <>
               {/* 入场转场：预览演的是这一镜的入场（叠在黑底上），成片里由拼接时的 xfade 完成两镜之间的叠化。 */}
@@ -175,6 +249,7 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
                     onDragStartElement?.(id);
                   }}
                   onElementDragEnd={onDragElement}
+                  onElementResizeEnd={onResizeElement}
                 />
               </SceneEntrance>
               {guides ? <SafeAreaGuides width={scene.canvas.width} height={scene.canvas.height} /> : null}
@@ -182,6 +257,7 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
           ) : (
             <div className="flex h-full w-[280px] items-center justify-center text-sm text-muted">选择或新增一个分镜</div>
           )}
+        </div>
         </div>
       </div>
       <div className="mt-3 flex items-center gap-2">
@@ -208,6 +284,37 @@ function PlayerInner({ shot, selectedElementId, onSelectElement, onDragStartElem
         <span className="w-32 whitespace-nowrap text-right font-mono text-sm text-muted">
           {time.toFixed(2)}s / {duration.toFixed(2)}s
         </span>
+        {/* 画布缩放：100% 是适应窗口；点百分比回到适应窗口，Ctrl / ⌘ + 滚轮也可以缩放。 */}
+        <div className="flex items-center rounded-lg border border-line bg-panel" title="画布缩放（Ctrl / ⌘ + 滚轮）">
+          <button
+            type="button"
+            onClick={() => onZoom(stepZoom(factor, -1))}
+            className={cn(iconButton, "rounded-none rounded-l-lg border-0 bg-transparent hover:bg-hover")}
+            disabled={!shot || factor <= MIN_ZOOM}
+            aria-label="缩小画布"
+          >
+            <Icon name="minus" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onZoom(null)}
+            className="min-w-14 px-1 py-1 text-center font-mono text-xs text-muted hover:text-ink"
+            disabled={!shot}
+            aria-label="画布适应窗口"
+            title="点击回到适应窗口"
+          >
+            {Math.round(factor * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => onZoom(stepZoom(factor, 1))}
+            className={cn(iconButton, "rounded-none rounded-r-lg border-0 bg-transparent hover:bg-hover")}
+            disabled={!shot || factor >= MAX_ZOOM}
+            aria-label="放大画布"
+          >
+            <Icon name="plus" />
+          </button>
+        </div>
         <button
           type="button"
           onClick={onToggleGuides}

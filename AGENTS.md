@@ -69,6 +69,7 @@ pnpm monorepo（`apps/*` + `packages/*`），Node ≥ 22，Python 3.12（uv 管�
 - 布局原型的标题按标题区自适应：`fit_title`（Python `layouts.py`）与 `fitTitle`（TS `packages/animation/src/text-metrics.ts`）必须等价——标题在 `zones.title` 里放不下时逐级退到更小的字阶（仍是令牌名）、盒子随行数长高并在标题区内居中，短标题的几何不变。改一侧要同步另一侧；取值由两侧单测与 golden `layout_long_title` 钉住。标题区只有 130px，不要给标题写固定 90px 高的元素。
 
 - Remotion CLI 从预构建 bundle 的 `public/` 起静态服务，那是 bundle 构建那一刻的快照：旁白音频与媒体库对象先安装到源码 `apps/render/public`（`install_audio_for_render` / `install_media_for_render`），`_run_remotion` 每次调用 Remotion 之前用 `sync_static_assets` 把本次 props 用到的文件补进 bundle。新增静态资源类型时在这里登记，否则 bundle 已存在时渲染会 404（预构建 bundle 上线后导出曾因此在第二镜起全部失败）。
+- 编辑器的缩放手柄只在 `SceneRenderer` 收到 `onElementResizeEnd` 时出现（成片渲染不受影响）：拖动过程中按实时盒子本地渲染，松手才交给宿主写回，一次缩放只产生一条撤销记录。角柄的几何在 `edit.ts::resizeFromCorner`（纯函数），不要在组件里另写一套。
 - 场景之间的转场只发生在导出拼接这一步：分镜片段本身不带转场（按内容哈希缓存），`concat_videos` 按 `scene.transition` 用 FFmpeg xfade / acrossfade 合成（滤镜图在 `app/core/transitions.py`，纯逻辑、可单测；转场时长不超过相邻两镜各自长度的一半）。预览只演「入场」这一半（`packages/animation` 的 `SceneEntrance`，叠在黑底上），方向必须与 xfade 的实际方向一致：fade 淡入、slide 从右侧滑入、wipe 从右侧揭开并向左移动；改了其中一侧要用真实渲染核对另一侧。
 
 ### 素材库
