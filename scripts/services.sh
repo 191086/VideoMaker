@@ -110,7 +110,7 @@ cmd_restart() {
 
 cmd_status() {
   need_docker
-  compose ps
+  compose ps -a
   printf '\n'
   local api_url; api_url=$(api_health_url)
   local web; web=$(web_url)
@@ -153,13 +153,22 @@ cmd_migrate() {
   compose exec api uv run alembic upgrade head
 }
 
+# Compose 实际解析出的项目名（优先级：环境变量 > 根目录 .env > 目录名）。
+# reset 的确认提示必须用它，否则 .env 设了 COMPOSE_PROJECT_NAME 时会提示
+# 一个名字、删的却是另一个项目。
+compose_project() {
+  local name
+  name=$(compose config --format json 2>/dev/null | grep -o '"name": *"[^"]*"' | head -n 1 | sed 's/.*: *"//; s/"$//')
+  printf '%s' "${name:-${COMPOSE_PROJECT_NAME:-$(basename "$ROOT")}}"
+}
+
 cmd_reset() {
   need_docker
-  local project="${COMPOSE_PROJECT_NAME:-$(basename "$ROOT")}"
+  local project; project=$(compose_project)
   if [ "${1:-}" != "--yes" ]; then
     log "Compose 项目：${project}"
     log "将删除该项目的容器与数据卷（数据库、MinIO、node_modules、.venv、.next）。"
-    log "只影响当前项目，不触碰其他 worktree / 其他 COMPOSE_PROJECT_NAME 的数据。"
+    log "只影响当前项目，不触碰其他 worktree / 其他项目名的数据。"
     printf '确认删除？输入 y 继续：'
     local reply
     read -r reply || fail "未确认（非交互环境请显式使用 reset --yes）"
