@@ -41,6 +41,7 @@ scripts/services.sh start
 - 数据库 / 对象存储数据在命名卷 `pgdata` / `miniodata` 中，`scripts/services.sh stop` 保留数据，`reset` 才会清空（`reset` 只作用于当前 compose 项目，需确认，`--yes` 跳过）。
 - 端口默认：Web `3000`、API `8000`、PostgreSQL `5432`、Redis `6379`、MinIO `9000`（控制台 `9001`）、Remotion Studio `3002`（可选 profile）。全部可用环境变量覆盖：`WEB_PORT` / `API_PORT` / `POSTGRES_PORT` / `REDIS_PORT` / `MINIO_PORT` / `MINIO_CONSOLE_PORT` / `STUDIO_PORT`。
 - **多 worktree 并行**：compose 项目名默认取仓库目录名，不同 worktree 天然隔离；并行跑多套时再配合端口覆盖（或直接设 `COMPOSE_PROJECT_NAME`），`status` / `reset` 不会串到其他 project。
+- **容器内跑 pytest 与 worktree 检出**：worktree 检出的 `.git` 是指向宿主机 gitdir 的指针文件，bind mount 进容器后不可达（容器内 `git rev-parse` / `git clone` 失败）。影响两处：`test_harvest_staging` 的真实克隆会自动退化为「复制工作树 + `git init` 快照」（断言不跳过）；`visual:update` 的 provenance `gitSha` 解析不了 git 时读 `GIT_COMMIT` 环境变量（CI 的 regen job 已这样传入），两者都取不到则记 null。
 - `apps/api/.env` 只用于 LLM / TTS 等个人配置；PG / Redis / MinIO 的容器内地址由 compose 注入。
 
 ### 配置 LLM

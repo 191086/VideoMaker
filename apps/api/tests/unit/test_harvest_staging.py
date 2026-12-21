@@ -341,15 +341,65 @@ def _sync_working_tree(clone: Path) -> None:
         shutil.copy2(_REPO_ROOT / rel, clone / rel)
 
 
-def _clone_workspace(root: Path) -> Path:
-    """真实仓库的本地克隆 + node_modules 镜像（依赖沿用真实安装，@videomaker 指向克隆）。"""
-    clone = root / "repo"
+# worktree 检出无法 git clone 时的复制排除项：依赖目录（容器内可能是挂载点）、
+# 运行时产物与本地环境文件。只排除无歧义的名字——media / audio / props 这类
+# 名字有被跟踪的同名目录（apps/render/public/*），按名字排除会丢克隆内容。
+_COPY_IGNORE = shutil.ignore_patterns(
+    ".git",
+    ".env*",
+    "node_modules",
+    ".venv",
+    ".next",
+    ".harvest",
+    "renders",
+    "__pycache__",
+    "*.pyc",
+    ".pytest_cache",
+    ".ruff_cache",
+    "*.tsbuildinfo",
+    ".DS_Store",
+    "*.log",
+    ".codegraph",
+    ".playwright-mcp",
+    ".zed",
+    ".zcode",
+)
+
+
+def _copy_workspace(clone: Path) -> None:
+    """git clone 的退化形态：复制工作树后 git init 出快照提交。
+
+    worktree 检出的 .git 是指向主仓库 gitdir 的指针文件；工作树以 bind mount 进容器
+    （compose 默认形态）时该 gitdir 不可达，git clone / git rev-parse 都失败。复制 +
+    init 语义等价：登记点可 checkout 回滚、未跟踪文件可 clean，断言照常全量执行。
+    """
+    shutil.copytree(_REPO_ROOT, clone, dirs_exist_ok=True, ignore=_COPY_IGNORE)
+    git = ["git", "-c", "user.name=harvest-test", "-c", "user.email=harvest-test@example.invalid"]
     subprocess.run(
-        ["git", "clone", "--local", "--no-hardlinks", "--quiet", str(_REPO_ROOT), str(clone)],
+        [*git, "init", "--quiet"], cwd=clone, check=True, capture_output=True, timeout=60
+    )
+    subprocess.run([*git, "add", "-A"], cwd=clone, check=True, capture_output=True, timeout=300)
+    subprocess.run(
+        [*git, "commit", "--quiet", "-m", "snapshot"],
+        cwd=clone,
         check=True,
         capture_output=True,
         timeout=300,
     )
+
+
+def _clone_workspace(root: Path) -> Path:
+    """真实仓库的本地克隆 + node_modules 镜像（依赖沿用真实安装，@videomaker 指向克隆）。"""
+    clone = root / "repo"
+    try:
+        subprocess.run(
+            ["git", "clone", "--local", "--no-hardlinks", "--quiet", str(_REPO_ROOT), str(clone)],
+            check=True,
+            capture_output=True,
+            timeout=300,
+        )
+    except subprocess.CalledProcessError:
+        _copy_workspace(clone)
     _sync_working_tree(clone)
     anim = _REPO_ROOT / "packages" / "animation"
     dsl = _REPO_ROOT / "packages" / "scene-dsl"
