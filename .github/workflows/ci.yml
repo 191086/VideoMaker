@@ -158,8 +158,14 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: 容器内重生成 linux-amd64 基线（visual:update）
+        # baselines 目录必须 bind mount 进容器：visual:update 写在容器文件系统里，
+        # 不挂载的话产物随 --rm 丢弃，上传的仍是 checkout 里的旧文件
         run: |
-          docker run --rm videomaker-dev:ci sh -c '
+          mkdir -p apps/render/golden/baselines/linux-amd64
+          docker run --rm \
+            -e GIT_COMMIT="${{ github.sha }}" \
+            -v "$PWD/apps/render/golden/baselines/linux-amd64:/app/apps/render/golden/baselines/linux-amd64" \
+            videomaker-dev:ci sh -c '
             ok=0
             for i in 1 2 3; do
               pnpm --filter @videomaker/render exec remotion browser ensure && { ok=1; break; }
