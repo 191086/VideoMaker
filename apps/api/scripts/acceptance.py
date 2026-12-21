@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
 import httpx
 
-API = "http://localhost:8000/api"
+# 默认连本机开发服务；验证栈在别的端口时用 ACCEPTANCE_API 覆盖（如 http://localhost:8001/api）。
+API = os.environ.get("ACCEPTANCE_API", "http://localhost:8000/api")
 OUT_DIR = Path("/tmp/videomaker-acceptance")
 OUT_DIR.mkdir(exist_ok=True)
 
@@ -65,6 +67,15 @@ def main(resume: str | None) -> None:
             print(
                 f"   {s['order_index'] + 1}. [{s['duration']:.0f}s] {s['title']} | {s['narration']}"
             )
+
+        # 分镜可能引用 Manim 模板片段：先确认 Manim 可用（真实运行一次模板，几秒钟）。
+        clip = step(
+            "manim",
+            client.post,
+            f"{API}/manim/render",
+            json={"template": "gradient_descent", "params": {"steps": 4}, "duration": 4},
+        )
+        print("   clip:", clip["src"], f"{clip['width']}x{clip['height']}")
 
         boarded = step("storyboard", client.post, f"{API}/projects/{pid}/storyboard")
         for s in boarded["shots"]:

@@ -7,6 +7,7 @@ from app.core.tokens import (
 )
 from app.schemas.scene import validate_layout, validate_scene
 from app.services.layouts import clamp_to_safe_area, lint_layout, materialize_layout
+from app.services.llm.mock import _mock_edit, build_mock_scene
 from app.services.projects import _apply_locked_elements
 
 
@@ -466,6 +467,190 @@ def test_clamp_to_safe_area_pulls_elements_back() -> None:
     assert 140 <= b["y1"] <= 1480 and 140 <= b["y2"] <= 1480
 
 
+_WIDE = {"width": 1920, "height": 1080, "background": "#0E1116"}
+
+
+def _wide_scene(layout: dict) -> dict:
+    return {**_scene(layout), "canvas": dict(_WIDE)}
+
+
+def _assert_inside_safe_area(scene: dict, tokens: dict) -> None:
+    """每个元素（箭头取两端点）都落在给定画幅的安全区里。"""
+    area = tokens["safeArea"]
+    left, top = area["left"], area["top"]
+    right = tokens["canvas"]["width"] - area["right"]
+    bottom = area["bottom"]
+    for element in scene["elements"]:
+        props = element["props"]
+        if element["type"] == "arrow":
+            xs, ys = (props["x1"], props["x2"]), (props["y1"], props["y2"])
+        else:
+            xs = (props["x"], props["x"] + props["width"])
+            ys = (props["y"], props["y"] + props["height"])
+        assert left <= min(xs) and max(xs) <= right, element["id"]
+        assert top <= min(ys) and max(ys) <= bottom, element["id"]
+
+
+def test_landscape_layouts_stay_inside_the_wide_safe_area() -> None:
+    """横屏（PRD §5.8.1）：原型几何随画幅取自 frames["16:9"]。
+
+    五个原型都落在横屏安全区内、过得了 lint。
+    """
+    wide = resolve_tokens(None, {"width": 1920, "height": 1080})
+    layouts = {
+        "hero_statement": {
+            "kicker": "核心结论",
+            "headline": "梯度下降的本质，是沿损失曲面往低处走",
+            "sub": "每一步都沿着负梯度方向更新参数，直到损失不再明显下降。",
+        },
+        "curve_annotation": {
+            **_curve_layout()["slots"],
+            "formula": "\\theta \\leftarrow \\theta - \\eta \\nabla J(\\theta)",
+            "caption": "学习率太大，会在谷底来回震荡",
+        },
+        "bar_comparison": {
+            "title": "优化器怎么选",
+            "chart": {
+                "data": [3.2, 2.1, 1.4, 0.9],
+                "labels": ["SGD", "Momentum", "RMSProp", "Adam"],
+            },
+            "annotation": {"index": 3, "text": "Adam 收敛最快"},
+            "formula": "\\theta \\leftarrow \\theta - \\eta \\nabla J(\\theta)",
+            "caption": "不同优化器的收敛速度对比",
+        },
+        "pipeline": {
+            "title": "迭代流程",
+            "steps": [
+                {"label": "计算梯度", "detail": "∇J(θ)"},
+                {"label": "更新参数", "detail": "θ ← θ − η∇J(θ)"},
+                {"label": "判断收敛", "detail": "否则继续迭代"},
+            ],
+            "note": "循环直到收敛",
+        },
+        "token_attention": {
+            "title": "注意力",
+            "tokens": [
+                {"text": "梯度", "weight": 0.9},
+                {"text": "学习率", "weight": 0.6},
+                {"text": "损失", "weight": 0.4},
+                {"text": "参数", "weight": 0.3},
+            ],
+            "focus": 0,
+            "note": "权重决定贡献",
+        },
+    }
+    for archetype, slots in layouts.items():
+        result = validate_scene(_wide_scene({"archetype": archetype, "slots": slots}), lint=True)
+        assert result.success, (archetype, result.issue_lines())
+        _assert_inside_safe_area(result.scene, wide)
+    # 图表占左侧，公式与说明排在右侧（而不是叠在图上）。
+    scene = validate_scene(
+        _wide_scene({"archetype": "bar_comparison", "slots": layouts["bar_comparison"]})
+    ).scene
+    elements = {element["id"]: element["props"] for element in scene["elements"]}
+    assert elements["chart"]["x"] + elements["chart"]["width"] <= elements["formula"]["x"]
+    assert elements["formula"]["x"] == elements["caption"]["x"] == 1320
+    assert elements["caption"]["y"] >= elements["formula"]["y"] + elements["formula"]["height"]
+
+
+def test_landscape_pipeline_flows_left_to_right() -> None:
+    """横屏的流程图从左到右排开：节点等高、横向铺满；竖屏仍是自上而下。"""
+    slots = {
+        "title": "迭代流程",
+        "steps": [{"label": "计算梯度"}, {"label": "更新参数"}, {"label": "判断收敛"}],
+        "note": "循环直到收敛",
+    }
+    result = validate_scene(_wide_scene({"archetype": "pipeline", "slots": slots}), lint=True)
+    assert result.success, result.issue_lines()
+    flow = next(e for e in result.scene["elements"] if e["id"] == "flow")["props"]
+    assert flow["direction"] == "right"
+    nodes = flow["nodes"]
+    assert [node["x"] for node in nodes] == sorted(node["x"] for node in nodes)
+    assert len({node["y"] for node in nodes}) == 1
+    assert {node["width"] for node in nodes} == {480}
+    assert {node["height"] for node in nodes} == {150}
+    assert nodes[0]["x"] >= 0 and nodes[-1]["x"] + nodes[-1]["width"] <= flow["width"]
+    note = next(e for e in result.scene["elements"] if e["id"] == "note")["props"]
+    assert note["y"] >= flow["y"] + flow["height"]
+
+    portrait = validate_scene(_scene({"archetype": "pipeline", "slots": slots}), lint=True)
+    assert portrait.success, portrait.issue_lines()
+    vertical = next(e for e in portrait.scene["elements"] if e["id"] == "flow")["props"]
+    assert vertical["direction"] == "down"
+    assert {(node["x"], node["width"]) for node in vertical["nodes"]} == {(80, 680)}
+    assert [node["y"] for node in vertical["nodes"]] == sorted(
+        node["y"] for node in vertical["nodes"]
+    )
+
+
+def test_token_attention_columns_follow_the_frame() -> None:
+    """每行放几列随画幅走：竖屏 8 个 token 折成两行（最多 4 列），横屏一行排开并按剩余空间收窄。
+
+    横屏一行排满时还要给焦点描边（比 chip 外扩 8px）留出位置：整排连同描边落在安全区内。
+    """
+    slots = {
+        "title": "注意力",
+        "tokens": [{"text": f"token{i}"} for i in range(8)],
+        "focus": 0,
+    }
+
+    def chips(result) -> list[dict]:
+        by_id = {
+            e["id"]: e["props"] for e in result.scene["elements"] if e["id"].startswith("token_")
+        }
+        return [by_id[f"token_{i}"] for i in range(1, 9)]
+
+    portrait = validate_scene(_scene({"archetype": "token_attention", "slots": slots}), lint=True)
+    assert portrait.success, portrait.issue_lines()
+    stacked = chips(portrait)
+    assert len({chip["y"] for chip in stacked}) == 2
+    assert {chip["width"] for chip in stacked} == {212}
+
+    wide = validate_scene(_wide_scene({"archetype": "token_attention", "slots": slots}), lint=True)
+    assert wide.success, wide.issue_lines()
+    row = chips(wide)
+    assert len({chip["y"] for chip in row}) == 1
+    assert [chip["x"] for chip in row] == sorted(chip["x"] for chip in row)
+    assert {chip["width"] for chip in row} == {193}
+    focus = next(e for e in wide.scene["elements"] if e["id"] == "focus")["props"]
+    assert focus["x"] == 96
+    assert row[0]["x"] - 8 == focus["x"]
+
+
+def test_clamp_and_lint_follow_the_scene_canvas() -> None:
+    """安全区按场景自己的画布取：横屏场景用横屏的安全区，不再默认竖屏。"""
+    clamped = clamp_to_safe_area(
+        {
+            "canvas": dict(_WIDE),
+            "elements": [
+                {
+                    "id": "a",
+                    "type": "text",
+                    "props": {"x": 1700, "y": 1000, "width": 500, "height": 200},
+                }
+            ],
+        }
+    )
+    # 右下角越界的元素被拉回右下边界（不是推到左上角）。
+    a = clamped["elements"][0]["props"]
+    assert a["x"] + a["width"] == 1824 and a["y"] + a["height"] == 912
+    # 竖屏里合法的标题位置，在横屏里越出了左边距：lint 报的是横屏的安全区。
+    scene = {
+        "canvas": dict(_WIDE),
+        "elements": [
+            {
+                "id": "a",
+                "type": "text",
+                "props": {"x": 80, "y": 220, "width": 920, "height": 90, "text": "你好"},
+            }
+        ],
+    }
+    issues = lint_layout(scene)
+    assert len(issues) == 1
+    assert issues[0].path == "elements[0].props"
+    assert "安全区为 x 96~1824、y 48~912" in issues[0].message
+
+
 def test_materialize_layout_rejects_unknown_archetype() -> None:
     import pytest
 
@@ -524,3 +709,189 @@ def test_apply_locked_elements_preserves_locked_elements_and_animations() -> Non
     # 锁定元素的动画必须来自旧场景。
     title_anim = next(a for a in merged["animations"] if a["target"] == "title")
     assert title_anim == {"type": "fade_in", "target": "title", "start": 0, "end": 1}
+
+
+def test_layout_title_fits_the_title_zone() -> None:
+    """标题区只有 130px 高：放不下的标题退到小一档的字阶、盒子长高；极长的按容量截断。
+
+    回归：此前标题盒子固定 90px 高，稍长的标题折成两行就被布局检查判为「文本高度超过容器」，
+    模型产出的场景白白重试。取值与 TS 侧 fitTitle 逐项对齐（apps/web 的预览走那一份）。
+    """
+    slots_by_archetype = {
+        "curve_annotation": _curve_layout()["slots"],
+        "bar_comparison": {
+            "title": "优化器怎么选",
+            "chart": {"data": [3.2, 1.4], "labels": ["a", "b"]},
+            "annotation": {"index": 0, "text": "最快"},
+        },
+        "pipeline": {
+            "title": "迭代流程",
+            "steps": [{"label": "计算梯度"}, {"label": "更新参数"}],
+        },
+        "token_attention": {
+            "title": "注意力",
+            "tokens": [{"text": "a"}, {"text": "b"}],
+        },
+    }
+
+    def title_of(archetype: str, text: str) -> dict:
+        layout = {"archetype": archetype, "slots": {**slots_by_archetype[archetype], "title": text}}
+        result = validate_scene(_scene(layout), lint=True)
+        assert result.success, (archetype, text, result.issue_lines())
+        return result.scene["elements"][0]["props"]
+
+    # 短标题：几何与之前完全一样。
+    short = title_of("curve_annotation", "梯度下降")
+    assert (short["y"], short["height"], short["fontSize"]) == (220, 90, "title")
+
+    # 18 个字在 title 字号下折成两行放不下：退到 subtitle，一行放得下，几何不变。
+    medium = title_of("curve_annotation", "想象你站在山坡上，蒙着眼（改过标题）")
+    assert (medium["y"], medium["height"], medium["fontSize"]) == (220, 90, "subtitle")
+
+    # 22 个字在 subtitle 下折成两行：盒子长到 112，在标题区内居中，不压到从 360 开始的内容区。
+    long_title = "从零开始讲解广义优势估计的数学推导与计算过程"
+    two_lines = title_of("curve_annotation", long_title)
+    assert (two_lines["y"], two_lines["height"], two_lines["fontSize"]) == (209, 112, "subtitle")
+    assert two_lines["y"] + two_lines["height"] <= 330
+
+    # 每个原型都过得了带布局检查的校验。
+    for archetype in slots_by_archetype:
+        assert title_of(archetype, long_title)["fontSize"] == "subtitle", archetype
+
+    # 极长的标题退到最小一档后按容量截断，加省略号。
+    huge = title_of("curve_annotation", "很长的标题" * 30)
+    assert huge["fontSize"] == "body"
+    assert huge["text"].endswith("…")
+    assert len(huge["text"]) < len("很长的标题" * 30)
+
+
+def test_mock_scenes_pass_with_long_titles() -> None:
+    """Mock 导演给每一镜的场景都要过得了校验，标题长一点也不例外（没有 key 也能走通全流程）。"""
+    import asyncio
+
+    from app.services.director import Director
+    from app.services.llm.mock import MockLLMClient
+
+    director = Director(MockLLMClient())
+    normal = {"palette": "emerald", "fontScale": 1, "motion": "normal"}
+    large = {**normal, "fontScale": 1.2}
+    long_title = "想象你站在山坡上，蒙着眼（改过标题）"
+    for index in range(9):
+        for preset in (normal, large):
+            result = asyncio.run(
+                director.scene(
+                    shot_id=f"shot_{index}",
+                    shot_title=long_title,
+                    narration="一段旁白。",
+                    visual="",
+                    duration=8,
+                    index=index,
+                    total=9,
+                    topic="梯度下降",
+                    style=preset,
+                )
+            )
+            assert result.success, (index, preset, result.issues)
+
+    # 带 Manim 片段的场景（标题是直接写死的元素，不走布局原型）同样按项目的字号缩放适配。
+    clip = asyncio.run(
+        director.scene(
+            shot_id="shot_clip",
+            shot_title=long_title,
+            narration="一段旁白。",
+            visual="",
+            duration=8,
+            components=["video"],
+            index=0,
+            total=1,
+            topic="梯度下降",
+            style=large,
+        )
+    )
+    assert clip.success, clip.issues
+    assert clip.scene["elements"][0]["props"]["fontSize"] == "subtitle"
+
+
+def _line_chart(scene: dict) -> dict:
+    return next(element for element in scene["elements"] if element["type"] == "line_chart")
+
+
+def test_mock_edit_adds_and_removes_a_line_chart() -> None:
+    """Mock 导演认得「加一条折线图」，新增的元素要过得了场景校验，且不叠在原有内容上。"""
+    # 正文区下方放得下：接在已有内容下面，高 420。
+    roomy = validate_scene(
+        {
+            "scene_id": "shot_1",
+            "title": "损失曲线",
+            "duration": 8,
+            "canvas": {"width": 1080, "height": 1920, "background": "#0E1116"},
+            "elements": [
+                {
+                    "id": "title",
+                    "type": "text",
+                    "props": {"x": 80, "y": 220, "width": 920, "height": 90, "text": "损失"},
+                },
+                {
+                    "id": "lead",
+                    "type": "text",
+                    "props": {"x": 80, "y": 400, "width": 920, "height": 80, "text": "随轮次下降"},
+                },
+            ],
+        }
+    ).scene
+    added = _mock_edit(roomy, "加一条折线图")
+    chart = _line_chart(added)
+    assert [element["id"] for element in added["elements"]] == ["title", "lead", "line_chart"]
+    assert (
+        chart["props"]["x"],
+        chart["props"]["y"],
+        chart["props"]["width"],
+        chart["props"]["height"],
+    ) == (
+        80,
+        504,
+        920,
+        420,
+    )
+    # 剩余空间不足 420 时压低高度（至少 300）。
+    snug = _mock_edit(
+        {
+            **roomy,
+            "elements": [
+                roomy["elements"][0],
+                {
+                    "id": "lead",
+                    "type": "text",
+                    "props": {"x": 80, "y": 1006, "width": 920, "height": 80, "text": "靠下"},
+                },
+            ],
+        },
+        "加一条折线图",
+    )
+    snug_chart = _line_chart(snug)
+    assert (snug_chart["props"]["y"], snug_chart["props"]["height"]) == (1110, 350)
+    assert validate_scene(snug).success, validate_scene(snug).issue_lines()
+
+    # 画面已经排满时（迭代流程占满正文区）：折线图成为主画面，只保留标题。
+    pipeline = build_mock_scene(
+        {"id": "shot_2", "title": "迭代流程", "narration": "每一轮迭代。", "duration": 10}, index=3
+    )
+    scene = validate_scene(pipeline).scene
+    replaced = _mock_edit(scene, "加一条折线图")
+    assert [element["id"] for element in replaced["elements"]] == ["title", "line_chart"]
+    assert {animation["target"] for animation in replaced["animations"]} == {"title", "line_chart"}
+    chart = _line_chart(replaced)
+    assert (chart["props"]["y"], chart["props"]["height"]) == (360, 620)
+    assert [item["name"] for item in chart["props"]["series"]] == ["训练集", "验证集"]
+    assert [a["end"] for a in replaced["animations"] if a["target"] == "line_chart"] == [2.4]
+    result = validate_scene(replaced)
+    assert result.success, result.issue_lines()
+
+    # 已有折线图时不重复加；「去掉折线图」只删折线图，别的元素不动。
+    assert [element["id"] for element in _mock_edit(replaced, "再加一条折线")["elements"]] == [
+        "title",
+        "line_chart",
+    ]
+    removed = _mock_edit(added, "去掉折线图")
+    assert [element["id"] for element in removed["elements"]] == ["title", "lead"]
+    assert "line_chart" not in {animation["target"] for animation in removed["animations"]}

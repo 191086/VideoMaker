@@ -16,6 +16,9 @@ dependencies = [
     "httpx>=0.28",
     "edge-tts>=7.0",
     "manim>=0.19",
+    "python-multipart>=0.0.20",
+    "pypdf>=7.4.2",
+    "docling>=2.159.1",
 ]
 
 [dependency-groups]

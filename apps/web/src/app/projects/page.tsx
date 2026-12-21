@@ -14,11 +14,28 @@ const STATUS_OPTIONS: (ProjectStatus | "全部状态")[] = ["全部状态", "dra
 
 export default function AllProjectsPage() {
   const router = useRouter();
+  const importRef = useRef<HTMLInputElement>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<string>("全部状态");
   const [sort, setSort] = useState("最近编辑");
+
+  const importPackage = async (file: File | undefined) => {
+    if (!file) return;
+    setImporting(true);
+    setImportError(null);
+    try {
+      const result = await api.importSharePackage(file);
+      router.push(`/projects/${result.project_id}`);
+    } catch (err) {
+      setImportError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
   const [dialog, setDialog] = useState<{ type: "new" } | { type: "rename" | "delete"; project: Project } | null>(null);
   const [toast, setToast] = useState("");
   const search = useRef<HTMLInputElement>(null);
@@ -95,6 +112,12 @@ export default function AllProjectsPage() {
           </div>
         ) : null}
 
+        {importError ? (
+          <div className="mb-3">
+            <Alert>导入失败：{importError}</Alert>
+          </div>
+        ) : null}
+
         <section>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -102,6 +125,20 @@ export default function AllProjectsPage() {
               <p className="mt-1 text-sm text-muted">{query ? `找到 ${listed.length} 个项目` : `共 ${projects?.length ?? 0} 个项目`}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" loading={importing} onClick={() => importRef.current?.click()}>
+                导入分享包
+              </Button>
+              <input
+                ref={importRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                aria-label="选择项目分享包文件"
+                onChange={(event) => {
+                  void importPackage(event.target.files?.[0]);
+                  event.target.value = "";
+                }}
+              />
               <label className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-3 text-sm font-medium text-muted hover:bg-hover">
                 <Icon name="clock" size={15} />
                 <Select aria-label="项目排序" className="h-11 w-24 border-0 bg-transparent px-0 py-0" value={sort} onChange={(e) => setSort(e.target.value)}>
@@ -138,6 +175,15 @@ export default function AllProjectsPage() {
                   onOpen={(p) => router.push(`/projects/${p.id}`)}
                   onRename={(p) => setDialog({ type: "rename", project: p })}
                   onDelete={(p) => setDialog({ type: "delete", project: p })}
+                  onDuplicate={(p) => {
+                    api
+                      .duplicateProject(p.id)
+                      .then(() => {
+                        setToast(`已复制「${p.name}」`);
+                        load();
+                      })
+                      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err)));
+                  }}
                 />
               ))}
             </div>

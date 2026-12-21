@@ -2,8 +2,9 @@
 
 import type { ReactNode } from "react";
 import { ASPECT_RATIOS, MODELS, PUBLISH_PLATFORMS, PROVIDERS, TARGET_DURATIONS, useSettings, type Theme } from "@/lib/settings";
+import { SAFE_AREA_PRESETS } from "@/lib/safe-areas";
 import { Icon } from "./icon";
-import { Segmented, Select, Switch } from "./ui";
+import { Input, Segmented, Select, Switch } from "./ui";
 
 /** 设置分区卡片：图标 + 标题的卡头，下方为分隔线隔开的设置行。 */
 function SettingsSection({ icon, title, children }: { icon: string; title: string; children: ReactNode }) {
@@ -113,6 +114,11 @@ export function NewProjectSection() {
 
 export function PreviewSection() {
   const { settings, setSetting } = useSettings();
+  const custom = settings.safeAreaCustom;
+  const setCustom = (field: "top" | "bottom" | "left" | "right", text: string) => {
+    const value = Math.round(Math.max(0, Math.min(1, Number(text) || 0)) * 1000) / 1000;
+    setSetting("safeAreaCustom", { ...custom, [field]: value });
+  };
   return (
     <SettingsSection icon="grid" title="场景预览">
       <SettingsRow title="默认显示安全区" description="打开项目时显示参考线。参考线不会写入成片。">
@@ -122,6 +128,41 @@ export function PreviewSection() {
           label={settings.safeArea ? "开启" : "关闭"}
           className="w-full"
         />
+      </SettingsRow>
+      <SettingsRow title="安全区预设" description="平台 UI 遮挡的参考范围（PRD §7.3）；也可以自定义四条边的比例。">
+        <div className="w-full space-y-2">
+          <Select
+            aria-label="安全区预设"
+            value={settings.safeAreaPreset}
+            onChange={(e) => setSetting("safeAreaPreset", e.target.value as typeof settings.safeAreaPreset)}
+          >
+            {Object.values(SAFE_AREA_PRESETS).map((preset) => (
+              <option key={preset.key} value={preset.key}>
+                {preset.label} · {preset.hint}
+              </option>
+            ))}
+          </Select>
+          {settings.safeAreaPreset === "custom" ? (
+            <div className="grid grid-cols-4 gap-2">
+              {(["top", "bottom", "left", "right"] as const).map((field) => (
+                <label key={field} className="block text-xs text-muted">
+                  <span className="mb-1 block">
+                    {{ top: "顶部", bottom: "底部", left: "左", right: "右" }[field]}（0~1）
+                  </span>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    aria-label={`自定义${{ top: "顶部", bottom: "底部", left: "左", right: "右" }[field]}比例`}
+                    value={custom[field]}
+                    onChange={(e) => setCustom(field, e.target.value)}
+                  />
+                </label>
+              ))}
+            </div>
+          ) : null}
+        </div>
       </SettingsRow>
     </SettingsSection>
   );

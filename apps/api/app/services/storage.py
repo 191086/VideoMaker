@@ -6,6 +6,8 @@ import io
 from functools import lru_cache
 
 from minio import Minio
+from minio.commonconfig import CopySource
+from minio.error import S3Error
 
 from app.core.config import get_settings
 
@@ -49,11 +51,39 @@ class Storage:
             response.close()
             response.release_conn()
 
-    def open_stream(self, key: str):
-        return self._client.get_object(self._bucket, key)
+    def open_stream(self, key: str, *, offset: int = 0, length: int | None = None):
+        """对象的字节流；给 offset / length 时只读这一段（HTTP Range 用）。
+
+        调用方负责 close + release_conn。
+        """
+        return self._client.get_object(
+            self._bucket, key, offset=offset, length=length if length is not None else 0
+        )
 
     def stat(self, key: str):
         return self._client.stat_object(self._bucket, key)
+
+    def exists(self, key: str) -> bool:
+        try:
+            self._client.stat_object(self._bucket, key)
+        except S3Error as error:
+            if error.code in ("NoSuchKey", "NoSuchObject"):
+                return False
+            raise
+        return True
+
+    def delete(self, key: str) -> None:
+        """删除对象；不存在时静默返回。"""
+        try:
+            self._client.remove_object(self._bucket, key)
+        except S3Error as error:
+            if error.code not in ("NoSuchKey", "NoSuchObject"):
+                raise
+
+    def copy(self, source: str, target: str) -> str:
+        """服务端复制对象（复制项目时用）：不经本机中转，大文件也只是一次元数据操作。"""
+        self._client.copy_object(self._bucket, target, CopySource(self._bucket, source))
+        return target
 
 
 @lru_cache

@@ -143,16 +143,15 @@ async def test_openai_client_switches_to_vision_model_only_for_image_requests(mo
     )
     bodies = []
 
-    async def fake_post(body):
+    async def fake_post_stream(body):
         bodies.append(body)
-        return SimpleNamespace(
-            status_code=200, json=lambda: {"choices": [{"message": {"content": '{"ok": true}'}}]}
-        )
+        return '{"ok": true}'
 
-    monkeypatch.setattr(client, "_post", fake_post)
+    monkeypatch.setattr(client, "_post_stream", fake_post_stream)
     await client.complete_json(task="edit", system="s", payload={"a": 1})
     await client.complete_json(task="critique", system="s", payload={"a": 1}, images=[b"png"])
     assert [body["model"] for body in bodies] == ["text-model", "vision-model"]
+    assert all(body["stream"] is True for body in bodies), "请求走流式（生成再久不会整体超时）"
     assert isinstance(bodies[0]["messages"][1]["content"], str)
     assert bodies[1]["messages"][1]["content"][1]["type"] == "image_url"
 
@@ -370,8 +369,10 @@ async def test_render_critique_frames_samples_mid_and_final_frames(monkeypatch, 
 
     frames = await _render_critique_frames(scene, base, tmp_path)
 
-    assert [frame for _, frame in seen] == [84, 168, 239]
-    assert [frame.time for frame in frames] == [2.8, 5.6, round(239 / 30, 3)]
+    # 中段采样点后紧跟一张相邻帧（帧对，视觉自检升级）：168 与 175 是一对。
+    assert [frame for _, frame in seen] == [84, 168, 175, 239]
+    assert [frame.time for frame in frames] == [2.8, 5.6, 5.833, round(239 / 30, 3)]
+    assert [frame.role for frame in frames] == ["single", "pair_head", "pair_tail", "single"]
     assert all(props["scene"] is scene and props["narrationCues"] for props, _ in seen)
 
 
@@ -410,5 +411,6 @@ async def test_render_critique_frames_avoids_a_fade_out_at_the_end(monkeypatch, 
 
     frames = await _render_critique_frames(scene, {"subtitles": []}, tmp_path)
 
-    assert seen == [84, 168, 225]
+    assert seen == [84, 168, 175, 225]
     assert frames[-1].time == 7.5
+    assert [frame.role for frame in frames] == ["single", "pair_head", "pair_tail", "single"]

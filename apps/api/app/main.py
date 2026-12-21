@@ -7,12 +7,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import health_router
+from app.api.assets import router as assets_router
+from app.api.components import router as components_router
+from app.api.manim import router as manim_router
+from app.api.media import router as media_router
+from app.api.metrics import router as metrics_router
+from app.api.papers import router as papers_router
 from app.api.projects import router as projects_router
 from app.api.render_jobs import router as render_jobs_router
+from app.api.share import router as share_router
 from app.api.shots import router as shots_router
+from app.api.templates import router as templates_router
 from app.core.config import get_settings
+from app.services.assets import AssetInUseError, AssetTooLargeError
 from app.services.llm import LLMError
-from app.services.projects import NotFoundError, SceneValidationError
+from app.services.manim import ManimError
+from app.services.projects import NotFoundError, ReviewBlockedError, SceneValidationError
 from app.services.render import RenderError
 from app.services.storage import get_storage
 from app.services.tts import TTSError
@@ -45,10 +55,42 @@ def create_app() -> FastAPI:
     application.include_router(projects_router)
     application.include_router(shots_router)
     application.include_router(render_jobs_router)
+    application.include_router(media_router)
+    application.include_router(manim_router)
+    application.include_router(assets_router)
+    application.include_router(templates_router)
+    application.include_router(papers_router)
+    application.include_router(components_router)
+    application.include_router(share_router)
+    application.include_router(metrics_router)
 
     @application.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    # 其余素材不合规（格式、内容与扩展名不符）是 AssetValidationError → ValueError → 400。
+    @application.exception_handler(AssetTooLargeError)
+    async def _asset_too_large(_: Request, exc: AssetTooLargeError) -> JSONResponse:
+        return JSONResponse(status_code=413, content={"detail": str(exc)})
+
+    @application.exception_handler(AssetInUseError)
+    async def _asset_in_use(_: Request, exc: AssetInUseError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": {"message": exc.message, "shots": exc.usages}},
+        )
+
+    @application.exception_handler(ReviewBlockedError)
+    async def _review_blocked(_: Request, exc: ReviewBlockedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "message": str(exc),
+                    "issues": [i.as_dict() for i in exc.issues],
+                }
+            },
+        )
 
     @application.exception_handler(SceneValidationError)
     async def _scene_invalid(_: Request, exc: SceneValidationError) -> JSONResponse:
@@ -69,6 +111,10 @@ def create_app() -> FastAPI:
     @application.exception_handler(LLMError)
     async def _llm_error(_: Request, exc: LLMError) -> JSONResponse:
         return JSONResponse(status_code=502, content={"detail": f"LLM 调用失败：{exc}"})
+
+    @application.exception_handler(ManimError)
+    async def _manim_error(_: Request, exc: ManimError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": f"Manim 片段渲染失败：{exc}"})
 
     @application.exception_handler(TTSError)
     async def _tts_error(_: Request, exc: TTSError) -> JSONResponse:

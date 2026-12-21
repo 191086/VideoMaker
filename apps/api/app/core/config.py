@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     llm_model: str = "glm-5.3-flash"
     llm_timeout: float = 240.0
+    # LLM 并发调用上限（生成分镜场景等并发路径共用）：1 = 串行，配合流式响应最稳。
+    llm_concurrency: int = 1
     llm_max_retries: int = 2
     llm_max_repair_attempts: int = 3
     # 评审静帧用的多模态模型；为空时沿用 llm_model。
@@ -51,12 +53,22 @@ class Settings(BaseSettings):
 
     # 渲染
     render_app_dir: str = str(_REPO_ROOT / "apps" / "render")
+    # 封面标题叠加用的中文字体（留空自动探测常见路径）。
+    cover_font_path: str = ""
     renders_dir: str = str(_REPO_ROOT / "renders")
     pnpm_bin: str = "pnpm"
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
     render_concurrency: int = 4
+    # 导出时并行渲染的 Remotion 进程数：每个进程内部还有 render_concurrency 路分片，
+    # 并行进程过多会挤爆内存——默认 2 路（六镜导出约省一半时间）。
+    render_parallel: int = 2
     render_timeout: int = 1800
+
+    # Manim 模板片段：渲染质量（low 480p / medium 720p / high 1080p）、单次渲染超时（秒）。
+    manim_quality: str = "medium"
+    manim_timeout: int = 180
+    uv_bin: str = "uv"
 
     @property
     def repo_root(self) -> Path:

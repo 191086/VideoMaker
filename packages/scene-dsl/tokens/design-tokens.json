@@ -11,6 +11,86 @@
     "subtitle": { "x": 80, "y": 1520, "width": 920, "height": 240 }
   },
 
+  "$comment-layouts": "布局原型的几何随画幅走：canvas / safeArea / zones / layouts 一起按画幅（frames）切换，顶层的这一组是默认的竖屏 9:16。hero / chart / pipeline / tokens 对应四个布局原型（chart 被曲线与柱状图共用），manim 是 Mock 导演的 Manim 片段场景，subtitle 是字幕块的落点（比例相对画布）。",
+
+  "layouts": {
+    "hero": {
+      "kicker": { "y": 330, "height": 48 },
+      "headline": { "y": 390, "height": 600 },
+      "rule": { "y": 1000, "width": 200, "height": 4 },
+      "sub": { "x": 120, "y": 1030, "width": 840, "height": 280 }
+    },
+    "chart": { "x": 100, "y": 360, "width": 880, "height": 780 },
+    "annotation": { "width": 360, "height": 110 },
+    "formula": { "x": 80, "y": 1200, "width": 920, "height": 90 },
+    "caption": { "x": 80, "y": 1310, "width": 920, "height": 80 },
+    "pipeline": {
+      "box": { "x": 120, "y": 360, "width": 840, "height": 960 },
+      "direction": "down",
+      "node": { "x": 80, "width": 680 },
+      "note": { "y": 1360, "height": 80 }
+    },
+    "tokens": {
+      "box": { "x": 80, "y": 380, "width": 920, "height": 420 },
+      "chipWidth": 240,
+      "denseChipWidth": 212,
+      "chipHeight": 100,
+      "columns": [1, 2, 3, 2, 3, 3, 4, 4],
+      "note": { "y": 880, "height": 120 }
+    },
+    "manim": {
+      "clip": { "x": 100, "y": 380, "width": 880, "height": 495 },
+      "formula": { "x": 80, "y": 940, "width": 920, "height": 110 },
+      "caption": { "x": 80, "y": 1090, "width": 920, "height": 80 }
+    },
+    "subtitle": { "bottomRatio": 0.855, "widthRatio": 0.84, "insetRatio": 0.08 }
+  },
+
+  "frames": {
+    "16:9": {
+      "label": "横屏",
+      "canvas": { "width": 1920, "height": 1080 },
+      "safeArea": { "left": 96, "right": 96, "top": 48, "bottom": 912 },
+      "zones": {
+        "title": { "x": 96, "y": 56, "width": 1728, "height": 104 },
+        "body": { "x": 96, "y": 180, "width": 1728, "height": 720 },
+        "subtitle": { "x": 240, "y": 928, "width": 1440, "height": 120 }
+      },
+      "layouts": {
+        "hero": {
+          "kicker": { "y": 196, "height": 48 },
+          "headline": { "y": 256, "height": 420 },
+          "rule": { "y": 700, "width": 200, "height": 4 },
+          "sub": { "x": 360, "y": 728, "width": 1200, "height": 170 }
+        },
+        "chart": { "x": 96, "y": 180, "width": 1160, "height": 720 },
+        "annotation": { "width": 360, "height": 110 },
+        "formula": { "x": 1320, "y": 400, "width": 504, "height": 110 },
+        "caption": { "x": 1320, "y": 540, "width": 504, "height": 130 },
+        "pipeline": {
+          "box": { "x": 96, "y": 240, "width": 1728, "height": 520 },
+          "direction": "right",
+          "node": { "width": 480, "height": 150 },
+          "note": { "y": 812, "height": 80 }
+        },
+        "tokens": {
+          "box": { "x": 96, "y": 200, "width": 1728, "height": 520 },
+          "chipWidth": 240,
+          "denseChipWidth": 212,
+          "chipHeight": 100,
+          "columns": [1, 2, 3, 4, 5, 6, 7, 8],
+          "note": { "y": 760, "height": 110 }
+        },
+        "manim": {
+          "clip": { "x": 96, "y": 180, "width": 1152, "height": 648 },
+          "formula": { "x": 1320, "y": 380, "width": 504, "height": 110 },
+          "caption": { "x": 1320, "y": 520, "width": 504, "height": 130 }
+        },
+        "subtitle": { "bottomRatio": 0.97, "widthRatio": 0.7, "insetRatio": 0.15 }
+      }
+    }
+  },
+
   "color": {
     "background": { "label": "画布背景", "value": "#0E1116" },
     "text": { "label": "主文字", "value": "#F9FAFB" },
@@ -38,12 +118,18 @@
     "emerald": { "label": "翠绿", "colors": { "accent": "#34D399", "warm": "#F59E0B", "blue": "#60A5FA", "warmLight": "#FBBF24", "danger": "#F87171", "dangerLight": "#FCA5A5" } },
     "blue": { "label": "海蓝", "colors": { "accent": "#60A5FA", "warm": "#FBBF24", "blue": "#93C5FD", "warmLight": "#FDE68A", "danger": "#F87171", "dangerLight": "#FCA5A5" } },
     "violet": { "label": "紫色", "colors": { "accent": "#A78BFA", "warm": "#F472B6", "blue": "#C4B5FD", "warmLight": "#FBCFE8", "danger": "#FB7185", "dangerLight": "#FECDD3" } },
-    "amber": { "label": "琥珀", "colors": { "accent": "#FBBF24", "warm": "#F97316", "blue": "#FCD34D", "warmLight": "#FDE68A", "danger": "#FB923C", "dangerLight": "#FED7AA" } }
+    "amber": { "label": "琥珀", "colors": { "accent": "#FBBF24", "warm": "#F97316", "blue": "#FCD34D", "warmLight": "#FDE68A", "danger": "#FB923C", "dangerLight": "#FED7AA" } },
+    "crimson": { "label": "绯红", "colors": { "accent": "#F87171", "warm": "#FB923C", "blue": "#C4B5FD", "warmLight": "#FECACA", "danger": "#EF4444", "dangerLight": "#FCA5A5" } },
+    "ice": { "label": "冰蓝", "colors": { "accent": "#67E8F9", "warm": "#A5B4FC", "blue": "#38BDF8", "warmLight": "#CFFAFE", "danger": "#F472B6", "dangerLight": "#F9A8D4" } },
+    "gold": { "label": "金辉", "colors": { "accent": "#FCD34D", "warm": "#D97706", "blue": "#FDE68A", "warmLight": "#FEF3C7", "danger": "#FCA5A5", "dangerLight": "#FEE2E2" } },
+    "mint": { "label": "薄荷", "colors": { "accent": "#6EE7B7", "warm": "#FCD34D", "blue": "#93C5FD", "warmLight": "#D1FAE5", "danger": "#FB7185", "dangerLight": "#FECDD3" } }
   },
 
   "font": {
     "sans": "Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    "math": "'STIX Two Math', 'Times New Roman', 'Songti SC', serif"
+    "math": "'STIX Two Math', 'Times New Roman', 'Songti SC', serif",
+    "serif": "'Noto Serif SC', 'Songti SC', 'Times New Roman', serif",
+    "mono": "'SF Mono', 'JetBrains Mono', Menlo, Consolas, 'Courier New', monospace"
   },
 
   "type": {

@@ -1,24 +1,38 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   COLOR_TOKEN_NAMES,
   DESIGN_TOKENS,
   TYPE_TOKEN_NAMES,
   isColorToken,
+  type ElementOf,
   type LayoutArchetype,
   type LayoutDensity,
   type Scene,
   type SceneIssue,
   type SceneLayout,
 } from "@videomaker/scene-dsl";
-import type { SubtitleCue } from "@videomaker/animation";
-import { Alert, Button, Field, Input, Select, Textarea } from "@/components/ui";
+import { isMediaRef, type SubtitleCue } from "@videomaker/animation";
+import { Alert, Button, Field, Input, NumberField, Select, Textarea, TextField } from "@/components/ui";
+import type { TTSOptions } from "@/lib/api";
+import type { SubtitleStyleData } from "@/lib/types";
 import { Icon } from "@/components/icon";
-import { cn } from "@/lib/utils";
-import type { RefineIssue, RefineResult, Shot } from "@/lib/types";
+import { api } from "@/lib/api";
+import { assetAspectRatio } from "@/lib/assets";
+import type { HistoryEntry } from "@/lib/history";
+import { cn, relativeTime } from "@/lib/utils";
+import type { Asset, RefineIssue, RefineResult, SceneVersionSummary, Shot } from "@/lib/types";
+import { AssetPicker } from "./assets-panel";
+import { canReorder, LAYER_LABELS, type LayerAction } from "@/lib/elements";
+import { ImageAnnotationFields, LineChartFields, TensorFields } from "./data-editors";
+import { MotionEditor } from "./motion-editor";
 
-type Tab = "shot" | "element" | "layout" | "ai" | "subtitles";
+type Tab = "shot" | "element" | "layout" | "ai" | "subtitles" | "history";
+
+type LineChartProps = ElementOf<"line_chart">["props"];
+type MatrixProps = ElementOf<"matrix">["props"];
+type ImageProps = ElementOf<"image">["props"];
 
 export const TTS_VOICES = [
   { value: "xiaoxiao", label: "晓晓（女声，温和）" },
@@ -27,26 +41,84 @@ export const TTS_VOICES = [
   { value: "yunyang", label: "云扬（男声，播报）" },
 ];
 
+/** 声音风格（PRD §5.7.1）：每种风格是一组音色 / 语速的缺省值，与后端 VOICE_STYLES 一一对应。 */
+export const TTS_STYLES = [
+  { value: "professional", label: "专业技术讲解", hint: "播报音色，语速稍慢" },
+  { value: "natural", label: "自然口语", hint: "温和女声，正常语速" },
+  { value: "teaching", label: "教学讲解", hint: "活泼女声，语速稍慢" },
+  { value: "energetic", label: "短视频节奏", hint: "活泼女声，语速稍快" },
+];
+
+/** 语速的快捷档位（相对正常的百分比偏移）。 */
+/** 把分镜里存的完整 voice id 映射回音色 key（id 里的音色名首字母大写，按小写匹配）；自定义 id 对不上时返回 null。 */
+function voiceKeyOf(shot: Shot | null): string | null {
+  const id = shot?.voice?.toLowerCase();
+  if (!id) return null;
+  const match = TTS_VOICES.find((v) => id.includes(v.value));
+  return match?.value ?? null;
+}
+
+export const TTS_RATES = [
+  { value: "auto", label: "跟随风格" },
+  { value: "-20", label: "慢速 −20%" },
+  { value: "-10", label: "稍慢 −10%" },
+  { value: "0", label: "标准" },
+  { value: "10", label: "稍快 +10%" },
+  { value: "20", label: "快速 +20%" },
+];
+
 interface InspectorProps {
   shot: Shot | null;
   selectedElementId: string | null;
   sceneIssues: SceneIssue[];
+  /** true：结构校验失败、修改没有应用；false：只是布局提示，修改已保存。 */
+  sceneIssuesBlocking: boolean;
   onSelectElement: (id: string | null) => void;
   onPatchShot: (
     patch: Partial<
-      Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "layout" | "locked_elements">
+      Pick<Shot, "title" | "narration" | "visual" | "key_message" | "transition" | "duration" | "scene" | "layout" | "locked_elements">
     >,
   ) => void;
   onApplyLayout: (layout: SceneLayout) => void;
   onChangeElementProps: (elementId: string, props: Record<string, unknown>) => void;
   onDeleteElement: (elementId: string) => void;
+  /** 调整叠放顺序：后画的元素盖在先画的上面。 */
+  onChangeElementOrder: (elementId: string, action: LayerAction) => void;
   onChangeAnimations: (animations: unknown[]) => void;
   onChangeSubtitles: (cues: SubtitleCue[]) => void;
+  /** 项目级字幕样式与它的修改（PRD §5.7.2）：改的是整个项目，预览与成片即时生效。 */
+  subtitleStyle?: SubtitleStyleData | null;
+  onChangeSubtitleStyle?: (patch: SubtitleStyleData) => void;
+  /** 单独渲染当前分镜成 MP4（PRD §5.8.2 场景预览）；完成后给可播放 / 下载的片段地址。 */
+  onRenderShot?: () => void;
+  shotClip?: { url: string; cached: boolean } | null;
   onAiEdit: (instruction: string) => Promise<void>;
   /** 视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。失败时抛错，由调用方提示。 */
   onAiRefine: () => Promise<RefineResult | null>;
-  onTTS: (voice?: string) => Promise<void>;
+  onTTS: (options?: TTSOptions) => Promise<void>;
+  /** 渲染场景里带 manim 的视频片段并回填 src（参数没变的片段直接命中缓存）。 */
+  onRenderMedia?: () => Promise<void>;
+  /** 项目素材库：image / video 元素从这里选来源。 */
+  assets: Asset[];
+  /** 本次会话的操作历史与「跳到某一步之后」；服务端版本快照的恢复。 */
+  historyEntries: HistoryEntry[];
+  onJumpHistory: (index: number) => void;
+  onRestoreVersion: (version: number) => Promise<void>;
   busy: boolean;
+  /** 「分镜」页签顶部的镜头操作（PRD §5.2.4），由工作台执行。 */
+  shotActions: ShotActions;
+}
+
+/** 复制、拆分、合并、只重新生成这一镜：结构性的操作都从「分镜」页签发起。 */
+export interface ShotActions {
+  onDuplicate: () => void;
+  onSplit: () => void;
+  onMergeNext: () => void;
+  onRegenerate: () => void;
+  /** 后面还有镜头，才能与下一镜合并。 */
+  hasNext: boolean;
+  /** 旁白里至少要有一处停顿才能拆分。 */
+  canSplit: boolean;
 }
 
 export function Inspector(props: InspectorProps) {
@@ -76,6 +148,7 @@ export function Inspector(props: InspectorProps) {
             ["layout", "布局"],
             ["ai", "AI 修改"],
             ["subtitles", "字幕"],
+            ["history", "历史"],
           ] as [Tab, string][]
         ).map(([key, label]) => (
           <button
@@ -91,8 +164,10 @@ export function Inspector(props: InspectorProps) {
 
       <div className="flex-1 space-y-4 overflow-y-auto pr-1">
         {props.sceneIssues.length > 0 && (tab === "element") ? (
-          <Alert tone="error">
-            <div className="font-medium">场景校验未通过，修改暂未保存：</div>
+          <Alert tone={props.sceneIssuesBlocking ? "error" : "warning"}>
+            <div className="font-medium">
+              {props.sceneIssuesBlocking ? "场景校验未通过，这次修改没有应用：" : "布局提示（修改已保存，可以继续调整）："}
+            </div>
             <ul className="mt-1 list-disc pl-4">
               {props.sceneIssues.slice(0, 6).map((issue, i) => (
                 <li key={i}>
@@ -103,9 +178,11 @@ export function Inspector(props: InspectorProps) {
           </Alert>
         ) : null}
 
-        {shot.dsl_status === "error" && shot.dsl_errors ? (
+        {shot.dsl_errors ? (
           <Alert tone="error">
-            <div className="font-medium">AI 生成的场景未通过校验，已保留上一版本：</div>
+            <div className="font-medium">
+              {shot.dsl_status === "error" ? "AI 生成的场景未通过校验，已保留上一版本：" : "部分内容需要处理："}
+            </div>
             <ul className="mt-1 list-disc pl-4">
               {shot.dsl_errors.slice(0, 4).map((issue, i) => (
                 <li key={i}>
@@ -113,10 +190,16 @@ export function Inspector(props: InspectorProps) {
                 </li>
               ))}
             </ul>
+            {/* 片段渲染失败时分镜状态仍是 ok：保留在画面里的占位面板可以在这里重试。 */}
+            {shot.dsl_status !== "error" && props.onRenderMedia ? (
+              <Button size="sm" className="mt-2" loading={props.busy} disabled={props.busy} onClick={() => void props.onRenderMedia?.()}>
+                重新渲染片段
+              </Button>
+            ) : null}
           </Alert>
         ) : null}
 
-        {tab === "shot" ? <ShotTab {...props} shot={shot} /> : null}
+        {tab === "shot" ? <ShotTab key={shot.id} {...props} shot={shot} /> : null}
         {tab === "element" ? (
           <>
             <Field label="选择元素">
@@ -137,7 +220,13 @@ export function Inspector(props: InspectorProps) {
                 locked={(shot.locked_elements ?? []).includes(element.id)}
                 onChangeProps={(next) => props.onChangeElementProps(element.id, next)}
                 onDelete={() => props.onDeleteElement(element.id)}
+                layerIndex={shot.scene?.elements.findIndex((e) => e.id === element.id) ?? -1}
+                layerCount={shot.scene?.elements.length ?? 0}
+                onChangeOrder={(action) => props.onChangeElementOrder(element.id, action)}
                 onChangeAnimations={props.onChangeAnimations}
+                onRenderMedia={props.onRenderMedia}
+                assets={props.assets}
+                busy={props.busy}
                 onToggleLock={() => {
                   const locked = new Set(shot.locked_elements ?? []);
                   if (locked.has(element.id)) locked.delete(element.id);
@@ -154,7 +243,24 @@ export function Inspector(props: InspectorProps) {
         {tab === "ai" ? (
           <AiTab key={shot.id} shot={shot} onAiEdit={props.onAiEdit} onAiRefine={props.onAiRefine} busy={props.busy} />
         ) : null}
-        {tab === "subtitles" ? <SubtitlesTab shot={shot} onChangeSubtitles={props.onChangeSubtitles} /> : null}
+        {tab === "subtitles" ? (
+          <SubtitlesTab
+            shot={shot}
+            onChangeSubtitles={props.onChangeSubtitles}
+            style={props.subtitleStyle ?? null}
+            onChangeStyle={props.onChangeSubtitleStyle}
+          />
+        ) : null}
+        {tab === "history" ? (
+          <HistoryTab
+            key={shot.id}
+            shot={shot}
+            entries={props.historyEntries}
+            onJump={props.onJumpHistory}
+            onRestore={props.onRestoreVersion}
+            busy={props.busy}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -169,10 +275,23 @@ function ShotTab({
   onPatchShot,
   onTTS,
   busy,
-}: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy">) {
-  const [voice, setVoice] = useState("xiaoxiao");
+  shotActions,
+  onRenderShot,
+  shotClip,
+}: Pick<InspectorProps, "shot" | "onPatchShot" | "onTTS" | "busy" | "shotActions" | "onRenderShot" | "shotClip">) {
+  // 配音参数的本地草稿：风格提供缺省值，音色与语速可以单独覆盖；切分镜时跟随该分镜上次配音的取值。
+  const [style, setStyle] = useState(shot?.voice_style ?? "natural");
+  const [voice, setVoice] = useState(voiceKeyOf(shot) ?? "auto");
+  const [rate, setRate] = useState(shot?.voice_rate ?? "auto");
+
+  const speech = (): TTSOptions => ({
+    style,
+    ...(voice === "auto" ? {} : { voice }),
+    ...(rate === "auto" ? {} : { rate: Number(rate) }),
+  });
   return (
     <>
+      <ShotActionRow actions={shotActions} busy={busy} />
       <Field label="标题">
         <Input value={shot!.title} onChange={(e) => onPatchShot({ title: e.target.value })} />
       </Field>
@@ -181,6 +300,27 @@ function ShotTab({
       </Field>
       <Field label="画面描述" hint="给 AI 的提示">
         <Textarea rows={3} value={shot!.visual} onChange={(e) => onPatchShot({ visual: e.target.value })} />
+      </Field>
+      <Field label="核心知识点" hint="这个镜头要让观众记住的一句话">
+        <Textarea
+          rows={2}
+          value={shot!.key_message ?? ""}
+          onChange={(e) => onPatchShot({ key_message: e.target.value.trim() || null })}
+        />
+      </Field>
+      {shot!.components && shot!.components.length > 0 ? (
+        <div className="text-xs text-muted">
+          建议动画类型
+          <span className="ml-1.5 font-mono text-ink/80">{shot!.components.join("、")}</span>
+        </div>
+      ) : null}
+      <Field label="入场转场" hint="写进场景的 transition">
+        <Select value={shot!.transition ?? "none"} onChange={(e) => onPatchShot({ transition: e.target.value as Shot["transition"] })}>
+          <option value="none">无</option>
+          <option value="fade">淡入</option>
+          <option value="slide">滑入</option>
+          <option value="wipe">擦除</option>
+        </Select>
       </Field>
       <Field label="时长（秒）">
         <Input
@@ -194,24 +334,102 @@ function ShotTab({
       </Field>
       <div className="rounded-lg border border-line bg-background p-3">
         <div className="mb-2 text-xs font-medium text-muted">配音</div>
-        <div className="flex items-center gap-2">
-          <Select value={voice} onChange={(e) => setVoice(e.target.value)} wrapperClassName="flex-1">
-            {TTS_VOICES.map((v) => (
-              <option key={v.value} value={v.value}>
-                {v.label}
+        <div className="grid gap-2">
+          <Select value={style} onChange={(e) => setStyle(e.target.value)}>
+            {TTS_STYLES.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label} · {item.hint}
               </option>
             ))}
           </Select>
-          <Button variant="primary" size="sm" loading={busy} onClick={() => onTTS(voice)} disabled={!shot!.narration.trim()}>
+          <div className="flex items-center gap-2">
+            <Select value={voice} onChange={(e) => setVoice(e.target.value)} wrapperClassName="flex-1" aria-label="音色">
+              <option value="auto">音色：跟随风格</option>
+              {TTS_VOICES.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </Select>
+            <Select value={rate} onChange={(e) => setRate(e.target.value)} wrapperClassName="flex-1" aria-label="语速">
+              {TTS_RATES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  语速：{item.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <Button variant="primary" size="sm" loading={busy} onClick={() => void onTTS(speech())} disabled={!shot!.narration.trim() || busy}>
             {shot!.has_audio ? "重新配音" : "生成配音"}
           </Button>
         </div>
         <p className="mt-2 text-xs text-muted/70">
           {shot!.has_audio ? `已配音 ${shot!.audio_duration?.toFixed(1) ?? "?"}s · ${shot!.voice ?? ""}` : "尚未配音"}
         </p>
+        {onRenderShot ? (
+          <div className="mt-2 border-t border-line pt-2">
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={onRenderShot} disabled={!shot!.has_audio || Boolean(busy)} title="单独渲染这一镜成 MP4（PRD §5.8.2 场景预览）">
+                渲染这一镜
+              </Button>
+              {shotClip ? (
+                <>
+                  <a className="text-xs text-accent-ink underline" href={shotClip.url} target="_blank" rel="noreferrer">
+                    打开片段
+                  </a>
+                  <a className="text-xs text-accent-ink underline" href={shotClip.url} download>
+                    下载
+                  </a>
+                </>
+              ) : null}
+            </div>
+            <p className="mt-1 text-xs text-muted/70">场景、字幕或配音没变时直接复用上次渲染的片段。</p>
+          </div>
+        ) : null}
       </div>
       <p className="text-xs text-muted/70">场景版本 v{shot!.scene_version} · 最近保存 {new Date(shot!.updated_at).toLocaleTimeString()}</p>
     </>
+  );
+}
+
+const actionButton =
+  "inline-flex min-h-8 items-center justify-center gap-1 rounded-md border border-line bg-background px-2 text-xs font-medium text-ink/80 transition-colors hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40";
+
+function ShotActionRow({ actions, busy }: { actions: ShotActions; busy: boolean }) {
+  return (
+    <div className="grid grid-cols-2 gap-2" aria-label="镜头操作">
+      <button type="button" className={actionButton} onClick={actions.onDuplicate} disabled={busy} title="复制一份，紧跟在这一镜后面">
+        复制镜头
+      </button>
+      <button
+        type="button"
+        className={actionButton}
+        onClick={actions.onSplit}
+        disabled={busy || !actions.canSplit}
+        title={actions.canSplit ? "按句把这一镜拆成几个" : "旁白里没有可以拆开的停顿：先用标点断句"}
+      >
+        拆分镜头
+      </button>
+      <button
+        type="button"
+        className={actionButton}
+        onClick={actions.onMergeNext}
+        disabled={busy || !actions.hasNext}
+        title={actions.hasNext ? "与下一镜合并：保留这一镜的场景，两镜的旁白与画面描述并进来" : "后面没有镜头了"}
+      >
+        与下一镜合并
+      </button>
+      <button
+        type="button"
+        className={actionButton}
+        onClick={actions.onRegenerate}
+        disabled={busy}
+        title="只换这一镜的场景，其他镜头不受影响；上一版留在「历史」里"
+      >
+        <Icon name="sparkle" size={13} />
+        重新生成场景
+      </button>
+    </div>
   );
 }
 
@@ -613,27 +831,6 @@ function TokenSlotsEditor({ slots, onChange }: { slots: TokenSlots; onChange: (s
 // 元素
 // ---------------------------------------------------------------------------
 
-function NumberField({ label, value, onChange, step = 1 }: { label: string; value: unknown; onChange: (v: number | undefined) => void; step?: number }) {
-  return (
-    <Field label={label}>
-      <Input
-        type="number"
-        step={step}
-        value={typeof value === "number" ? value : ""}
-        onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))}
-      />
-    </Field>
-  );
-}
-
-function TextField({ label, value, onChange }: { label: string; value: unknown; onChange: (v: string | undefined) => void }) {
-  return (
-    <Field label={label}>
-      <Input value={typeof value === "string" ? value : ""} onChange={(e) => onChange(e.target.value || undefined)} />
-    </Field>
-  );
-}
-
 /** 下拉里的「自定义」哨兵：表示当前值不是令牌（或要改成非令牌值）。 */
 const CUSTOM = "__custom__";
 const EMPTY = "";
@@ -746,7 +943,14 @@ interface ElementEditorProps {
   onChangeProps: (next: Record<string, unknown>) => void;
   onDelete: () => void;
   onChangeAnimations: (animations: unknown[]) => void;
+  onRenderMedia?: () => Promise<void>;
+  assets: Asset[];
+  busy: boolean;
   onToggleLock: () => void;
+  /** 元素在叠放顺序里的位置（0 是最底层）与总数。 */
+  layerIndex: number;
+  layerCount: number;
+  onChangeOrder: (action: LayerAction) => void;
 }
 
 function ElementEditor({
@@ -755,7 +959,13 @@ function ElementEditor({
   locked,
   onChangeProps,
   onDelete,
+  layerIndex,
+  layerCount,
+  onChangeOrder,
   onChangeAnimations,
+  onRenderMedia,
+  assets,
+  busy,
   onToggleLock,
 }: ElementEditorProps) {
   const props = element.props as Record<string, unknown>;
@@ -781,6 +991,43 @@ function ElementEditor({
     }
   };
 
+  // Manim 片段的参数：只填参数、不写代码；保存分镜时按新参数渲染（命中的缓存不会重渲染）。
+  const manim = element.type === "video" ? (props.manim as { template?: string; params?: Record<string, unknown> } | undefined) : undefined;
+  const [manimText, setManimText] = useState(() => JSON.stringify(manim?.params ?? {}, null, 2));
+  const [prevManimParams, setPrevManimParams] = useState(manim?.params);
+  if (prevManimParams !== manim?.params) {
+    setPrevManimParams(manim?.params);
+    setManimText(JSON.stringify(manim?.params ?? {}, null, 2));
+  }
+  const applyManimParams = () => {
+    if (!manim) return;
+    try {
+      const parsed: unknown = JSON.parse(manimText);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        onChangeProps({ ...props, manim: { template: manim.template, params: parsed } });
+      }
+    } catch {
+      // 保持原值，解析失败时不提交
+    }
+  };
+
+  // 图片 / 视频的来源：素材库引用（media://…）或 URL。Manim 片段的 src 由渲染回填，不在这里改。
+  const isMedia = element.type === "image" || element.type === "video";
+  const currentSrc = typeof props.src === "string" ? props.src : "";
+  const [srcDraft, setSrcDraft] = useState(currentSrc);
+  const [prevSrc, setPrevSrc] = useState(currentSrc);
+  if (prevSrc !== currentSrc) {
+    setPrevSrc(currentSrc);
+    setSrcDraft(currentSrc);
+  }
+  const [picking, setPicking] = useState(false);
+  const sourceAsset = isMedia ? assets.find((item) => item.src === currentSrc) : undefined;
+  const applySrc = () => {
+    const next = srcDraft.trim();
+    if (next && next !== currentSrc) setProp("src", next);
+    else setSrcDraft(currentSrc);
+  };
+
   return (
     <>
       <div className="rounded-lg border border-line bg-background p-3">
@@ -796,6 +1043,15 @@ function ElementEditor({
               删除元素
             </Button>
           </div>
+        </div>
+        {/* 层级：后画的元素盖在先画的上面；贴边时对应的操作禁用。 */}
+        <div className="mb-3 flex flex-wrap items-center gap-1 text-xs">
+          <span className="mr-1 text-muted">层级 {layerIndex + 1} / {layerCount}</span>
+          {(["back", "backward", "forward", "front"] as LayerAction[]).map((action) => (
+            <Button key={action} size="sm" variant="ghost" disabled={!canReorder(layerIndex, layerCount, action)} onClick={() => onChangeOrder(action)}>
+              {LAYER_LABELS[action]}
+            </Button>
+          ))}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {isArrow ? (
@@ -826,9 +1082,18 @@ function ElementEditor({
           <NumberField label="不透明度 0~1" value={props.opacity ?? 1} step={0.05} onChange={(v) => v !== undefined && setProp("opacity", Math.min(1, Math.max(0, v)))} />
           {isText ? (
             <>
-              <Field label="文本" className="col-span-2">
+              <Field label={element.type === "formula" ? "公式（LaTeX 源码，不要加 $）" : "文本"} className="col-span-2">
                 <Textarea rows={2} value={String(props.text ?? "")} onChange={(e) => setProp("text", e.target.value)} />
               </Field>
+              {element.type === "formula" ? (
+                <Field label="公式格式" className="col-span-2" hint="缺省按内容自动识别：含 LaTeX 命令用 KaTeX 排版，否则按纯文本显示">
+                  <Select value={typeof props.format === "string" ? props.format : ""} onChange={(e) => setProp("format", e.target.value || undefined)}>
+                    <option value="">自动识别</option>
+                    <option value="latex">LaTeX（KaTeX 排版）</option>
+                    <option value="unicode">Unicode 文本</option>
+                  </Select>
+                </Field>
+              ) : null}
               <FontSizeField label="字号" value={props.fontSize} onChange={(v) => setProp("fontSize", v)} />
               <ColorField label="颜色 color" value={props.color} onChange={(v) => setProp("color", v)} />
               <Field label="字重">
@@ -857,14 +1122,103 @@ function ElementEditor({
             </Field>
           ) : null}
           <TextField label="标注 label" value={props.label} onChange={(v) => setProp("label", v)} />
+          {element.type === "line_chart" ? (
+            <LineChartFields
+              props={props as unknown as LineChartProps}
+              onChangeProps={(next) => onChangeProps(next as unknown as Record<string, unknown>)}
+            />
+          ) : null}
+          {element.type === "matrix" ? (
+            <TensorFields
+              props={props as unknown as MatrixProps}
+              onChangeProps={(next) => onChangeProps(next as unknown as Record<string, unknown>)}
+            />
+          ) : null}
+          {isMedia ? (
+            <div className="col-span-2 rounded-lg border border-line bg-panel p-2 text-xs">
+              <div className="mb-1 font-medium text-ink">来源</div>
+              {manim ? (
+                <p className="text-muted">片段由下方的 Manim 模板渲染后自动填入，不需要手动指定。</p>
+              ) : (
+                <>
+                  <Field label="地址（素材库引用或图片 / 视频 URL，失焦后应用）">
+                    <Input className="mt-1 font-mono text-[11px]" value={srcDraft} onChange={(e) => setSrcDraft(e.target.value)} onBlur={applySrc} />
+                  </Field>
+                  <div className="mt-2 flex min-h-8 flex-wrap items-center gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => setPicking(true)}>
+                      从素材库选择
+                    </Button>
+                    <span className="text-muted">
+                      {sourceAsset ? (
+                        <>
+                          素材：<span className="text-ink/80">{sourceAsset.name}</span>
+                        </>
+                      ) : isMediaRef(currentSrc) ? (
+                        "素材库里的文件"
+                      ) : (
+                        "外部地址"
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
+              {element.type === "image" ? (
+                <div className="mt-2">
+                  <ImageAnnotationFields
+                    props={props as unknown as ImageProps}
+                    onChangeProps={(next) => onChangeProps(next as unknown as Record<string, unknown>)}
+                    aspectRatioOfSource={assetAspectRatio(sourceAsset ?? {})}
+                  />
+                </div>
+              ) : null}
+              {picking ? (
+                <AssetPicker
+                  assets={assets}
+                  kind={element.type === "video" ? "video" : "image"}
+                  // 从素材库换图时带上素材的宽高比：图上标注才能对准新图的画面。
+                  onPick={(asset) =>
+                    onChangeProps({
+                      ...props,
+                      src: asset.src,
+                      ...(element.type === "image" && assetAspectRatio(asset) ? { aspectRatio: assetAspectRatio(asset) } : {}),
+                    })
+                  }
+                  close={() => setPicking(false)}
+                />
+              ) : null}
+            </div>
+          ) : null}
+          {manim ? (
+            <div className="col-span-2 rounded-lg border border-line bg-panel p-2 text-xs">
+              <div className="mb-1 font-medium text-ink">Manim 动画片段</div>
+              <div className="text-muted">
+                模板：<span className="font-mono text-ink/80">{manim.template}</span>
+                {!props.src ? <span className="ml-2 text-danger">片段尚未渲染</span> : null}
+              </div>
+              <Field label="参数（JSON，失焦后应用）">
+                <Textarea rows={5} className="mt-1 font-mono text-[11px]" value={manimText} onChange={(e) => setManimText(e.target.value)} onBlur={applyManimParams} />
+              </Field>
+              <p className="mt-1 text-muted/70">保存分镜时按新参数渲染片段；渲染失败时画面里是占位面板，可在这里重试。</p>
+              {onRenderMedia ? (
+                <Button size="sm" className="mt-2" loading={busy} disabled={busy} onClick={() => void onRenderMedia()}>
+                  立即渲染片段
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <details className="mt-3" open>
           <summary className="cursor-pointer text-xs text-muted">动画（{animations.length}）· JSON，失焦后应用</summary>
           <Textarea rows={Math.min(14, Math.max(4, animText.split("\n").length))} className="mt-2 font-mono text-[11px]" value={animText} onChange={(e) => setAnimText(e.target.value)} onBlur={applyAnimations} />
+          {/* 场景级运动基元（camera / track / morph）不属于单个元素：结构化面板编辑全场景的这些动画。 */}
+          <details className="mt-2">
+            <summary className="cursor-pointer text-xs text-muted">场景动画（镜头 / 参数追踪 / 变形）· 结构化编辑</summary>
+            <MotionEditor scene={scene} onChange={onChangeAnimations} />
+          </details>
         </details>
       </div>
-      <p className="text-xs text-muted/70">提示：更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
+      <p className="text-xs text-muted/70">提示：拖动选中框四角的手柄可以缩放元素（按住 Shift 锁定宽高比）；更复杂的 props（曲线点、流程图节点等）可通过「AI 修改」用自然语言调整。</p>
     </>
   );
 }
@@ -1025,11 +1379,262 @@ function RefineSummary({ result }: { result: RefineResult }) {
 // 字幕
 // ---------------------------------------------------------------------------
 
-function SubtitlesTab({ shot, onChangeSubtitles }: { shot: Shot; onChangeSubtitles: (cues: SubtitleCue[]) => void }) {
+/**
+ * 操作历史与版本快照（PRD §5.6.5）。
+ * - 操作历史：本次会话里的每一步编辑，可以跳到任意一步之后的状态（相当于连续撤销 / 重做）；
+ * - 版本快照：服务端为每次修改保留的场景版本（AI 生成、AI 修改、手动编辑、应用样式……），可以恢复到任意版本。
+ *   恢复本身也会记一条版本，所以恢复可以再被撤销。
+ */
+function HistoryTab({
+  shot,
+  entries,
+  onJump,
+  onRestore,
+  busy,
+}: {
+  shot: Shot;
+  entries: HistoryEntry[];
+  onJump: (index: number) => void;
+  onRestore: (version: number) => Promise<void>;
+  busy: boolean;
+}) {
+  const [versions, setVersions] = useState<SceneVersionSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<number | null>(null);
+
+  // 版本号变了（任何来源的修改）就重新拉取版本列表。
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listShotVersions(shot.id)
+      .then((list) => {
+        if (cancelled) return;
+        setVersions(list);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shot.id, shot.scene_version]);
+
+  const position = entries.filter((entry) => entry.done).length;
+  const ordered = [...entries].reverse();
+
+  return (
+    <>
+      <div className="rounded-lg border border-line bg-background p-3">
+        <div className="mb-1 flex items-center justify-between text-xs font-medium text-ink">
+          <span>操作历史（本次会话）</span>
+          <span className="font-normal text-muted">{position} / {entries.length} 步</span>
+        </div>
+        <p className="mb-2 text-xs leading-relaxed text-muted">点击任意一步，回到那一步做完之后的状态；之后被撤销的步骤会变成可重做。</p>
+        {ordered.length === 0 ? <p className="text-xs text-muted/70">还没有编辑操作。</p> : null}
+        <ol className="space-y-1">
+          <li>
+            <button
+              type="button"
+              disabled={position === 0}
+              onClick={() => onJump(0)}
+              className={cn("w-full rounded px-2 py-1 text-left text-xs", position === 0 ? "bg-selected text-ink" : "text-muted hover:bg-hover")}
+            >
+              最初
+            </button>
+          </li>
+          {ordered.map((entry) => (
+            <li key={entry.index}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onJump(entry.index)}
+                className={cn("w-full rounded px-2 py-1 text-left text-xs", entry.index === position ? "bg-selected text-ink" : entry.done ? "text-ink/80 hover:bg-hover" : "text-muted/60 hover:bg-hover")}
+              >
+                <span className="mr-2 font-mono text-muted/70">#{entry.index}</span>
+                {entry.label}
+                {entry.done ? null : <span className="ml-2 text-muted/60">已撤销</span>}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      <div className="rounded-lg border border-line bg-background p-3">
+        <div className="mb-1 text-xs font-medium text-ink">版本快照</div>
+        <p className="mb-2 text-xs leading-relaxed text-muted">
+          每次修改都会保留一个场景版本，刷新或换个会话也还在。恢复的是场景与它的布局，不改动旁白、配音与字幕。
+        </p>
+        {error ? <Alert tone="error">{error}</Alert> : null}
+        {versions === null && !error ? <p className="text-xs text-muted/70">加载中…</p> : null}
+        <ol className="space-y-1.5">
+          {(versions ?? []).map((item) => {
+            const current = item.version === shot.scene_version;
+            return (
+              <li key={item.version} className={cn("flex items-start gap-2 rounded-lg border border-line bg-panel p-2 text-xs", current && "border-accent/40")}>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <span className="font-mono font-medium text-ink">v{item.version}</span>
+                    <span className="text-muted">{item.source_label}</span>
+                    <span className="ml-auto text-muted/70">{relativeTime(item.created_at)}</span>
+                  </div>
+                  <div className="mt-0.5 truncate text-muted">
+                    {item.note ? <span className="text-ink/80">{item.note}</span> : null}
+                    <span className="font-mono">{item.element_count} 个元素</span>
+                    {item.note ? <span className="ml-2 font-mono" /> : null}
+                  </div>
+                </div>
+                {current ? (
+                  <span className="shrink-0 text-accent-ink">当前</span>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={restoring === item.version}
+                    disabled={busy}
+                    onClick={() => {
+                      setRestoring(item.version);
+                      onRestore(item.version)
+                        .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+                        .finally(() => setRestoring(null));
+                    }}
+                  >
+                    恢复
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </>
+  );
+}
+
+/** 字幕样式的颜色输入：本地草稿，失焦才提交（输入过程中间态往往不是合法颜色）。 */
+function StyleColorInput({ label, value, onSubmit }: { label: string; value: string | null | undefined; onSubmit: (text: string) => void }) {
+  const [draft, setDraft] = useState(value ?? "");
+  const [prev, setPrev] = useState(value);
+  if (prev !== value) {
+    setPrev(value);
+    setDraft(value ?? "");
+  }
+  return (
+    <label className="block text-xs text-muted">
+      <span className="mb-1 block">{label}</span>
+      <Input
+        value={draft}
+        placeholder="令牌名或 #RRGGBB"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          const text = draft.trim();
+          if (text !== (value ?? "")) onSubmit(text);
+        }}
+      />
+    </label>
+  );
+}
+
+/**
+ * 字幕样式（项目级）：位置 / 字体 / 颜色 / 字号 / 描边 / 关键词高亮 / 动画（PRD §5.7.2）。
+ * onChange 只传被改动的字段（undefined / null 表示恢复该字段的缺省值），宿主负责与项目上
+ * 已保存的值合并——连续快速改多个字段时，每个请求都基于服务器最新值，不会互相覆盖。
+ */
+function SubtitleStyleFields({ style, onChange }: { style: SubtitleStyleData; onChange: (patch: SubtitleStyleData) => void }) {
+  return (
+    <div className="rounded-lg border border-line bg-background p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-xs font-medium text-muted">字幕样式</span>
+        <button
+          type="button"
+          className="rounded px-2 py-1 text-xs text-accent-ink hover:bg-selected"
+          onClick={() => onChange({})}
+        >
+          恢复默认
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="位置" hint="顶部贴安全区上缘，会与镜头标题同区：适合没有标题的画面">
+          <Select value={style.position ?? "bottom"} onChange={(e) => onChange({ position: e.target.value === "top" ? "top" : undefined })}>
+            <option value="bottom">底部（默认）</option>
+            <option value="top">顶部</option>
+          </Select>
+        </Field>
+        <Field label="字体">
+          <Select value={style.font ?? "sans"} onChange={(e) => onChange({ font: e.target.value === "serif" ? "serif" : undefined })}>
+            <option value="sans">黑体系（默认）</option>
+            <option value="serif">宋体系</option>
+          </Select>
+        </Field>
+        <StyleColorInput label="文字颜色" value={style.color} onSubmit={(text) => onChange({ color: text || undefined })} />
+        <Field label="字号（px）">
+          <Input
+            type="number"
+            min={16}
+            max={96}
+            value={style.size ?? ""}
+            placeholder="默认 40"
+            onChange={(e) => onChange({ size: e.target.value === "" ? undefined : Math.max(16, Math.min(96, Number(e.target.value) || 40)) })}
+          />
+        </Field>
+        <StyleColorInput label="描边颜色" value={style.strokeColor} onSubmit={(text) => onChange({ strokeColor: text || null })} />
+        <Field label="描边宽度（px）">
+          <Input
+            type="number"
+            min={0}
+            max={8}
+            step={0.5}
+            value={style.strokeWidth ?? ""}
+            placeholder="默认 3"
+            onChange={(e) => onChange({ strokeWidth: e.target.value === "" ? undefined : Math.max(0, Math.min(8, Number(e.target.value) || 3)) })}
+          />
+        </Field>
+        <StyleColorInput label="高亮颜色" value={style.highlightColor} onSubmit={(text) => onChange({ highlightColor: text || undefined })} />
+        <Field label="动画">
+          <Select
+            value={style.animation ?? "none"}
+            onChange={(e) => onChange({ animation: e.target.value === "none" ? undefined : (e.target.value as "fade" | "rise") })}
+          >
+            <option value="none">无（默认）</option>
+            <option value="fade">淡入</option>
+            <option value="rise">升起</option>
+          </Select>
+        </Field>
+      </div>
+      <Field label="高亮关键词" hint="逗号分隔；出现在字幕里就整词染色，最多 12 个">
+        <Input
+          value={(style.highlightWords ?? []).join("，")}
+          placeholder="例如：梯度，学习率"
+          onChange={(e) =>
+            onChange({
+              highlightWords: e.target.value
+                .split(/[,，]/)
+                .map((word) => word.trim())
+                .filter(Boolean),
+            })
+          }
+        />
+      </Field>
+    </div>
+  );
+}
+
+function SubtitlesTab({
+  shot,
+  onChangeSubtitles,
+  style,
+  onChangeStyle,
+}: {
+  shot: Shot;
+  onChangeSubtitles: (cues: SubtitleCue[]) => void;
+  style: SubtitleStyleData | null;
+  onChangeStyle?: (patch: SubtitleStyleData) => void;
+}) {
   const cues = shot.subtitles ?? [];
   const update = (index: number, patch: Partial<SubtitleCue>) => onChangeSubtitles(cues.map((c, i) => (i === index ? { ...c, ...patch } : c)));
   return (
     <>
+      {onChangeStyle ? <SubtitleStyleFields style={style ?? {}} onChange={onChangeStyle} /> : null}
       <p className="text-xs text-muted">
         配音时自动按旁白切分；可以单独修改文字和时间。{shot.has_audio ? "" : "（尚未配音，暂无字幕）"}
       </p>

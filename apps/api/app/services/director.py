@@ -8,12 +8,21 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import get_args
 
+from app.core.brief import normalize_brief, source_excerpt
 from app.core.config import get_settings
-from app.schemas.scene import CANVAS_HEIGHT, CANVAS_WIDTH, SceneIssue, validate_scene
+from app.core.narrative import narrative_payload, resolve_pattern
+from app.core.plan import PLAN_SECTION_LABELS, PLAN_SECTIONS, normalize_plan
+from app.core.review import ReviewIssue, normalize_review
+from app.core.templates import template_payload
+from app.core.tokens import design_tokens
+from app.schemas.scene import SceneIssue, TransitionType, validate_scene
 from app.services import prompts
+from app.services.catalog import frame_guide
 from app.services.llm import LLMClient, LLMParseError
 
 logger = logging.getLogger(__name__)
@@ -41,15 +50,22 @@ FrameRenderer = Callable[[dict], Awaitable[list["StillFrame"]]]
 
 @dataclass
 class StillFrame:
-    """评审用静帧：时间（秒）与 PNG 字节。"""
+    """评审用静帧：时间（秒）与 PNG 字节。
+
+    role 标记取帧意图：single 是常规采样点；pair_head / pair_tail 是一对紧密相邻的
+    帧（间隔约 0.03 × 时长）——评审把它们放在一起对比运动的连续性（第三阶段升级）。
+    """
 
     time: float
     png: bytes
+    role: str = "single"
 
 
 # 评审静帧的取帧位置（场景时长的比例）：中段看内容是否逐步呈现，末帧看完整构图。
 # 末帧若正有元素处于淡出中途，渲染侧改取淡出开始前的一帧（projects._final_visible_frame）。
 CRITIQUE_FRAME_RATIOS = (0.35, 0.7, 1.0)
+# 相邻帧对的间隔（场景时长比例）：足够近才能对比「运动是否连续」，又足够远能看到位移。
+CRITIQUE_PAIR_OFFSET = 0.03
 
 
 @dataclass
@@ -131,6 +147,16 @@ def _refine_instruction(critique: Critique) -> str:
     return "\n".join(lines)
 
 
+def scene_canvas(canvas: dict | None) -> dict:
+    """场景的画布：尺寸取项目的输出比例（没给时是默认的竖屏），背景统一用令牌 background。"""
+    width = int((canvas or {}).get("width") or 0)
+    height = int((canvas or {}).get("height") or 0)
+    if width <= 0 or height <= 0:
+        default = design_tokens()["canvas"]
+        width, height = default["width"], default["height"]
+    return {"width": width, "height": height, "background": "background"}
+
+
 def _normalize_scene(
     raw: dict,
     *,
@@ -138,19 +164,16 @@ def _normalize_scene(
     shot_title: str,
     duration: float,
     style: dict | None = None,
+    canvas: dict | None = None,
 ) -> dict:
-    """强制场景的画布、时长与引用字段与分镜一致。"""
+    """强制场景的画布、时长与引用字段与分镜一致。画布取项目的输出比例（竖屏 / 横屏）。"""
     scene = dict(raw)
     if style is not None:
         scene["style"] = style
     scene["scene_id"] = shot_id
     scene["narration_ref"] = shot_id
     scene["title"] = str(scene.get("title") or shot_title)
-    canvas = dict(scene.get("canvas") or {})
-    canvas["width"] = CANVAS_WIDTH
-    canvas["height"] = CANVAS_HEIGHT
-    canvas.setdefault("background", "background")
-    scene["canvas"] = canvas
+    scene["canvas"] = scene_canvas(canvas)
 
     max_end = max(
         (float(a.get("end", 0)) for a in scene.get("animations", []) if isinstance(a, dict)),
@@ -158,6 +181,55 @@ def _normalize_scene(
     )
     scene["duration"] = max(float(duration), math.ceil(max_end * 10) / 10)
     return scene
+
+
+def _direction(brief: dict | None, source: tuple[str, str] | None) -> dict:
+    """交给提示词的「创作方向」：创作要求里的时长 / 重点 / 表达方式 / 比例，以及用户最初的输入。"""
+    direction: dict = {}
+    if brief:
+        direction["brief"] = {
+            key: brief.get(key)
+            for key in ("target_duration", "focus_points", "tone", "aspect_ratio")
+        }
+    if source:
+        kind, content = source
+        excerpt = source_excerpt(kind, content)
+        if excerpt:
+            direction["source"] = {"kind": kind, "content": excerpt}
+    return direction
+
+
+def normalize_shots(data: dict) -> list[dict]:
+    """LLM 返回的 shots → 规范化的脚本字段（生成脚本与导入已有脚本共用）。"""
+    shots = data.get("shots")
+    if not isinstance(shots, list) or not shots:
+        raise ValueError("LLM 未返回有效的 shots")
+    normalized: list[dict] = []
+    for item in shots:
+        if not isinstance(item, dict):
+            continue
+        try:
+            duration = float(item.get("duration") or 8)
+        except (TypeError, ValueError):
+            duration = 8.0
+        transition = item.get("transition")
+        normalized.append(
+            {
+                "title": str(item.get("title") or "未命名分镜")[:120],
+                "narration": str(item.get("narration") or ""),
+                "visual": str(item.get("visual") or ""),
+                "duration": min(120.0, max(1.0, duration)),
+                "components": [
+                    str(c) for c in (item.get("components") or []) if isinstance(c, str)
+                ],
+                # 本镜头的核心知识点（一句话）与入场转场；转场不合法时按「无转场」处理。
+                "key_message": " ".join(str(item.get("key_message") or "").split())[:300] or None,
+                "transition": transition if transition in get_args(TransitionType) else "none",
+            }
+        )
+    if not normalized:
+        raise ValueError("LLM 返回的 shots 均无效")
+    return normalized
 
 
 class Director:
@@ -169,52 +241,209 @@ class Director:
     def provider(self) -> str:
         return self.llm.provider
 
-    async def plan(self, *, topic: str, audience: str | None, target_duration: int = 60) -> dict:
+    async def plan(
+        self,
+        *,
+        topic: str,
+        audience: str | None,
+        target_duration: int | None = None,
+        brief: dict | None = None,
+        source: tuple[str, str] | None = None,
+        template: dict | None = None,
+        narrative_pattern: str | None = None,
+    ) -> dict:
+        """生成策划。内容模板（PRD §6）定 outline 结构，叙事节拍（第三阶段）定揭示顺序。"""
         payload = {
             "topic": topic,
             "audience": audience or "通用技术受众",
             "target_duration": target_duration,
+            "template": template_payload(template),
+            **_direction(brief, source),
         }
-        plan = await self.llm.complete_json(
-            task="plan", system=prompts.PLAN_SYSTEM, payload=payload
-        )
-        plan.setdefault("target_duration", target_duration)
-        plan.setdefault("core_points", [])
-        plan.setdefault("outline", [])
-        if not plan.get("title"):
+        pattern = resolve_pattern(narrative_pattern)
+        if pattern:
+            payload["narrative"] = narrative_payload(pattern)
+        raw = await self.llm.complete_json(task="plan", system=prompts.PLAN_SYSTEM, payload=payload)
+        # 用户指定了目标时长就以它为准；没指定时由模型按主题判断，缺省 60 秒。
+        plan = normalize_plan(raw, target_duration=target_duration)
+        if not plan["title"]:
             plan["title"] = topic
         return plan
 
-    async def script(self, *, topic: str, plan: dict, target_duration: int) -> list[dict]:
-        payload = {"topic": topic, "plan": plan, "target_duration": target_duration}
+    async def plan_section(
+        self,
+        section: str,
+        *,
+        topic: str,
+        audience: str | None,
+        plan: dict,
+        template: dict | None = None,
+        narrative_pattern: str | None = None,
+    ) -> dict:
+        """只重新生成策划里的指定部分，其余部分原样保留。
+
+        PRD §5.2.2：用户可以要求 AI 重新生成策划的指定部分。
+        """
+        if section not in PLAN_SECTIONS:
+            raise ValueError(f"未知的策划部分：{section}")
+        payload = {
+            "topic": topic,
+            "audience": audience or "通用技术受众",
+            "target_duration": plan.get("target_duration"),
+            "plan": plan,
+            "section": section,
+            "template": template_payload(template),
+        }
+        pattern = resolve_pattern(narrative_pattern)
+        if pattern:
+            payload["narrative"] = narrative_payload(pattern)
+        raw = await self.llm.complete_json(
+            task="plan_section",
+            system=prompts.PLAN_SECTION_SYSTEM,
+            payload=payload,
+            temperature=0.8,
+        )
+        if section not in raw:
+            raise LLMParseError(f"LLM 未返回策划的「{PLAN_SECTION_LABELS[section]}」部分")
+        return normalize_plan({**plan, section: raw[section]})
+
+    async def script(
+        self,
+        *,
+        topic: str,
+        plan: dict,
+        target_duration: int,
+        brief: dict | None = None,
+        source: tuple[str, str] | None = None,
+        narrative_pattern: str | None = None,
+    ) -> list[dict]:
+        payload = {
+            "topic": topic,
+            "plan": plan,
+            "target_duration": target_duration,
+            **_direction(brief, source),
+        }
+        pattern = resolve_pattern(narrative_pattern)
+        if pattern:
+            payload["narrative"] = narrative_payload(pattern)
         data = await self.llm.complete_json(
             task="script", system=prompts.SCRIPT_SYSTEM, payload=payload
         )
-        shots = data.get("shots")
-        if not isinstance(shots, list) or not shots:
-            raise ValueError("LLM 未返回有效的 shots")
-        normalized: list[dict] = []
-        for item in shots:
-            if not isinstance(item, dict):
-                continue
-            try:
-                duration = float(item.get("duration") or 8)
-            except (TypeError, ValueError):
-                duration = 8.0
-            normalized.append(
+        return normalize_shots(data)
+
+    async def extract_brief(
+        self, *, kind: str, content: str, explicit: dict | None = None
+    ) -> tuple[dict, dict, str]:
+        """从用户输入里提取创作要求，返回 (要求, 各字段来源, 建议的项目名)。
+
+        explicit 是用户已经填好的字段：以用户为准，AI 的推断不覆盖它们。
+        """
+        payload = {"kind": kind, "content": source_excerpt(kind, content)}
+        if explicit:
+            payload["explicit"] = explicit
+        raw = await self.llm.complete_json(
+            task="brief", system=prompts.BRIEF_SYSTEM, payload=payload, temperature=0.2
+        )
+        brief, origins = normalize_brief(raw, explicit=explicit)
+        name = " ".join(str(raw.get("name") or "").split())[:120]
+        # 用户已经填了主题时，模型起的名字可能说的是它自己提取的另一个主题：
+        # 名字里没有用户的主题，就退回用主题当名字。
+        if not name or (origins["topic"] == "explicit" and brief["topic"] not in name):
+            name = brief["topic"]
+        return brief, origins, name
+
+    async def publish_copy(self, *, topic: str, plan: dict, narrations: list[str]) -> dict:
+        """生成发布文案（PRD §5.8.5）：平台标题、正文与话题标签建议。"""
+        payload = {
+            "topic": topic,
+            "plan": plan,
+            "narrations": [text[:400] for text in narrations if text.strip()][:12],
+        }
+        raw = await self.llm.complete_json(
+            task="publish_copy", system=prompts.PUBLISH_COPY_SYSTEM, payload=payload
+        )
+        title = " ".join(str(raw.get("title") or "").split())[:40]
+        description = str(raw.get("description") or "").strip()[:300]
+        hashtags = [str(tag).lstrip("#").strip()[:20] for tag in raw.get("hashtags") or []]
+        hashtags = [tag for tag in hashtags if tag][:6]
+        if not title:
+            raise LLMParseError("发布文案缺少有效的 title")
+        return {"title": title, "description": description, "hashtags": hashtags}
+
+    async def generate_component(self, *, instruction: str, existing: list[str]) -> dict:
+        """按自然语言描述生成新动画组件的登记代码（PRD 第四阶段）。
+
+        existing 是现有的元素类型清单：生成的 key 不能与它们重复。产出的代码文本由
+        services.harvest 应用到仓库（scaffold 锚点插入 + 文件写入），应用后走门禁。
+        """
+        payload = {"instruction": instruction[:2000], "existing": existing[:20]}
+        raw = await self.llm.complete_json(
+            task="generate_component",
+            system=prompts.COMPONENT_SYSTEM,
+            payload=payload,
+            temperature=0.3,
+        )
+        key = str(raw.get("key") or "").strip()
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", key):
+            raise LLMParseError(f"生成的组件 key 不合法：{key!r}")
+        for required in (
+            "label",
+            "desc",
+            "props_ts",
+            "python_props",
+            "component_tsx",
+            "catalog_props",
+        ):
+            if not str(raw.get(required) or "").strip():
+                raise LLMParseError(f"生成的组件缺少 {required}")
+        return {
+            "key": key,
+            "label": str(raw["label"]).strip()[:40],
+            "desc": str(raw["desc"]).strip()[:300],
+            "props_ts": str(raw["props_ts"]),
+            "python_props": str(raw["python_props"]),
+            "component_tsx": str(raw["component_tsx"]),
+            "catalog_props": str(raw["catalog_props"])[:600],
+        }
+
+    async def review_script(self, *, topic: str, shots: list[dict]) -> list[ReviewIssue]:
+        """技术内容审核（PRD §5.2.5）：检查脚本，输出 error / warning / suggestion 分级问题。
+
+        shots 是 [{index, title, narration, visual, key_message}]；生成分镜场景之前调用，
+        error 级问题由服务层阻止生成（用户确认忽略后放行）。
+        """
+        payload = {
+            "topic": topic,
+            "shots": [
                 {
-                    "title": str(item.get("title") or "未命名分镜")[:120],
-                    "narration": str(item.get("narration") or ""),
-                    "visual": str(item.get("visual") or ""),
-                    "duration": min(120.0, max(1.0, duration)),
-                    "components": [
-                        str(c) for c in (item.get("components") or []) if isinstance(c, str)
-                    ],
+                    "index": shot.get("index"),
+                    "title": str(shot.get("title") or "")[:60],
+                    "narration": str(shot.get("narration") or "")[:400],
+                    "visual": str(shot.get("visual") or "")[:300],
+                    "key_message": str(shot.get("key_message") or "")[:200],
                 }
-            )
-        if not normalized:
-            raise ValueError("LLM 返回的 shots 均无效")
-        return normalized
+                for shot in shots
+            ][:12],
+        }
+        raw = await self.llm.complete_json(
+            task="review", system=prompts.REVIEW_SYSTEM, payload=payload, temperature=0.2
+        )
+        return normalize_review(raw, shot_count=len(payload["shots"]))
+
+    async def import_script(self, content: str, *, topic: str, target_duration: int) -> list[dict]:
+        """把用户已有的视频脚本整理成结构化分镜：忠于原文，只做切分与补全画面建议。"""
+        payload = {
+            "topic": topic,
+            "target_duration": target_duration,
+            "script": source_excerpt("script", content),
+        }
+        data = await self.llm.complete_json(
+            task="script_import",
+            system=prompts.SCRIPT_IMPORT_SYSTEM,
+            payload=payload,
+            temperature=0.2,
+        )
+        return normalize_shots(data)
 
     async def scene(
         self,
@@ -227,9 +456,17 @@ class Director:
         index: int,
         total: int,
         topic: str,
+        key_message: str | None = None,
         components: list[str] | None = None,
         style: dict | None = None,
+        canvas: dict | None = None,
+        template_hint: dict | None = None,
     ) -> SceneGenResult:
+        """生成分镜场景。canvas 是项目的画布（输出比例），决定安全区、分区与布局原型的几何。
+
+        template_hint 是组合优先检索命中的场景模板说明（PRD §5.4）：存在时导演优先按
+        模板骨架（layout 原型 + 动画清单）组织画面，参数按本镜头内容替换。
+        """
         shot = {
             "id": shot_id,
             "title": shot_title,
@@ -237,6 +474,9 @@ class Director:
             "visual": visual,
             "duration": duration,
         }
+        if key_message:
+            # 脚本里这个镜头的核心知识点：画面上的文字与公式围绕它组织。
+            shot["key_message"] = key_message
         payload: dict = {
             "shot": shot,
             "shot_id": shot_id,
@@ -245,13 +485,18 @@ class Director:
             "index": index,
             "total": total,
             "topic": topic,
+            "canvas": scene_canvas(canvas),
+            "frame_guide": frame_guide(canvas),
         }
+        if template_hint:
+            payload["template_hint"] = template_hint
         return await self._generate_with_repair(
             task="scene",
             system=prompts.SCENE_SYSTEM,
             payload=payload,
             shot=shot,
             style=style,
+            canvas=canvas,
         )
 
     async def edit_scene(
@@ -266,6 +511,8 @@ class Director:
         images: Sequence[bytes] | None = None,
         system: str = prompts.EDIT_SYSTEM,
     ) -> SceneGenResult:
+        # 修改不改画幅：画布沿用场景自己的，安全区与分区说明按它生成。
+        canvas = scene.get("canvas") or None
         shot = {"id": shot_id, "title": shot_title, "duration": duration}
         payload = {
             "scene": scene,
@@ -273,6 +520,7 @@ class Director:
             "shot_id": shot_id,
             "shot_duration": duration,
             "locked_elements": locked_elements or [],
+            "frame_guide": frame_guide(canvas),
         }
         return await self._generate_with_repair(
             task="edit",
@@ -281,6 +529,7 @@ class Director:
             shot=shot,
             style=scene.get("style"),
             images=images,
+            canvas=canvas,
         )
 
     async def critique_scene(
@@ -305,8 +554,10 @@ class Director:
             },
             "scene": scene,
             "frames": [
-                {"index": i, "time": round(frame.time, 2)} for i, frame in enumerate(frames)
+                {"index": i, "time": round(frame.time, 2), "role": frame.role}
+                for i, frame in enumerate(frames)
             ],
+            "frame_guide": frame_guide(scene.get("canvas") or None),
         }
         data = await self.llm.complete_json(
             task="critique",
@@ -450,6 +701,7 @@ class Director:
         shot: dict,
         style: dict | None = None,
         images: Sequence[bytes] | None = None,
+        canvas: dict | None = None,
     ) -> SceneGenResult:
         max_attempts = max(1, self.settings.llm_max_repair_attempts)
         last_issues: list[SceneIssue] = []
@@ -463,6 +715,7 @@ class Director:
                 shot_title=shot["title"],
                 duration=shot["duration"],
                 style=style,
+                canvas=canvas,
             )
             validation = validate_scene(candidate, lint=True)
             if validation.success and validation.scene is not None:

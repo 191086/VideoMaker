@@ -88,6 +88,36 @@ export function Field({ label, hint, children, className }: { label: string; hin
   );
 }
 
+/** 带 label 的数字输入：清空时回传 undefined（表示用默认值）。 */
+export function NumberField({
+  label,
+  hint,
+  value,
+  onChange,
+  step = 1,
+}: {
+  label: string;
+  hint?: string;
+  value: unknown;
+  onChange: (value: number | undefined) => void;
+  step?: number;
+}) {
+  return (
+    <Field label={label} hint={hint}>
+      <Input type="number" step={step} value={typeof value === "number" ? value : ""} onChange={(event) => onChange(event.target.value === "" ? undefined : Number(event.target.value))} />
+    </Field>
+  );
+}
+
+/** 带 label 的单行文本输入：清空时回传 undefined。 */
+export function TextField({ label, value, onChange }: { label: string; value: unknown; onChange: (value: string | undefined) => void }) {
+  return (
+    <Field label={label}>
+      <Input value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.target.value || undefined)} />
+    </Field>
+  );
+}
+
 /** 分段单选（原生 radio 包在 label 里，键盘与读屏语义免费）。 */
 export function Segmented<T extends string>({ name, value, options, onChange, className }: {
   name: string;
@@ -195,9 +225,10 @@ export function ProgressBar({ value, className }: { value: number; className?: s
   );
 }
 
-export function Alert({ tone = "error", children }: { tone?: "error" | "info" | "success"; children: ReactNode }) {
+export function Alert({ tone = "error", children }: { tone?: "error" | "warning" | "info" | "success"; children: ReactNode }) {
   const styles = {
     error: "border-danger/40 bg-danger/10 text-danger",
+    warning: "border-warning/40 bg-warning-panel text-warning",
     info: "border-line bg-panel text-muted",
     success: "border-success/40 bg-success-panel text-success",
   }[tone];

@@ -1,5 +1,6 @@
 import type { ElementComponent } from "../registry";
 import { MultilineText, arrowHead, rectBorderPoint } from "../draw";
+import { flowFontSize } from "../text-metrics";
 import type { DesignTokens } from "../tokens";
 import type { ElementOf } from "@videomaker/scene-dsl";
 
@@ -9,11 +10,7 @@ type FlowEdge = ElementOf<"flowchart">["props"]["edges"][number];
 /** 流程图连线箭头头部的长度。 */
 const EDGE_HEAD_LENGTH = 16;
 
-function NodeRect({ node, stroke, fill, tokens }: { node: FlowNode; stroke: string; fill: string; tokens: DesignTokens }) {
-  const fontSize = Math.max(
-    tokens.type.nodeMin,
-    Math.min(tokens.type.callout, Math.min(node.width / (Math.max(node.label.length, 1) * 1.05), node.height * 0.45)),
-  );
+function NodeRect({ node, fontSize, stroke, fill, tokens }: { node: FlowNode; fontSize: number; stroke: string; fill: string; tokens: DesignTokens }) {
   return (
     <g>
       <rect
@@ -48,18 +45,19 @@ export const Flowchart: ElementComponent<"flowchart"> = ({ element, state, token
   const edgeColor = props.color ?? tokens.color.muted;
   const strokeWidth = props.strokeWidth ?? tokens.stroke.medium;
   const nodeById = new Map(props.nodes.map((n) => [n.id, n]));
+  const fontSize = flowFontSize(props.nodes, tokens.type);
   const p = state.draw;
 
   return (
     <g>
       {p >= 1 ? (
-        props.nodes.map((node) => <NodeRect key={node.id} node={node} stroke={stroke} fill={props.fill ?? tokens.color.panel} tokens={tokens} />)
+        props.nodes.map((node) => <NodeRect key={node.id} node={node} fontSize={fontSize} stroke={stroke} fill={props.fill ?? tokens.color.panel} tokens={tokens} />)
       ) : (
         props.nodes.map((node, i) => {
           const shown = Math.min(1, Math.max(0, p * props.nodes.length - i));
           return shown > 0 ? (
             <g key={node.id} opacity={shown}>
-              <NodeRect node={node} stroke={stroke} fill={props.fill ?? tokens.color.panel} tokens={tokens} />
+              <NodeRect node={node} fontSize={fontSize} stroke={stroke} fill={props.fill ?? tokens.color.panel} tokens={tokens} />
             </g>
           ) : null;
         })

@@ -75,6 +75,135 @@ async def test_edit_keeps_scene_valid(director: Director) -> None:
         assert validate_scene(result.scene).success
 
 
+class _RecordingClient(MockLLMClient):
+    """Mock 导演之外，记下每次调用交给模型的 payload。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.payloads: list[tuple[str, dict]] = []
+
+    async def complete_json(self, *, task: str, system: str, payload: dict, **kwargs) -> dict:
+        self.payloads.append((task, payload))
+        return await super().complete_json(task=task, system=system, payload=payload, **kwargs)
+
+
+WIDE = {"width": 1920, "height": 1080}
+
+
+def _assert_wide_scene(scene: dict) -> None:
+    """横屏场景：画布 1920×1080，每个元素（箭头取两端点）都在横屏安全区 x 96~1824、y 48~912 内。"""
+    assert scene["canvas"] == {"width": 1920, "height": 1080, "background": "background"}
+    for element in scene["elements"]:
+        props = element["props"]
+        if element["type"] == "arrow":
+            xs, ys = (props["x1"], props["x2"]), (props["y1"], props["y2"])
+        else:
+            xs = (props["x"], props["x"] + props["width"])
+            ys = (props["y"], props["y"] + props["height"])
+        assert 96 <= min(xs) and max(xs) <= 1824, (element["id"], xs)
+        assert 48 <= min(ys) and max(ys) <= 912, (element["id"], ys)
+
+
+async def test_landscape_project_gets_wide_scenes() -> None:
+    """横屏项目（PRD §5.8.1）：交给模型的 payload 带画布与画幅说明，每个镜头都按横屏的几何排。"""
+    client = _RecordingClient()
+    director = Director(client)
+    shots = [
+        {
+            "id": f"shot_{i}",
+            "title": f"镜头 {i}",
+            "narration": "旁白",
+            "visual": "画面",
+            "duration": d,
+        }
+        for i, d in enumerate([8, 10, 12, 7, 9, 11])
+    ]
+    for index, shot in enumerate(shots):
+        result = await director.scene(
+            shot_id=shot["id"],
+            shot_title=shot["title"],
+            narration=shot["narration"],
+            visual=shot["visual"],
+            duration=shot["duration"],
+            index=index,
+            total=len(shots),
+            topic="梯度下降",
+            components=["video"] if index == 2 else None,
+            canvas=WIDE,
+        )
+        assert result.success, (index, result.issues)
+        assert validate_scene(result.scene, lint=True).success
+        _assert_wide_scene(result.scene)
+
+    task, payload = client.payloads[0]
+    assert task == "scene"
+    assert payload["canvas"] == {"width": 1920, "height": 1080, "background": "background"}
+    assert "画幅 16:9（横屏）：画布 1920×1080" in payload["frame_guide"]
+    # 没给画布的项目仍是默认竖屏。
+    portrait = await director.scene(
+        shot_id="p",
+        shot_title="竖屏",
+        narration="旁白",
+        visual="画面",
+        duration=8,
+        index=0,
+        total=1,
+        topic="梯度下降",
+    )
+    assert portrait.scene["canvas"]["width"] == 1080
+    assert "画幅 9:16（竖屏）" in client.payloads[-1][1]["frame_guide"]
+
+
+async def test_landscape_manim_clip_sits_beside_the_formula() -> None:
+    """横屏的 Manim 片段在左侧（16:9 的 1152×648），标题、公式与说明在它外面。"""
+    result = await Director(MockLLMClient()).scene(
+        shot_id="clip",
+        shot_title="梯度下降",
+        narration="旁白",
+        visual="画面",
+        duration=10,
+        index=2,
+        total=6,
+        topic="梯度下降",
+        components=["video"],
+        canvas=WIDE,
+    )
+    assert result.success, result.issues
+    _assert_wide_scene(result.scene)
+    props = {element["id"]: element["props"] for element in result.scene["elements"]}
+    clip = props["clip"]
+    assert (clip["x"], clip["y"], clip["width"], clip["height"]) == (96, 180, 1152, 648)
+    assert clip["manim"]["template"] == "gradient_descent"
+    # 公式与说明在片段右侧，标题在片段上方。
+    assert props["formula"]["x"] >= clip["x"] + clip["width"]
+    assert props["caption"]["x"] == props["formula"]["x"]
+    assert props["title"]["y"] + props["title"]["height"] <= clip["y"]
+
+
+async def test_edit_keeps_the_wide_canvas() -> None:
+    """修改场景不改画幅：AI 修改之后画布与安全区仍是横屏的。"""
+    shot = {
+        "id": "wide",
+        "title": "梯度下降",
+        "narration": "旁白",
+        "visual": "画面",
+        "duration": 10,
+    }
+    scene = build_mock_scene(shot, 2, canvas=WIDE)
+    client = _RecordingClient()
+    result = await Director(client).edit_scene(
+        scene=scene,
+        instruction="加一条折线",
+        shot_id="wide",
+        shot_title="梯度下降",
+        duration=10,
+    )
+    assert result.success, result.issues
+    _assert_wide_scene(result.scene)
+    assert "画幅 16:9（横屏）" in client.payloads[0][1]["frame_guide"]
+    assert "line_chart" in {element["id"] for element in result.scene["elements"]}
+
+
 def test_mock_scene_passes_validation_directly() -> None:
     shot = {"id": "s", "title": "t", "narration": "n", "visual": "v", "duration": 10}
     for index in range(3):

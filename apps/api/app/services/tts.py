@@ -22,6 +22,102 @@ VOICES: dict[str, str] = {
 _CUE_BREAK = re.compile(r"[，。！？；、,.!?;:\n]+")
 _SENTENCE_END = re.compile(r"[，。！？；、,.!?;:]")
 
+# 语速的取值范围（相对正常的百分比偏移）：edge-tts 接受更宽的范围，但太快就听不清了。
+MIN_RATE = -50
+MAX_RATE = 50
+
+
+@dataclass(frozen=True)
+class VoiceStyle:
+    """声音风格预设（PRD §5.7.1）：音色 + 语速 + 音量 / 音调的一组缺省值。
+
+    用户选风格即可；音色与语速仍可以单独覆盖。
+    """
+
+    key: str
+    label: str
+    voice: str
+    rate: str
+    volume: str = "+0%"
+    pitch: str = "+0Hz"
+
+
+# 四种风格与 PRD §5.7.1 列出的声音风格一一对应。
+VOICE_STYLES: dict[str, VoiceStyle] = {
+    "professional": VoiceStyle(
+        "professional", "专业技术讲解", VOICES["yunyang"], "-8%", pitch="-2Hz"
+    ),
+    "natural": VoiceStyle("natural", "自然口语", VOICES["xiaoxiao"], "+0%"),
+    "teaching": VoiceStyle("teaching", "教学讲解", VOICES["xiaoyi"], "-4%"),
+    "energetic": VoiceStyle("energetic", "短视频节奏", VOICES["xiaoyi"], "+10%", volume="+8%"),
+}
+
+
+@dataclass(frozen=True)
+class SpeechOptions:
+    """一次合成实际使用的发声参数（rate 等都是 edge-tts 的格式）。"""
+
+    voice: str
+    rate: str
+    volume: str
+    pitch: str
+    style: str | None
+
+
+def normalize_rate(value: int | str | None) -> str:
+    """语速归一化成 edge-tts 的格式：整数百分比偏移（-50~50）→ "+10%" / "-10%" / "+0%"。
+
+    已经是 "+10%" 这类字符串的原样归一化（钳制范围）；None 视为默认语速。
+    格式不合法抛 ValueError（用户输入错误 → 400），与合成本身的失败（TTSError → 502）区分开。
+    """
+    if value is None:
+        return "+0%"
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"[+-]?\d{1,3}%", text):
+            number = int(text.rstrip("%"))
+        else:
+            raise ValueError(f"语速格式不合法：{value}，应为 -50~50 的百分比偏移")
+    else:
+        number = int(value)
+    number = max(MIN_RATE, min(MAX_RATE, number))
+    return f"+{number}%" if number >= 0 else f"{number}%"
+
+
+def resolve_speech(
+    voice: str | None = None,
+    style: str | None = None,
+    rate: int | str | None = None,
+    *,
+    stored_voice: str | None = None,
+    stored_style: str | None = None,
+    stored_rate: str | None = None,
+) -> SpeechOptions:
+    """解析一次配音实际使用的发声参数（纯逻辑，无 I/O）。
+
+    这次显式选了风格：整套预设生效（音色 / 语速 / 音量 / 音调），显式的音色 / 语速可以单独覆盖它，
+    分镜上次配音的取值不再参与。没选风格：沿用分镜上次配音实际发出的音色与语速（重新配音保持一致），
+    音量 / 音调仍来自上次的风格；什么都没存过才是系统缺省（音色取 TTS_VOICE 设置，语速正常）。
+    不认识的风格抛 ValueError（用户输入错误 → 400）。
+    """
+    style_key = style if style is not None else stored_style
+    preset = VOICE_STYLES.get(style_key) if style_key else None
+    if style_key and preset is None:
+        raise ValueError(f"不支持的配音风格：{style_key}，可用：{', '.join(VOICE_STYLES)}")
+    if style is not None:
+        raw_voice = voice or preset.voice
+        raw_rate = preset.rate if rate is None else rate
+    else:
+        raw_voice = voice or stored_voice
+        raw_rate = rate if rate is not None else stored_rate
+    return SpeechOptions(
+        voice=resolve_voice(raw_voice),
+        rate=normalize_rate(raw_rate),
+        volume=preset.volume if preset else "+0%",
+        pitch=preset.pitch if preset else "+0Hz",
+        style=preset.key if preset else None,
+    )
+
 
 class TTSError(Exception):
     pass
@@ -34,6 +130,10 @@ class WordCue:
     start: float
     end: float
     text: str
+
+    def offset(self, lead: float) -> WordCue:
+        """叙事留白把语音整体后移：词级时间戳跟着平移，动画的 word 锚点仍对得上语音。"""
+        return WordCue(start=self.start + lead, end=self.end + lead, text=self.text)
 
     def as_dict(self) -> dict:
         return {"start": round(self.start, 3), "end": round(self.end, 3), "text": self.text}
@@ -57,13 +157,26 @@ def resolve_voice(name: str | None) -> str:
     raise TTSError(f"不支持的音色：{voice}，可用：{', '.join(VOICES)}")
 
 
-async def synthesize_speech(text: str, voice: str, out_path: Path) -> SpeechResult:
-    """合成语音到 out_path（mp3），返回音频时长与词级时间戳。"""
+async def synthesize_speech(
+    text: str,
+    voice: str,
+    out_path: Path,
+    *,
+    rate: str = "+0%",
+    volume: str = "+0%",
+    pitch: str = "+0Hz",
+) -> SpeechResult:
+    """合成语音到 out_path（mp3），返回音频时长与词级时间戳。
+
+    rate / volume / pitch 是 edge-tts 的格式（如 "+10%"、"-2Hz"），由 resolve_speech 归一化。
+    """
     text = text.strip()
     if not text:
         raise TTSError("旁白为空，无法配音")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    communicate = edge_tts.Communicate(text, voice, boundary="WordBoundary")
+    communicate = edge_tts.Communicate(
+        text, voice, rate=rate, volume=volume, pitch=pitch, boundary="WordBoundary"
+    )
     audio = bytearray()
     words: list[WordCue] = []
     try:
@@ -200,17 +313,52 @@ def build_cues(
     return result
 
 
-async def synthesize(text: str, voice: str, out_path: Path) -> tuple[float, list[dict]]:
+async def synthesize(text: str, voice: str, out_path: Path, **options) -> tuple[float, list[dict]]:
     """合成语音并生成字幕，返回 (音频时长, 字幕条目)。"""
-    result = await synthesize_speech(text, voice, out_path)
+    result = await synthesize_speech(text, voice, out_path, **options)
     return result.duration, build_cues(text, result.duration, words=result.words)
+
+
+def apply_silence(path: Path, lead: float, tail: float, source_duration: float) -> float:
+    """给音频首尾补静默（叙事留白，PRD §5.7.4），返回补完后的时长。
+
+    lead 是第一镜旁白前的留白（画面先建立），tail 是末镜的收束静默；滤镜链是
+    adelay（前置，毫秒、按声道重复）+ apad（尾部补齐）。lead/tail 都为 0 时原样返回。
+    """
+    if lead <= 0 and tail <= 0:
+        return source_duration
+    ffmpeg = get_settings().ffmpeg_bin
+    filters = []
+    if lead > 0:
+        filters.append(f"adelay={int(lead * 1000)}")
+    if tail > 0:
+        filters.append(f"apad=pad_dur={tail:.3f}")
+    padded = path.with_suffix(".padded.mp3")
+    try:
+        subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", str(path), "-af", ",".join(filters), str(padded)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
+        raise TTSError(f"补叙事留白失败：{error.__class__.__name__}: {error}") from error
+    padded.replace(path)
+    return probe_duration(path)
 
 
 __all__ = [
     "TTSError",
     "VOICES",
+    "VOICE_STYLES",
+    "SpeechOptions",
+    "VoiceStyle",
+    "normalize_rate",
+    "resolve_speech",
     "SpeechResult",
     "WordCue",
+    "apply_silence",
     "build_cues",
     "probe_duration",
     "resolve_voice",

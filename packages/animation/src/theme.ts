@@ -11,6 +11,6 @@ import { createTokens, type DesignTokens } from "./tokens";
 /** 默认样式预设下的令牌：安全区钳制、文本度量等与场景样式无关的场合使用。 */
 export const BASE_TOKENS: DesignTokens = createTokens(DESIGN_TOKENS);
 
-/** 按场景的样式预设解析令牌。配色即时生效；字阶按 fontScale 换算。 */
-export const resolveTokens = (style?: StylePreset): DesignTokens =>
-  style === undefined ? BASE_TOKENS : createTokens(DESIGN_TOKENS, style);
+/** 按场景的样式预设与画布解析令牌。配色即时生效；字阶按 fontScale 换算；画布决定画幅（安全区、分区与布局几何）。 */
+export const resolveTokens = (style?: StylePreset, canvas?: { width: number; height: number }): DesignTokens =>
+  style === undefined && canvas === undefined ? BASE_TOKENS : createTokens(DESIGN_TOKENS, style, canvas);

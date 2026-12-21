@@ -5,6 +5,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # workflow_dispatch 只服务于下面的 visual-regen-amd64 维护 job：
+  # 在真实 amd64 runner 上重生成 linux-amd64 视觉基线，产物经 artifact 取回提交。
+  workflow_dispatch:
 
 # 同一分支 / PR 有新提交时，取消仍在运行的旧任务
 concurrency:
@@ -35,6 +38,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: 前端纯逻辑测试（node test）
+        run: pnpm test
+
       - name: 构建
         run: pnpm build
 
@@ -58,6 +64,9 @@ jobs:
     env:
       # conftest.py 依赖 TEST_DATABASE_URL 定位测试库；不设置会导致 integration/e2e 全部跳过
       TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/videomaker_test
+      # 应用缺省 DSN（app/core/config.py）不带密码；服务容器要求密码，测试里任何直接
+      # 用 SessionLocal / get_settings().database_url 的路径都从这里取连接串。
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
     defaults:
       run:
         working-directory: apps/api
@@ -83,8 +92,8 @@ jobs:
 
       - name: ruff 检查 + import 冒烟
         run: |
-          uv run ruff check app tests migrations
-          uv run ruff format --check app tests migrations
+          uv run ruff check app tests migrations manim_templates
+          uv run ruff format --check app tests migrations manim_templates
           uv run python -c 'import app.main'
 
       - name: pytest（unit + integration + e2e）
@@ -122,3 +131,55 @@ jobs:
             [ "$ok" = 1 ] || exit 1
             pnpm --filter @videomaker/render visual
           '
+
+  # 维护工具（仅 workflow_dispatch 手动触发）：在真实 amd64 runner 上重生成
+  # linux-amd64 视觉基线。镜像与 visual-check 完全同一份 Dockerfile（渲染环境一致）；
+  # golden/baselines/linux-amd64 全套（含 provenance.json）上传为 artifact，
+  # 由维护者取回后随 provenance 一起提交进仓库（baseline 与 provenance 必须成对提交，
+  # 见 apps/render/scripts/visual-regression.mjs 头注释）。
+  visual-regen-amd64:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # 冷缓存时镜像构建（apt + pnpm + uv sync 装 torch）可能超过半小时：
+    # 与 PR 的 visual-check 并行触发还会互相抢 gha 缓存，给足余量。
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 构建开发镜像（与 visual-check 同一 Dockerfile，字体 / 系统库一致）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: videomaker-dev:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 容器内重生成 linux-amd64 基线（visual:update）
+        # baselines 目录必须 bind mount 进容器：visual:update 写在容器文件系统里，
+        # 不挂载的话产物随 --rm 丢弃，上传的仍是 checkout 里的旧文件。
+        # --user root：镜像默认用户（uid 1000）写不进 runner 属主（uid 1001）的挂载目录
+        run: |
+          mkdir -p apps/render/golden/baselines/linux-amd64
+          docker run --rm --user root \
+            -e GIT_COMMIT="${{ github.sha }}" \
+            -v "$PWD/apps/render/golden/baselines/linux-amd64:/app/apps/render/golden/baselines/linux-amd64" \
+            videomaker-dev:ci sh -c '
+            ok=0
+            for i in 1 2 3; do
+              pnpm --filter @videomaker/render exec remotion browser ensure && { ok=1; break; }
+              echo "remotion browser ensure 第 ${i} 次失败，重试..."
+              sleep 5
+            done
+            [ "$ok" = 1 ] || exit 1
+            pnpm --filter @videomaker/render visual:update
+          '
+
+      - name: 上传 linux-amd64 基线 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-baselines-linux-amd64
+          path: apps/render/golden/baselines/linux-amd64
+          if-no-files-found: error

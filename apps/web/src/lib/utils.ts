@@ -7,7 +7,8 @@ export function cn(...inputs: ClassValue[]) {
 
 export function relativeTime(iso: string): string {
   const elapsed = Math.max(0, Date.now() - new Date(iso).getTime());
-  if (elapsed < 3600_000) return "刚刚编辑";
+  // 只说时间，不猜动作：同一个文案也用于 AI 生成的版本快照。
+  if (elapsed < 3600_000) return "刚刚";
   if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3600_000)} 小时前`;
   return `${Math.floor(elapsed / 86_400_000)} 天前`;
 }

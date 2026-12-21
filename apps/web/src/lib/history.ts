@@ -1,11 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  applyHistoryStep,
+  describeHistoryJump,
+  historyEntries,
+  initialHistory,
+  jumpHistory,
+  type HistoryEntry,
+  type HistoryNavigation,
+  type HistoryState,
+} from "./history-state";
+
+export type { HistoryEntry, HistoryNavigation } from "./history-state";
 
 export interface History<T> {
   present: T;
-  /** 记入历史的更新（可撤销）。 */
-  set: (next: T | ((prev: T) => T)) => void;
+  /** 记入历史的更新（可撤销）；label 是这次操作的说明，显示在操作历史里。 */
+  set: (next: T | ((prev: T) => T), label?: string) => void;
   /** 不记入历史的更新（如服务端回填）。 */
   replace: (next: T | ((prev: T) => T)) => void;
   reset: (next: T) => void;
@@ -13,27 +25,37 @@ export interface History<T> {
   redo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  /** 本次会话的全部操作（旧的在前）与当前位置。 */
+  entries: HistoryEntry[];
+  /** 跳到第 index 步操作之后的状态；index 为 0 表示回到最初，等于操作总数表示回到最新。 */
+  jumpTo: (index: number) => void;
+  /** 最近一次撤销 / 重做 / 跳转的说明：随之后的保存一起提交，后端据此标注场景版本的来源。消费后请调用 clearNavigation。 */
+  pendingNavigation: HistoryNavigation | null;
+  clearNavigation: () => void;
 }
 
-interface State<T> {
-  past: T[];
-  present: T;
-  future: T[];
+interface Internal<T> {
+  state: HistoryState<T>;
+  navigation: HistoryNavigation | null;
 }
 
-/** 撤销 / 重做（PRD §5.6.5），纯内存历史，上限 limit 步。 */
+/** 撤销 / 重做（PRD §5.6.5），纯内存历史，上限 limit 步；状态转换在 history-state.ts。 */
 export function useHistory<T>(initial: T, limit = 50): History<T> {
-  const [state, setState] = useState<State<T>>({ past: [], present: initial, future: [] });
+  const [internal, setInternal] = useState<Internal<T>>(() => ({ state: initialHistory(initial), navigation: null }));
+  const { state, navigation } = internal;
 
-  const apply = useCallback((next: T | ((prev: T) => T), present: T) =>
-    typeof next === "function" ? (next as (prev: T) => T)(present) : next, []);
+  const apply = useCallback(
+    (next: T | ((prev: T) => T), present: T) => (typeof next === "function" ? (next as (prev: T) => T)(present) : next),
+    [],
+  );
 
   const set = useCallback(
-    (next: T | ((prev: T) => T)) => {
-      setState((s) => {
-        const present = apply(next, s.present);
-        if (Object.is(present, s.present)) return s;
-        return { past: [...s.past.slice(-(limit - 1)), s.present], present, future: [] };
+    (next: T | ((prev: T) => T), label = "编辑") => {
+      setInternal((current) => {
+        const present = apply(next, current.state.present);
+        if (Object.is(present, current.state.present)) return current;
+        // 新的编辑取代了之前的导航：之后的保存就是普通的手动编辑。
+        return { state: applyHistoryStep(current.state, present, label, limit), navigation: null };
       });
     },
     [apply, limit],
@@ -41,28 +63,29 @@ export function useHistory<T>(initial: T, limit = 50): History<T> {
 
   const replace = useCallback(
     (next: T | ((prev: T) => T)) => {
-      setState((s) => ({ ...s, present: apply(next, s.present) }));
+      setInternal((current) => ({ ...current, state: { ...current.state, present: apply(next, current.state.present) } }));
     },
     [apply],
   );
 
-  const reset = useCallback((next: T) => setState({ past: [], present: next, future: [] }), []);
+  const reset = useCallback((next: T) => setInternal({ state: initialHistory(next), navigation: null }), []);
 
-  const undo = useCallback(() => {
-    setState((s) => {
-      if (s.past.length === 0) return s;
-      const previous = s.past[s.past.length - 1];
-      return { past: s.past.slice(0, -1), present: previous, future: [s.present, ...s.future] };
+  // 撤销 / 重做 / 跳转都是 jumpHistory 的特例；一并记下这一下导航的说明。
+  const navigate = useCallback((to: (done: number) => number) => {
+    setInternal((current) => {
+      const index = to(current.state.past.length);
+      const next = jumpHistory(current.state, index);
+      if (next === current.state) return current;
+      return { state: next, navigation: describeHistoryJump(current.state, index) };
     });
   }, []);
-
-  const redo = useCallback(() => {
-    setState((s) => {
-      if (s.future.length === 0) return s;
-      const [next, ...rest] = s.future;
-      return { past: [...s.past, s.present], present: next, future: rest };
-    });
-  }, []);
+  const undo = useCallback(() => navigate((done) => done - 1), [navigate]);
+  const redo = useCallback(() => navigate((done) => done + 1), [navigate]);
+  const jumpTo = useCallback((index: number) => navigate(() => index), [navigate]);
+  const clearNavigation = useCallback(
+    () => setInternal((current) => (current.navigation === null ? current : { ...current, navigation: null })),
+    [],
+  );
 
   return {
     present: state.present,
@@ -73,6 +96,10 @@ export function useHistory<T>(initial: T, limit = 50): History<T> {
     redo,
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
+    entries: historyEntries(state),
+    jumpTo,
+    pendingNavigation: navigation,
+    clearNavigation,
   };
 }
 

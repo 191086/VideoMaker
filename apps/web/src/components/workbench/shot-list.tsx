@@ -3,7 +3,13 @@
 import { Icon } from "@/components/icon";
 import { Badge, STATUS_LABELS, iconButton } from "@/components/ui";
 import { cn } from "@/lib/utils";
-import type { Shot } from "@/lib/types";
+import type { Shot, TransitionType } from "@/lib/types";
+
+const TRANSITION_LABELS: Record<Exclude<TransitionType, "none">, string> = {
+  fade: "淡入",
+  slide: "滑入",
+  wipe: "擦除",
+};
 
 interface ShotListProps {
   shots: Shot[];
@@ -40,6 +46,11 @@ export function ShotList({ shots, selectedId, onSelect, onMove, onDelete, onAdd,
             >
               <span className="font-mono">{String(index + 1).padStart(2, "0")}</span>
               <span className="min-w-0 flex-1 truncate">{shot.title || "未命名分镜"}</span>
+              {shot.transition && shot.transition !== "none" ? (
+                <span className="shrink-0 rounded bg-hover px-1 py-0.5 text-[11px] text-muted" title={`入场转场：${TRANSITION_LABELS[shot.transition]}`}>
+                  {TRANSITION_LABELS[shot.transition]}
+                </span>
+              ) : null}
               <Badge status={shot.dsl_status} label={shot.dsl_status === "ok" ? "✓" : STATUS_LABELS[shot.dsl_status]} />
               <span className="shrink-0">{shot.duration.toFixed(1)}s</span>
             </button>

@@ -12,11 +12,12 @@
   },
   "dependencies": {
     "@remotion/cli": "^4.0.0",
-    "remotion": "^4.0.0",
+    "@videomaker/animation": "workspace:*",
+    "@videomaker/scene-dsl": "workspace:*",
+    "katex": "0.19.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "@videomaker/animation": "workspace:*",
-    "@videomaker/scene-dsl": "workspace:*"
+    "remotion": "^4.0.0"
   },
   "devDependencies": {
     "@types/react": "^19",

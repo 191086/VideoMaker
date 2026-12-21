@@ -2,7 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { expandLayout, translateElement, validateLayout, type Point, type SubtitleCue } from "@videomaker/animation";
+import {
+  canvasOfFrame,
+  expandLayout,
+  mediaKeyOf,
+  resizeElement as applyElementBox,
+  resolveTokens,
+  translateElement,
+  validateLayout,
+  type ElementBox as ResizeBox,
+  type Point,
+  type SubtitleCue,
+} from "@videomaker/animation";
 import {
   DSL_VERSION,
   DESIGN_TOKENS,
@@ -15,40 +26,99 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api } from "@/lib/api";
-import { useHistory, useUndoShortcuts } from "@/lib/history";
-import type { ProjectDetail, RefineResult, RenderJob, Shot } from "@/lib/types";
+import { ApiError, api, assetUsagesOf, describeError, reviewIssuesOf, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import { assetElement, type ElementBox } from "@/lib/assets";
+import { splitSentences } from "@/lib/shots";
+import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
+import { useHistory, useUndoShortcuts, type HistoryNavigation } from "@/lib/history";
+import type { Asset, Project, ProjectDetail, RefineResult, RenderJob, Shot, SubtitleStyleData } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { Alert, Badge, Button, ProgressBar, Select, Spinner, iconButton } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { Shell, SidebarMenuButton } from "@/components/shell";
-import { Inspector } from "./inspector";
+import { AssetsPanel, type AssetUpload } from "./assets-panel";
+import { ComponentDialog } from "./component-dialog";
+import { MusicDialog } from "./music-dialog";
+import { ExportChecksDialog } from "./export-checks-dialog";
+import { ReviewDialog } from "./review-dialog";
+import { PublishPanel } from "./publish-panel";
+import { PlanDialog, PlanSummary } from "./plan-dialog";
+import { SplitShotDialog } from "./split-shot-dialog";
+import { Inspector, type ShotActions } from "./inspector";
 import { ScenePlayer } from "./scene-player";
 import { ShotList } from "./shot-list";
 
 type ShotPatch = Partial<
-  Pick<Shot, "title" | "narration" | "visual" | "duration" | "scene" | "layout" | "locked_elements" | "subtitles">
->;
+  Pick<
+    Shot,
+    "title" | "narration" | "visual" | "key_message" | "transition" | "duration" | "scene" | "layout" | "locked_elements" | "subtitles"
+  >
+> &
+  Pick<ShotUpdateBody, "history_action" | "history_label">;
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
-function describeError(error: unknown): string {
-  if (error instanceof ApiError) {
-    const lines = error.issues.map((issue) => `${issue.path}: ${issue.message}`);
-    return [error.message, ...lines].join("\n");
-  }
-  return error instanceof Error ? error.message : String(error);
+/** 左栏在分镜列表、素材面板与策划摘要之间切换。 */
+type SidebarTab = "shots" | "assets" | "plan" | "publish";
+
+/** 操作历史里的说明：按这次改动涉及的字段给出可读的名字。 */
+const LAYOUT_LABELS: Record<string, string> = {
+  hero_statement: "核心结论",
+  curve_annotation: "曲线注释",
+  bar_comparison: "柱状对比",
+  pipeline: "流程",
+  token_attention: "注意力",
+};
+
+function labelForPatch(patch: ShotPatch): string {
+  const labels: string[] = [];
+  if (patch.title !== undefined) labels.push("标题");
+  if (patch.narration !== undefined) labels.push("旁白");
+  if (patch.visual !== undefined) labels.push("画面描述");
+  if (patch.key_message !== undefined) labels.push("核心知识点");
+  if (patch.transition !== undefined) labels.push("转场");
+  if (patch.duration !== undefined) labels.push("时长");
+  if (patch.subtitles !== undefined) labels.push("字幕");
+  if (patch.layout !== undefined && patch.scene === undefined) labels.push("布局");
+  return labels.length > 0 ? `修改${labels.join("、")}` : "编辑分镜";
 }
 
-function shotPatch(shot: Shot): ShotPatch {
+/** 图片素材当封面时用的地址：缩略图优先，没有缩略图就是原图。 */
+function assetCoverUrl(asset: Asset): string {
+  return asset.thumb_url ?? `/api/media/${mediaKeyOf(asset.src)}`;
+}
+
+/** 分镜的全量可编辑字段。navigation 是这次保存来自撤销 / 重做 / 跳转时的说明；普通编辑显式不带，会覆盖防抖窗口里残留的那条。 */
+function shotPatch(shot: Shot, navigation: HistoryNavigation | null = null): ShotPatch {
   return {
     title: shot.title,
     narration: shot.narration,
     visual: shot.visual,
+    key_message: shot.key_message,
+    transition: shot.transition,
     duration: shot.duration,
     scene: shot.scene,
     layout: shot.layout,
     locked_elements: shot.locked_elements,
     subtitles: shot.subtitles,
+    history_action: navigation?.action,
+    history_label: navigation?.label,
+  };
+}
+
+/**
+ * 自动保存成功后合入服务端返回的分镜：场景已被规范化并回填媒体，版本号也更新了
+ * （历史面板靠它标出「当前」版本）。提交之后没有新的本地编辑时以服务端为准；
+ * 保存期间又编辑过则只带上版本号等元数据，不覆盖用户的改动。
+ */
+function mergeSavedShot(local: Shot | undefined, saved: Shot, submitted: string): Shot {
+  if (!local || JSON.stringify(local) === submitted) return saved;
+  return {
+    ...local,
+    scene_version: saved.scene_version,
+    dsl_status: saved.dsl_status,
+    dsl_errors: saved.dsl_errors,
+    updated_at: saved.updated_at,
   };
 }
 
@@ -57,18 +127,52 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 中性提示（如「已另存为模板」）：与错误分开，避免成功的消息顶着红色。
+  const [notice, setNotice] = useState<string | null>(null);
+  const [componentOpen, setComponentOpen] = useState(false);
+  const componentImportRef = useRef<HTMLInputElement>(null);
+  const importComponentPackage = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const packageData = JSON.parse(await file.text()) as { key?: string };
+      const result = await api.importComponentPackage(packageData);
+      setNotice(
+        result.audit_pass
+          ? `组件 ${result.key} 已导入并通过契约检查（工作区未提交，评审后随仓库提交）`
+          : `组件 ${result.key} 导入后未通过契约检查：${result.audit ?? ""}`,
+      );
+    } catch (err) {
+      setError(describeError(err));
+    }
+  };
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [sceneIssues, setSceneIssues] = useState<SceneIssue[]>([]);
+  // true：Scene 结构校验失败，这次修改没有应用；false：只是布局提示（重叠、出安全区……），修改已保存。
+  const [sceneIssuesBlocking, setSceneIssuesBlocking] = useState(false);
   const [job, setJob] = useState<RenderJob | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [showPlan, setShowPlan] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
+  // 拆分镜头的对话框（PRD §5.2.4）：对当前选中的分镜操作。
+  const [splitOpen, setSplitOpen] = useState(false);
   const [showStyle, setShowStyle] = useState(false);
+  // 素材库（项目级）。上传不占用全局 busy：大文件要传一会儿，期间照样能编辑分镜。
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("shots");
+  // null = 还没加载过（面板显示加载中）；之后刷新时保留旧列表，直到新列表到达。
+  const [assets, setAssets] = useState<Asset[] | null>(null);
+  const [uploads, setUploads] = useState<AssetUpload[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const history = useHistory<Shot[]>([]);
   const shots = history.present;
   const synced = useRef(new Map<string, string>());
-  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; patch: ShotPatch }>());
+  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; patch: ShotPatch; snapshot: string }>());
+
+  /** 把后端返回的分镜视为已同步：之后的自动保存不会把它再原样提交一遍。 */
+  const syncShot = useCallback((shot: Shot) => {
+    synced.current.set(shot.id, JSON.stringify(shot));
+    setSceneIssues([]);
+  }, []);
 
   const markSynced = useCallback((list: Shot[]) => {
     synced.current = new Map(list.map((shot) => [shot.id, JSON.stringify(shot)]));
@@ -77,6 +181,8 @@ export function Workbench({ projectId }: { projectId: string }) {
   const applyDetail = useCallback(
     (detail: ProjectDetail, selectShotId?: string | null) => {
       setProject(detail);
+      // 字幕样式合并的基线跟着服务器走（排队中的请求完成后在这里同步）。
+      subtitleStyleRef.current = detail.subtitle_style ?? {};
       history.reset(detail.shots);
       markSynced(detail.shots);
       setSceneIssues([]);
@@ -95,37 +201,73 @@ export function Workbench({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
+  const refreshAssets = useCallback(async () => {
+    const list = await api.listAssets(projectId);
+    setAssets(list);
+    return list;
+  }, [projectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listAssets(projectId)
+      .then((list) => {
+        if (!cancelled) setAssets(list);
+      })
+      .catch((err: unknown) => setError(describeError(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
   // 任意来源（编辑、撤销、重做）导致的分镜变化都通过这里自动保存。
-  const scheduleSave = useCallback((shotId: string, patch: ShotPatch, snapshot: string, delay = 600) => {
-    const entry = pending.current.get(shotId);
-    if (entry) clearTimeout(entry.timer);
-    const merged = { ...(entry?.patch ?? {}), ...patch };
-    const timer = setTimeout(() => {
-      pending.current.delete(shotId);
-      api
-        .updateShot(shotId, merged)
-        .then(() => {
-          synced.current.set(shotId, snapshot);
-          setSaveState("saved");
-        })
-        .catch((err: unknown) => {
-          setSaveState("error");
-          setError(describeError(err));
-        });
-    }, delay);
-    pending.current.set(shotId, { timer, patch: merged });
-    setSaveState("saving");
-  }, []);
+  const { replace, pendingNavigation, clearNavigation } = history;
+  // 保存回调发生在之后的异步时刻：从 ref 取提交那一刻的本地分镜，判断保存期间有没有新的编辑。
+  const shotsRef = useRef(shots);
+  useEffect(() => {
+    shotsRef.current = shots;
+  }, [shots]);
+  const scheduleSave = useCallback(
+    (shotId: string, patch: ShotPatch, snapshot: string, delay = 600) => {
+      const entry = pending.current.get(shotId);
+      // 同一份内容已经在排队：不重新调度。否则 effect 的其它依赖变化（例如清掉导航说明）会用
+      // 不带 history_action 的 patch 覆盖掉排队中的那次保存。
+      if (entry?.snapshot === snapshot) return;
+      if (entry) clearTimeout(entry.timer);
+      const merged = { ...(entry?.patch ?? {}), ...patch };
+      const timer = setTimeout(() => {
+        pending.current.delete(shotId);
+        api
+          .updateShot(shotId, merged)
+          .then((saved) => {
+            const next = mergeSavedShot(shotsRef.current.find((item) => item.id === shotId), saved, snapshot);
+            replace((list) => list.map((item) => (item.id === shotId ? next : item)));
+            synced.current.set(shotId, JSON.stringify(next));
+            setSaveState("saved");
+          })
+          .catch((err: unknown) => {
+            setSaveState("error");
+            setError(describeError(err));
+          });
+      }, delay);
+      pending.current.set(shotId, { timer, patch: merged, snapshot });
+      setSaveState("saving");
+    },
+    [replace],
+  );
 
   useEffect(() => {
     if (shots.length === 0) return;
+    let navigation: HistoryNavigation | null = pendingNavigation;
     for (const shot of shots) {
       const snapshot = JSON.stringify(shot);
       if (synced.current.get(shot.id) !== snapshot) {
-        scheduleSave(shot.id, shotPatch(shot), snapshot);
+        scheduleSave(shot.id, shotPatch(shot, navigation), snapshot);
+        navigation = null;
       }
     }
-  }, [shots, scheduleSave]);
+    if (pendingNavigation) clearNavigation();
+  }, [shots, scheduleSave, pendingNavigation, clearNavigation]);
 
   useEffect(() => {
     const map = pending.current;
@@ -153,6 +295,9 @@ export function Workbench({ projectId }: { projectId: string }) {
   useUndoShortcuts(history.undo, history.redo);
 
   const selectedShot = useMemo(() => shots.find((s) => s.id === selectedShotId) ?? shots[0] ?? null, [shots, selectedShotId]);
+  // 项目的画布由输出比例决定（竖屏 1080×1920、横屏 1920×1080）：新场景、插入素材与预览占位都按它来。
+  const projectRatio = project?.aspect_ratio;
+  const projectCanvas = useMemo(() => canvasOfFrame(DESIGN_TOKENS, projectRatio), [projectRatio]);
 
   const run = useCallback(
     async (label: string, task: () => Promise<void>) => {
@@ -172,32 +317,37 @@ export function Workbench({ projectId }: { projectId: string }) {
   const patchShot = useCallback(
     (patch: ShotPatch) => {
       if (!selectedShot) return;
-      history.set((list) => list.map((s) => (s.id === selectedShot.id ? { ...s, ...patch } : s)));
+      history.set((list) => list.map((s) => (s.id === selectedShot.id ? { ...s, ...patch } : s)), labelForPatch(patch));
     },
     [history, selectedShot],
   );
 
   const commitScene = useCallback(
-    (scene: Scene) => {
+    (scene: Scene, label = "编辑场景") => {
       if (!selectedShot) return;
-      history.set((list) => list.map((s) => (s.id === selectedShot.id ? { ...s, scene, dsl_status: "ok" as const, dsl_errors: null } : s)));
+      history.set(
+        (list) => list.map((s) => (s.id === selectedShot.id ? { ...s, scene, dsl_status: "ok" as const, dsl_errors: null } : s)),
+        label,
+      );
     },
     [history, selectedShot],
   );
 
   const mutateScene = useCallback(
-    (mutate: (scene: Scene) => unknown) => {
+    (mutate: (scene: Scene) => unknown, label?: string) => {
       if (!selectedShot?.scene) return;
       const candidate = mutate(selectedShot.scene);
       const result = parseScene(candidate);
       if (!result.success) {
+        setSceneIssuesBlocking(true);
         setSceneIssues(result.issues);
         return;
       }
       // 结构校验通过后，再跑一遍布局 lint（安全区 / 重叠 / 文本溢出 / 对比度）。
       // 这里只提示不阻塞：用户仍可保存，渲染前 SceneRenderer 还会做安全区钳制。
+      setSceneIssuesBlocking(false);
       setSceneIssues(validateLayout(result.data));
-      commitScene(result.data);
+      commitScene(result.data, label);
     },
     [commitScene, selectedShot],
   );
@@ -221,8 +371,8 @@ export function Workbench({ projectId }: { projectId: string }) {
         scene_id: selectedShot.id,
         title: selectedShot.title,
         duration: selectedShot.duration,
-        // 背景跟随设计令牌，而不是写死的色值。
-        canvas: { width: 1080, height: 1920, background: "background" },
+        // 画布取项目的输出比例；背景跟随设计令牌，而不是写死的色值。
+        canvas: { ...projectCanvas, background: "background" },
         elements: [],
         animations: [],
         transition: { type: "none", duration: 0 },
@@ -241,15 +391,17 @@ export function Workbench({ projectId }: { projectId: string }) {
         return;
       }
       setSceneIssues(validateLayout(result.data));
-      history.set((list) =>
-        list.map((s) =>
-          s.id === selectedShot.id
-            ? { ...s, scene: result.data, layout, dsl_status: "ok" as const, dsl_errors: null }
-            : s,
-        ),
+      history.set(
+        (list) =>
+          list.map((s) =>
+            s.id === selectedShot.id
+              ? { ...s, scene: result.data, layout, dsl_status: "ok" as const, dsl_errors: null }
+              : s,
+          ),
+        `切换布局：${LAYOUT_LABELS[layout.archetype] ?? layout.archetype}`,
       );
     },
-    [history, selectedShot],
+    [history, projectCanvas, selectedShot],
   );
 
   // 项目级样式预设：决定分镜使用哪一组设计令牌。影响后续生成的分镜场景；
@@ -302,12 +454,31 @@ export function Workbench({ projectId }: { projectId: string }) {
     [mutateScene],
   );
 
+  // 画布缩放：角柄拖完才提交最终的位置与尺寸，同样一步一条撤销记录。
+  const resizeElement = useCallback(
+    (elementId: string, box: ResizeBox) => {
+      mutateScene((scene) => applyElementBox(scene as Scene, elementId, box));
+    },
+    [mutateScene],
+  );
+
+  // 层级：只挪这一个元素，其余元素的相对顺序不变。
+  const reorderElement = useCallback(
+    (elementId: string, action: LayerAction) => {
+      mutateScene((scene) => ({ ...scene, elements: reorder(scene.elements, elementId, action) }), `${LAYER_LABELS[action]}：${elementId}`);
+    },
+    [mutateScene],
+  );
+
   const aiEdit = useCallback(
     async (instruction: string) => {
       if (!selectedShot) return;
       try {
         const saved = await api.aiEditShot(selectedShot.id, instruction);
-        history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)));
+        history.set(
+          (list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)),
+          `AI 修改：${instruction.length > 24 ? `${instruction.slice(0, 24)}…` : instruction}`,
+        );
         synced.current.set(saved.id, JSON.stringify(saved));
         setSceneIssues([]);
       } catch (err) {
@@ -325,7 +496,10 @@ export function Workbench({ projectId }: { projectId: string }) {
     const result = await api.aiRefineShot(selectedShot.id);
     // 评分没有提高时后端保留原场景：不写历史，避免多出一条空撤销记录。
     if (result.changed) {
-      history.set((list) => list.map((s) => (s.id === result.shot.id ? { ...s, ...result.shot } : s)));
+      history.set(
+        (list) => list.map((s) => (s.id === result.shot.id ? { ...s, ...result.shot } : s)),
+        `AI 优化：${result.initial_score} → ${result.final_score} 分`,
+      );
       synced.current.set(result.shot.id, JSON.stringify(result.shot));
       setSceneIssues([]);
     }
@@ -333,19 +507,130 @@ export function Workbench({ projectId }: { projectId: string }) {
   }, [history, selectedShot]);
 
   const ttsShot = useCallback(
-    async (voice?: string) => {
+    async (options?: TTSOptions) => {
       if (!selectedShot) return;
-      const saved = await api.ttsShot(selectedShot.id, voice);
-      history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)));
+      const saved = await api.ttsShot(selectedShot.id, options);
+      history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), "重新配音");
       synced.current.set(saved.id, JSON.stringify(saved));
     },
     [history, selectedShot],
+  );
+
+  // 渲染（或从缓存取）当前分镜的 Manim 片段：保存后的分镜替换本地版本，并视为已同步。
+  const renderMedia = useCallback(async () => {
+    if (!selectedShot) return;
+    const saved = await api.renderShotMedia(selectedShot.id);
+    history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), "渲染片段");
+    syncShot(saved);
+  }, [history, selectedShot, syncShot]);
+
+  // 恢复到某个版本快照：后端已记一条「恢复版本」，这里作为一步可撤销的操作进入会话历史。
+  const restoreVersion = useCallback(
+    async (version: number) => {
+      if (!selectedShot) throw new Error("请先选择一个分镜");
+      const saved = await api.restoreShotVersion(selectedShot.id, version);
+      history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), `恢复到 v${version}`);
+      syncShot(saved);
+    },
+    [history, selectedShot, syncShot],
   );
 
   const refresh = useCallback(async () => {
     const detail = await api.getProject(projectId);
     applyDetail(detail, selectedShotId);
   }, [applyDetail, projectId, selectedShotId]);
+
+  // 素材库（PRD §5）：上传按文件逐个排队，带进度；成功一个就出现在列表里，失败的原因留在面板上。
+  const uploadAssets = useCallback(
+    async (files: File[]) => {
+      setUploadError(null);
+      for (const file of files) {
+        // 传满 100% 后服务端还要探测、生成缩略图：进度条停在 100% 直到请求返回，别提前消失让人以为失败了。
+        const track = (progress: number) =>
+          setUploads((list) => [...list.filter((item) => item.name !== file.name), { name: file.name, progress }]);
+        track(0);
+        try {
+          const created = await api.uploadAsset(projectId, file, track);
+          setAssets((list) => [...(list ?? []), created]);
+        } catch (err: unknown) {
+          setUploadError(`${file.name}：${describeError(err)}`);
+        } finally {
+          setUploads((list) => list.filter((item) => item.name !== file.name));
+        }
+      }
+    },
+    [projectId],
+  );
+
+  // 插入画布 = 往当前分镜的场景追加一个 image / video 元素，算一步可撤销的操作；随后的自动保存把它落库。
+  const insertAsset = useCallback(
+    (asset: Asset) => {
+      if (!selectedShot?.scene) {
+        setError("请先选择或新增一个分镜，再把素材插入它的画布");
+        return;
+      }
+      const { canvas, elements } = selectedShot.scene;
+      // 放置时避开场景里已有的元素（箭头没有包围盒，不参与）。
+      const boxes: ElementBox[] = [];
+      for (const item of elements) {
+        const props = item.props as Record<string, unknown>;
+        const { x, y, width, height } = props;
+        if ([x, y, width, height].every((value) => typeof value === "number")) {
+          boxes.push({ id: item.id, x: x as number, y: y as number, width: width as number, height: height as number });
+        }
+      }
+      // 安全区随场景的画幅走（竖屏 / 横屏各有一套）。
+      const { element, placement } = assetElement(asset, { ...canvas, safeArea: resolveTokens(undefined, canvas).safeArea }, boxes);
+      mutateScene(
+        (scene: Scene) => ({ ...scene, elements: [...scene.elements, element] }),
+        `插入素材：${asset.name}`,
+      );
+      // 版式排得满时素材只能缩着放、或者叠在内容上：说清楚原因和接下来怎么调，而不是让人对着一小张图发愣。
+      // 用函数式更新接在 mutateScene 算出的布局提示后面（同一次事件里先后入队，顺序有保证）。
+      const notice =
+        placement === "shrunk"
+          ? `当前版式留给素材的空间较小，已按能放下的最大尺寸放置（高 ${element.props.height}）。可以拖动放大，或先在「布局」里调整版式再插入。`
+          : placement === "overlay"
+            ? "当前版式没有足够的留白，素材叠放在画布中央，可能盖住标题或说明。可以拖动、缩放素材，或先在「布局」里换一个留白更多的版式。"
+            : null;
+      if (notice) {
+        setSceneIssues((current) => [...current, { path: `elements[${elements.length}]`, message: notice }]);
+      }
+      setSelectedElementId(element.id);
+      setSidebarTab("shots");
+    },
+    [mutateScene, selectedShot],
+  );
+
+  const setAssetCover = useCallback(async (asset: Asset) => {
+    try {
+      const saved = await api.setAssetCover(asset.id);
+      setProject((prev) => (prev ? { ...prev, cover_url: saved.cover_url } : prev));
+    } catch (err: unknown) {
+      setError(describeError(err));
+    }
+  }, []);
+
+  const deleteAsset = useCallback(
+    async (asset: Asset) => {
+      if (!window.confirm(`删除素材「${asset.name}」？引用它的分镜需要先替换来源。`)) return;
+      try {
+        await api.deleteAsset(asset.id);
+        await refreshAssets();
+        setProject((prev) => (prev && prev.cover_url === assetCoverUrl(asset) ? { ...prev, cover_url: null } : prev));
+      } catch (err: unknown) {
+        // 仍被引用（409）：直接带用户去第一个引用它的分镜，在那里换掉或删掉那个元素。
+        const usages = assetUsagesOf(err);
+        if (usages && usages.length > 0) {
+          setSelectedShotId(usages[0].id);
+          setSelectedElementId(null);
+          setSidebarTab("shots");
+        }
+        setError(describeError(err));
+      }
+    },
+    [refreshAssets],
+  );
 
   const addShot = () =>
     run("新增分镜", async () => {
@@ -367,28 +652,136 @@ export function Workbench({ projectId }: { projectId: string }) {
     if (index < 0 || target < 0 || target >= shots.length) return;
     const next = [...shots];
     [next[index], next[target]] = [next[target], next[index]];
-    history.set(next);
+    history.set(next, "调整分镜顺序");
     api.reorderShots(projectId, next.map((s) => s.id)).catch((err: unknown) => setError(describeError(err)));
   };
 
+  /** 复制镜头：副本紧跟在原镜头后面，选中它方便接着改。 */
+  const duplicateShot = (shotId: string) =>
+    run("复制镜头", async () => {
+      const detail = await api.duplicateShot(shotId);
+      const index = detail.shots.findIndex((s) => s.id === shotId);
+      applyDetail(detail, detail.shots[index + 1]?.id ?? shotId);
+    });
+
+  const splitShot = (parts: string[]) =>
+    run("拆分镜头", async () => {
+      if (!selectedShot) return;
+      const detail = await api.splitShot(selectedShot.id, parts);
+      setSplitOpen(false);
+      applyDetail(detail, selectedShot.id);
+    });
+
+  /** 与下一镜合并：只能是相邻的两个，所以直接在列表里取下一个。 */
+  const mergeWithNext = (shotId: string) => {
+    const index = shots.findIndex((s) => s.id === shotId);
+    const next = shots[index + 1];
+    if (!next) return;
+    const title = next.title || "未命名分镜";
+    if (!window.confirm(`与下一镜「${title}」合并？这一镜的场景保留，两镜的旁白与画面描述并进来，配音需要重新生成。`)) return;
+    run("合并镜头", async () => {
+      const detail = await api.mergeShots(projectId, [shotId, next.id]);
+      applyDetail(detail, shotId);
+    });
+  };
+
+  // 只换这一镜的场景：作为一步可撤销的操作进入会话历史，上一版也在服务端的版本快照里。
+  const regenerateShot = useCallback(async () => {
+    if (!selectedShot) return;
+    const saved = await api.regenerateShot(selectedShot.id);
+    history.set((list) => list.map((s) => (s.id === saved.id ? { ...s, ...saved } : s)), "重新生成场景");
+    syncShot(saved);
+  }, [history, selectedShot, syncShot]);
+
+  /** 策划生成或保存之后：合入服务端返回的项目字段，分镜以工作台为准。 */
+  const mergeProject = useCallback(
+    (next: Project) => setProject((prev) => (prev ? { ...prev, ...next, shots: prev.shots } : prev)),
+    [],
+  );
+
+  // 字幕样式是项目级设置（PRD §5.7.2）：改完立刻反映到预览（成片在导出时从项目读取）。
+  // 样式编辑器的每次改动只带被改的字段，这里排队合并到项目上已保存的值：
+  // 连续快速改多个字段时，每个请求都基于服务器最新值，不会互相覆盖（patch 为空对象 = 整体恢复默认）。
+  const subtitleStyleRef = useRef<SubtitleStyleData>({});
+  // 背景音乐设置弹窗（PRD §5.7.3）：时间轴音乐轨点击打开。
+  const [musicOpen, setMusicOpen] = useState(false);
+  // 导出前检查（PRD §5.8.4）：点导出先跑检查，有问题弹窗列出来再决定。
+  const [checkState, setCheckState] = useState<{ issues: ExportCheckIssue[]; errors: number } | null>(null);
+  // 技术内容审核（PRD §5.2.5）：生成分镜被 error 级问题阻塞时弹出分级清单，确认忽略才放行。
+  const [reviewIssues, setReviewIssues] = useState<ReviewIssue[] | null>(null);
+  // 单独渲染当前分镜（PRD §5.8.2 场景预览）：得到可播放 / 下载的片段地址。
+  const [shotClip, setShotClip] = useState<{ url: string; cached: boolean } | null>(null);
+  // 同一时间只发一个字幕样式请求：上一次保存完成后才合并下一次的改动。
+  const subtitleStyleChain = useRef<Promise<unknown>>(Promise.resolve());
+  const patchSubtitleStyle = useCallback(
+    (patch: SubtitleStyleData) => {
+      if (!projectId) return;
+      subtitleStyleChain.current = subtitleStyleChain.current
+        .then(async () => {
+          const base = Object.keys(patch).length === 0 ? {} : subtitleStyleRef.current;
+          const saved = await api.updateProject(projectId, { subtitle_style: { ...base, ...patch } });
+          subtitleStyleRef.current = saved.subtitle_style ?? {};
+          mergeProject(saved);
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ApiError) setError(describeError(error));
+          else throw error;
+        });
+    },
+    [mergeProject, projectId],
+  );
+
   const generatePlan = () =>
     run("生成策划", async () => {
-      const updated = await api.generatePlan(projectId);
-      setProject((prev) => (prev ? { ...prev, ...updated, shots: prev.shots } : prev));
-      setShowPlan(true);
+      mergeProject(await api.generatePlan(projectId));
+      setPlanOpen(true);
     });
 
   const generateScript = () =>
     run("生成脚本", async () => {
       if (shots.length > 0 && !window.confirm("重新生成脚本会替换当前全部分镜（含场景与配音），继续？")) return;
       applyDetail(await api.generateScript(projectId));
+      // 新分镜在左栏的列表里：从策划页签点过来的人要能马上看到结果。
+      setSidebarTab("shots");
+    });
+
+  // 带着视频脚本建的项目：把建项目时输入的脚本原文重新整理成分镜。
+  const importScript = () =>
+    run("导入分镜", async () => {
+      if (shots.length > 0 && !window.confirm("按原始脚本重新整理分镜会替换当前全部分镜（含场景与配音），继续？")) return;
+      applyDetail(await api.importScript(projectId));
+      setSidebarTab("shots");
+    });
+
+  const runStoryboard = async (options: { regenerate?: boolean; confirmReviewErrors?: boolean }) => {
+    applyDetail(await api.generateStoryboard(projectId, options));
+    setReviewIssues(null);
+    setSidebarTab("shots");
+  };
+
+  // 手动审核（PRD §5.2.5）：生成分镜前主动看一遍技术问题；审核结果即时计算不落库。
+  const reviewScript = () =>
+    run("内容审核", async () => {
+      setReviewIssues((await api.reviewProject(projectId)).issues);
     });
 
   const generateStoryboard = () =>
     run("生成分镜场景", async () => {
       const allOk = shots.length > 0 && shots.every((s) => s.dsl_status === "ok" && s.scene);
       if (allOk && !window.confirm("所有分镜都已有场景，重新生成会覆盖现有场景，继续？")) return;
-      applyDetail(await api.generateStoryboard(projectId, allOk));
+      try {
+        await runStoryboard({ regenerate: allOk });
+      } catch (error) {
+        // 技术内容审核发现 error（409，PRD §5.2.5）：弹分级清单，用户修复或确认忽略。
+        const issues = reviewIssuesOf(error);
+        if (!issues) throw error;
+        setReviewIssues(issues);
+      }
+    });
+
+  const confirmReviewAndGenerate = () =>
+    run("生成分镜场景", async () => {
+      await runStoryboard({ confirmReviewErrors: true });
     });
 
   const generateTTS = () =>
@@ -402,6 +795,18 @@ export function Workbench({ projectId }: { projectId: string }) {
   const exportVideo = () =>
     run("导出", async () => {
       setJob(await api.exportProject(projectId));
+    });
+
+  // 点导出先做导出前检查（PRD §5.8.4）：有问题弹窗列出，没检查到问题也弹窗确认一次。
+  const startExport = () =>
+    run("导出前检查", async () => {
+      setCheckState(await api.exportChecks(projectId));
+    });
+
+  const renderCurrentShot = () =>
+    run("渲染这一镜", async () => {
+      if (!selectedShot) return;
+      setShotClip(await api.renderShot(selectedShot.id));
     });
 
   if (loadError) {
@@ -426,6 +831,20 @@ export function Workbench({ projectId }: { projectId: string }) {
       </Shell>
     );
   }
+
+  const selectedIndex = selectedShot ? shots.findIndex((s) => s.id === selectedShot.id) : -1;
+  const shotActions: ShotActions = {
+    onDuplicate: () => {
+      if (selectedShot) void duplicateShot(selectedShot.id);
+    },
+    onSplit: () => setSplitOpen(true),
+    onMergeNext: () => {
+      if (selectedShot) mergeWithNext(selectedShot.id);
+    },
+    onRegenerate: () => void run("重新生成场景", () => regenerateShot()),
+    hasNext: selectedIndex >= 0 && selectedIndex < shots.length - 1,
+    canSplit: selectedShot ? splitSentences(selectedShot.narration).length >= 2 : false,
+  };
 
   return (
     <Shell>
@@ -455,7 +874,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             ↷
           </Button>
           <span className="mx-1 h-5 w-px bg-line" />
-          <Button size="sm" variant="ghost" onClick={() => setShowPlan((v) => !v)}>
+          <Button size="sm" variant="ghost" onClick={() => setPlanOpen(true)}>
             策划
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setShowStyle((v) => !v)}>
@@ -467,18 +886,92 @@ export function Workbench({ projectId }: { projectId: string }) {
           <Button size="sm" onClick={generateScript} loading={busy === "生成脚本"} disabled={!!busy}>
             生成脚本
           </Button>
+          {project.source_kind === "script" ? (
+            <Button size="sm" onClick={importScript} loading={busy === "导入分镜"} disabled={!!busy} title="按建项目时输入的脚本重新整理分镜">
+              导入分镜
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            onClick={() => window.open(api.shareExportUrl(projectId), "_blank")}
+            title="导出项目分享包（JSON）：分镜、场景与模板一并带走，可在另一实例导入"
+          >
+            分享
+          </Button>
+          <Button
+            size="sm"
+            onClick={reviewScript}
+            loading={busy === "内容审核"}
+            disabled={!!busy || shots.length === 0}
+            title="对脚本做技术内容审核（算法概念、公式变量、执行顺序、误导表达）"
+          >
+            内容审核
+          </Button>
           <Button size="sm" onClick={generateStoryboard} loading={busy === "生成分镜场景"} disabled={!!busy || shots.length === 0}>
             生成分镜
           </Button>
           <Button size="sm" onClick={generateTTS} loading={busy === "AI 配音"} disabled={!!busy || shots.length === 0}>
             AI 配音
           </Button>
-          <Button size="sm" variant="primary" onClick={exportVideo} loading={busy === "导出"} disabled={!!busy || shots.length === 0 || !!job}>
+          <Button size="sm" variant="primary" onClick={startExport} loading={busy === "导出前检查" || busy === "导出"} disabled={!!busy || shots.length === 0 || !!job}>
             <Icon name="upload" size={15} />
             导出 MP4
           </Button>
         </div>
       </header>
+
+      {splitOpen && selectedShot ? (
+        <SplitShotDialog key={selectedShot.id} shot={selectedShot} busy={busy === "拆分镜头"} close={() => setSplitOpen(false)} onSplit={splitShot} />
+      ) : null}
+
+      {planOpen && project ? (
+        <PlanDialog project={project} busy={busy} close={() => setPlanOpen(false)} onProject={mergeProject} onSaveError={setError} />
+      ) : null}
+
+      {checkState ? (
+        <ExportChecksDialog
+          issues={checkState.issues}
+          errors={checkState.errors}
+          busy={busy === "导出"}
+          close={() => setCheckState(null)}
+          onExport={() => {
+            exportVideo();
+            setCheckState(null);
+          }}
+        />
+      ) : null}
+
+      {reviewIssues ? (
+        <ReviewDialog
+          issues={reviewIssues}
+          shotTitles={shots.map((shot) => shot.title)}
+          busy={busy === "生成分镜场景"}
+          close={() => setReviewIssues(null)}
+          onConfirm={confirmReviewAndGenerate}
+        />
+      ) : null}
+
+      {componentOpen ? (
+        <ComponentDialog
+          close={() => setComponentOpen(false)}
+          onSaved={(message) => {
+            setNotice(message);
+            setComponentOpen(false);
+          }}
+          onSaveError={(message) => setError(String(message))}
+        />
+      ) : null}
+
+      {musicOpen && project ? (
+        <MusicDialog
+          project={project}
+          assets={assets}
+          busy={Boolean(busy)}
+          close={() => setMusicOpen(false)}
+          onSaved={mergeProject}
+          onSaveError={(message) => setError(String(message))}
+        />
+      ) : null}
 
       {showStyle ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2 text-xs sm:px-7 xl:px-9">
@@ -540,6 +1033,16 @@ export function Workbench({ projectId }: { projectId: string }) {
           </Alert>
         </div>
       ) : null}
+      {notice ? (
+        <div className="px-4 pt-3 sm:px-7 xl:px-9">
+          <div className="rounded-lg border border-success/40 bg-success-panel px-3 py-2 text-sm text-success">
+            <span>{notice}</span>
+            <button type="button" className="ml-3 text-xs underline" onClick={() => setNotice(null)}>
+              知道了
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {job ? (
         <div className="flex flex-wrap items-center gap-3 px-4 pt-3 text-xs sm:px-7 xl:px-9">
@@ -550,6 +1053,20 @@ export function Workbench({ projectId }: { projectId: string }) {
                 <Icon name="upload" size={14} />
                 下载 MP4
               </a>
+              {/* 成片质量检测（PRD 第三阶段）：有问题列出，合格显示规格一行。 */}
+              {job.qc ? (
+                job.qc.problems.length > 0 ? (
+                  <span className="text-warning">
+                    质量提示：{job.qc.problems.map((p) => p.message).join("；")}
+                  </span>
+                ) : (
+                  <span className="text-muted">
+                    质量合格：{job.qc.stats.width}×{job.qc.stats.height} ·{" "}
+                    {job.qc.stats.duration.toFixed(1)}s
+                    {job.qc.stats.audio ? " · 有声轨" : " · 无声轨"}
+                  </span>
+                )
+              ) : null}
               <button type="button" className={iconButton} onClick={() => setJob(null)} aria-label="关闭">
                 <Icon name="close" size={15} />
               </button>
@@ -574,64 +1091,140 @@ export function Workbench({ projectId }: { projectId: string }) {
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-4 xl:grid-cols-[280px_minmax(0,1fr)_360px]">
         <aside className="flex min-h-0 flex-col gap-3">
-          {showPlan && project.plan ? (
-            <div className="max-h-[40%] overflow-y-auto rounded-xl border border-line bg-panel p-3 text-xs">
-              <div className="mb-1 flex items-center gap-1.5 font-medium text-ink">
-                <Icon name="sparkle" size={13} className="text-accent-ink" />
-                {project.plan.title}
-              </div>
-              <ul className="list-disc pl-4 text-muted">
-                {project.plan.core_points.map((point, i) => (
-                  <li key={i}>{point}</li>
-                ))}
-              </ul>
-              <div className="mt-2 space-y-1">
-                {project.plan.outline.map((section, i) => (
-                  <div key={i}>
-                    <span className="text-ink/80">{section.title}</span>
-                    <span className="text-muted"> — {section.goal}</span>
-                  </div>
-                ))}
-              </div>
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div className="flex shrink-0 rounded-lg border border-line bg-panel p-1" role="tablist" aria-label="左栏内容">
+              {(
+                [
+                  ["shots", "分镜"],
+                  ["assets", "素材"],
+                  ["plan", "策划"],
+                  ["publish", "发布"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarTab === value}
+                  onClick={() => setSidebarTab(value)}
+                  className={cn(
+                    "min-h-9 flex-1 rounded-md text-sm font-medium transition-colors",
+                    sidebarTab === value ? "bg-selected text-accent-ink" : "text-muted hover:bg-hover hover:text-ink",
+                  )}
+                >
+                  {label}
+                  {value === "assets" && assets && assets.length > 0 ? <span className="ml-1 font-mono text-xs text-muted">{assets.length}</span> : null}
+                </button>
+              ))}
             </div>
-          ) : null}
-          <div className="min-h-0 flex-1">
-            <ShotList
-              shots={shots}
-              selectedId={selectedShot?.id ?? null}
-              onSelect={(id) => {
-                setSelectedShotId(id);
-                setSelectedElementId(null);
-                setSceneIssues([]);
-              }}
-              onMove={moveShot}
-              onDelete={deleteShot}
-              onAdd={addShot}
-              disabled={!!busy}
-            />
+            <div className="min-h-0 flex-1">
+              {sidebarTab === "shots" ? (
+                <ShotList
+                  shots={shots}
+                  selectedId={selectedShot?.id ?? null}
+                  onSelect={(id) => {
+                    setSelectedShotId(id);
+                    setSelectedElementId(null);
+                    setSceneIssues([]);
+                  }}
+                  onMove={moveShot}
+                  onDelete={deleteShot}
+                  onAdd={addShot}
+                  disabled={!!busy}
+                />
+              ) : sidebarTab === "assets" ? (
+                <div className="flex min-h-0 flex-col gap-2">
+                <div className="flex gap-1.5">
+                  <Button size="sm" onClick={() => setComponentOpen(true)}>
+                    AI 生成组件
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const key = window.prompt("要分享的组件 key（如 feature_map）：");
+                      if (key) window.open(api.componentShareUrl(key.trim()), "_blank");
+                    }}
+                    title="导出组件分享包（JSON）：TSX 实现、两侧 props 与目录说明一并带走"
+                  >
+                    导出组件
+                  </Button>
+                  <Button size="sm" onClick={() => componentImportRef.current?.click()} title="导入组件分享包（应用到工作区，评审后提交）">
+                    导入组件
+                  </Button>
+                  <input
+                    ref={componentImportRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    aria-label="选择组件分享包文件"
+                    onChange={(event) => {
+                      void importComponentPackage(event.target.files?.[0]);
+                      event.target.value = "";
+                    }}
+                  />
+                </div>
+                <AssetsPanel
+                  assets={assets ?? []}
+                  loading={assets === null}
+                  uploads={uploads}
+                  coverUrl={project.cover_url}
+                  uploadError={uploadError}
+                  onUpload={(files) => void uploadAssets(files)}
+                  onInsert={insertAsset}
+                  onSetCover={(asset) => void setAssetCover(asset)}
+                  onDelete={(asset) => void deleteAsset(asset)}
+                  disabled={!!busy}
+                />
+                </div>
+              ) : sidebarTab === "publish" ? (
+                <PublishPanel project={project} onError={(message) => setError(String(message))} />
+              ) : (
+                <PlanSummary
+                  project={project}
+                  onEdit={() => setPlanOpen(true)}
+                  onSaveTemplate={async (name) => {
+                    const saved = await api.saveProjectTemplate(projectId, name);
+                    setNotice(`已存为自定义模板「${saved.label}」，新建项目时可以选用`);
+                  }}
+                />
+              )}
+            </div>
           </div>
         </aside>
 
         <section className="min-h-0">
           <ScenePlayer
             shot={selectedShot}
+            canvas={projectCanvas}
+            subtitleStyle={project?.subtitle_style ?? undefined}
+            music={project?.music}
+            projectDuration={project?.duration}
+            onOpenMusic={() => setMusicOpen(true)}
             selectedElementId={selectedElementId}
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
             onDragStartElement={setSelectedElementId}
             onDragElement={dragElement}
+            onResizeElement={resizeElement}
           />
         </section>
 
         <aside className="min-h-0">
           <Inspector
             shot={selectedShot}
+            assets={assets ?? []}
+            subtitleStyle={project?.subtitle_style ?? null}
+            onRenderShot={renderCurrentShot}
+            shotClip={shotClip}
+            onChangeSubtitleStyle={patchSubtitleStyle}
             selectedElementId={selectedElementId}
             sceneIssues={sceneIssues}
+            sceneIssuesBlocking={sceneIssuesBlocking}
             onSelectElement={setSelectedElementId}
             onPatchShot={patchShot}
             onApplyLayout={applyLayout}
             onChangeElementProps={changeElementProps}
             onDeleteElement={deleteElement}
+            onChangeElementOrder={reorderElement}
             onChangeAnimations={changeAnimations}
             onChangeSubtitles={changeSubtitles}
             onAiEdit={async (instruction) => run("AI 修改", () => aiEdit(instruction))}
@@ -643,8 +1236,26 @@ export function Workbench({ projectId }: { projectId: string }) {
               });
               return outcome;
             }}
-            onTTS={async (voice) => run("配音", () => ttsShot(voice))}
+            onTTS={async (options) => run("配音", () => ttsShot(options))}
+            onRenderMedia={async () => {
+              run("渲染片段", () => renderMedia());
+            }}
+            historyEntries={history.entries}
+            onJumpHistory={history.jumpTo}
+            onRestoreVersion={async (version) => {
+              // run 负责全局 busy 与错误提示；失败时由调用方展示具体原因。
+              let failure: unknown = null;
+              await run("恢复版本", async () => {
+                try {
+                  await restoreVersion(version);
+                } catch (err: unknown) {
+                  failure = err;
+                }
+              });
+              if (failure) throw failure;
+            }}
             busy={!!busy}
+            shotActions={shotActions}
           />
         </aside>
       </div>

@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { artColors, artForProject, artLabels, Artwork } from "./artwork";
 import { Icon } from "./icon";
 import { iconButton, quietButton } from "./ui";
-import { relativeTime } from "@/lib/utils";
+import { formatClock, relativeTime } from "@/lib/utils";
 import { cn } from "@/lib/utils";
+import { mediaUrl } from "@/lib/api";
 import type { Project } from "@/lib/types";
 
 interface ProjectCardProps {
@@ -13,9 +14,10 @@ interface ProjectCardProps {
   onOpen: (project: Project) => void;
   onRename: (project: Project) => void;
   onDelete: (project: Project) => void;
+  onDuplicate: (project: Project) => void;
 }
 
-export function ProjectCard({ project, onOpen, onRename, onDelete }: ProjectCardProps) {
+export function ProjectCard({ project, onOpen, onRename, onDelete, onDuplicate }: ProjectCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -35,6 +37,15 @@ export function ProjectCard({ project, onOpen, onRename, onDelete }: ProjectCard
       <button type="button" onClick={() => onOpen(project)} className="block w-full rounded-xl text-left">
         <div className="relative h-[123px] overflow-hidden rounded-t-[11px] border-b border-line">
           <Artwork art={art} />
+          {/* 有封面（导出后自动取成片首帧）时盖在装饰图上；没有封面就露出装饰图。 */}
+          {project.cover_url ? (
+            <div
+              className="absolute inset-0 bg-cover bg-center"
+              style={{ backgroundImage: `url(${JSON.stringify(mediaUrl(project.cover_url))})` }}
+              role="img"
+              aria-label={`${project.name} 的封面`}
+            />
+          ) : null}
           <span
             className="absolute top-2.5 left-2.5 rounded bg-[#121518] px-1.5 py-1 font-mono text-xs tracking-tight"
             style={{ color: artColors[art] }}
@@ -47,7 +58,18 @@ export function ProjectCard({ project, onOpen, onRename, onDelete }: ProjectCard
         </div>
         <div className="px-3.5 pt-3 pb-3.5">
           <h2 className="truncate pr-7 text-sm font-bold">{project.name}</h2>
-          <p className="mt-1 truncate text-xs text-muted">主题：{project.topic}</p>
+          <p className="mt-1 truncate text-xs text-muted">
+            主题：{project.topic}
+            {/* 基本信息：总时长与画幅比例（PRD §5.1）。 */}
+            {project.duration > 0 ? (
+              <>
+                <span className="mx-1.5 text-muted/50">·</span>
+                <span className="font-mono">{formatClock(project.duration)}</span>
+              </>
+            ) : null}
+            <span className="mx-1.5 text-muted/50">·</span>
+            <span className="font-mono">{project.aspect_ratio}</span>
+          </p>
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
             <span
               className={cn(
@@ -87,6 +109,16 @@ export function ProjectCard({ project, onOpen, onRename, onDelete }: ProjectCard
               }}
             >
               重命名
+            </button>
+            <button
+              type="button"
+              className={cn(quietButton, "w-full justify-start")}
+              onClick={() => {
+                setMenuOpen(false);
+                onDuplicate(project);
+              }}
+            >
+              复制项目
             </button>
             <button
               type="button"

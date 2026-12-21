@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { SUPPORTED_RATIOS } from "./brief";
 import { SETTINGS_KEY, applyTheme, isTheme, type Theme } from "./theme";
 
 export type { Theme };
@@ -13,6 +14,10 @@ export interface Settings {
   aspectRatio: string;
   targetDuration: string;
   safeArea: boolean;
+  /** 安全区参考线的预设（PRD §7.3）：平台内置或自定义（仅预览用，不进成片）。 */
+  safeAreaPreset: "douyin" | "wechat-channels" | "bilibili" | "custom";
+  /** 自定义预设的四条边比例（0~1）。 */
+  safeAreaCustom: { top: number; bottom: number; left: number; right: number };
   publishPlatform: string;
 }
 
@@ -23,6 +28,8 @@ export const DEFAULT_SETTINGS: Settings = {
   aspectRatio: "9:16",
   targetDuration: "60",
   safeArea: false,
+  safeAreaPreset: "douyin",
+  safeAreaCustom: { top: 0.12, bottom: 0.855, left: 0.05, right: 0.05 },
   publishPlatform: "auto",
 };
 
@@ -30,11 +37,8 @@ export const PROVIDERS = [{ value: "openai", label: "OpenAI" }];
 export const MODELS: Record<string, { value: string; label: string }[]> = {
   openai: [{ value: "gpt-4.1", label: "GPT-4.1" }],
 };
-export const ASPECT_RATIOS = [
-  { value: "9:16", label: "9:16 · 竖屏" },
-  { value: "16:9", label: "16:9 · 横屏" },
-  { value: "1:1", label: "1:1 · 方形" },
-];
+/** 可选的默认视频比例就是渲染管线支持的输出比例（竖屏 / 横屏），不另存一份。 */
+export const ASPECT_RATIOS = SUPPORTED_RATIOS.map((ratio) => ({ value: ratio.value, label: `${ratio.value} · ${ratio.size}` }));
 export const TARGET_DURATIONS = ["30", "60", "90", "120"].map((value) => ({ value, label: `${value} 秒` }));
 export const PUBLISH_PLATFORMS = [
   { value: "auto", label: "按比例推荐" },

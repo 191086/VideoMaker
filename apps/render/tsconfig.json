@@ -10,6 +10,8 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "isolatedModules": true,
+    // animation 包的被测试纯模块（motion.ts）用带 .ts 扩展名的相对导入（node:test 直载需要）。
+    "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
   },
   "include": ["src"],
