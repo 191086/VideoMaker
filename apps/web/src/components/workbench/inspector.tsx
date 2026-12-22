@@ -1558,7 +1558,8 @@ function SubtitleStyleFields({ style, onChange }: { style: SubtitleStyleData; on
         </button>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        {/* 位置说明走 title 悬停：行内 hint 在半列宽里必折行，会把本列控件压低、与右列基线错位。 */}
+        {/* 位置说明放控件下方的小字（title 同步保留）：行内 hint 在半列宽里必折行会把控件压低错位，
+            纯 title 对触屏 / 键盘用户不可见。 */}
         <Field label="位置">
           <Select
             value={style.position ?? "bottom"}
@@ -1568,6 +1569,7 @@ function SubtitleStyleFields({ style, onChange }: { style: SubtitleStyleData; on
             <option value="bottom">底部（默认）</option>
             <option value="top">顶部</option>
           </Select>
+          <span className="mt-1 block text-[11px] leading-4 text-muted/70">顶部贴安全区，适合无标题画面</span>
         </Field>
         <Field label="字体">
           <Select value={style.font ?? "sans"} onChange={(e) => onChange({ font: e.target.value === "serif" ? "serif" : undefined })}>
