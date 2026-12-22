@@ -338,6 +338,9 @@ async def create_project(db, data: ProjectCreate) -> Project:
         source_content=content,
         template_key=data.template_key,
         narrative_pattern=data.narrative_pattern,
+        # 创建时就写入真实导演来源：前端徽章在首次生成前如实显示（列默认值是 "mock"，
+        # 不写的话真实 LLM 环境下的新项目会一直顶着「Mock 导演」直到第一次生成）。
+        llm_provider=Director(get_llm()).provider,
     )
     if data.brief is not None:
         # 创作要求是主题与受众的来源：建项目时单独填的受众并入进去，
