@@ -88,14 +88,23 @@ function assetCoverUrl(asset: Asset): string {
   return asset.thumb_url ?? `/api/media/${mediaKeyOf(asset.src)}`;
 }
 
-/** 导出进度的统一口径：后端会发「渲染分镜 3/5：标题」与「渲染分镜 3/5 完成」两种格式，这里把分隔符与措辞固定成一种。 */
+/**
+ * 导出进度标签：后端两种口径语义不同——
+ * 「渲染分镜 n/m：标题」出自逐镜准备阶段（配音 / payload / 缓存检查，n 是正在准备的 1-based 序号），
+ * 「渲染分镜 n/m 完成」出自并行渲染阶段（n 是已渲染完的片段数，只数缓存未命中的）。
+ * 前端按相位显示为「准备分镜 n/m · 标题」与「渲染分镜 n/m 完成」：两个阶段各有前缀，
+ * 数字各自单调，不会出现 5/5 之后又回到 1/5 的假回退。
+ */
 function renderStepLabel(step: string | null): string {
   if (!step) return "";
-  const match = step.match(/^渲染分镜\s*(\d+\s*\/\s*\d+)(?:\s*[:：]\s*(.*))?$/);
-  if (!match) return step;
-  const [, range, rest = ""] = match;
-  const title = rest.trim();
-  return title ? `渲染分镜 ${range} · ${title}` : `渲染分镜 ${range} 完成`;
+  const done = step.match(/^渲染分镜\s*(\d+\s*\/\s*\d+)\s*完成$/);
+  if (done) return `渲染分镜 ${done[1]} 完成`;
+  const preparing = step.match(/^渲染分镜\s*(\d+)\s*\/\s*(\d+)(?:\s*[:：]\s*(.*))?$/);
+  if (preparing) {
+    const title = (preparing[3] ?? "").trim();
+    return title ? `准备分镜 ${preparing[1]}/${preparing[2]} · ${title}` : `准备分镜 ${preparing[1]}/${preparing[2]}`;
+  }
+  return step;
 }
 
 /** 分镜的全量可编辑字段。navigation 是这次保存来自撤销 / 重做 / 跳转时的说明；普通编辑显式不带，会覆盖防抖窗口里残留的那条。 */
@@ -137,8 +146,9 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // 中性提示（如「已另存为模板」）：与错误分开，避免成功的消息顶着红色。
-  const [notice, setNotice] = useState<string | null>(null);
+  // 中性提示（如「已另存为模板」）与部分成功的警示提示共用一个槽位：与错误分开，tone 决定配色。
+  const [notice, setNoticeState] = useState<{ text: string; tone: "success" | "warning" } | null>(null);
+  const setNotice = useCallback((text: string, tone: "success" | "warning" = "success") => setNoticeState({ text, tone }), []);
   const [componentOpen, setComponentOpen] = useState(false);
   const componentImportRef = useRef<HTMLInputElement>(null);
   const importComponentPackage = async (file: File | undefined) => {
@@ -150,6 +160,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         result.audit_pass
           ? `组件 ${result.key} 已导入并通过契约检查（工作区未提交，评审后随仓库提交）`
           : `组件 ${result.key} 导入后未通过契约检查：${result.audit ?? ""}`,
+        result.audit_pass ? "success" : "warning",
       );
     } catch (err) {
       setError(describeError(err));
@@ -806,12 +817,19 @@ export function Workbench({ projectId }: { projectId: string }) {
         // 批量配音可能部分成功（例如第 1 镜成功、第 2 镜超时失败）：
         // 先刷新拿到已完成的部分，让镜头卡片的「已配音」标记如实反映，再抛错提示。
         try {
+          const before = shotsRef.current.filter((shot) => shot.has_audio).length;
           const detail = await api.getProject(projectId);
           setProject((prev) => (prev ? { ...prev, ...detail } : detail));
           history.replace(detail.shots);
           markSynced(detail.shots);
-          const voiced = detail.shots.filter((shot) => shot.has_audio).length;
-          if (voiced > 0) setNotice(`本次已配好 ${voiced}/${detail.shots.length} 镜；失败的镜头可再点「AI 配音」续跑（已完成的走缓存）。`);
+          const after = detail.shots.filter((shot) => shot.has_audio).length;
+          const fresh = after - before;
+          setNotice(
+            fresh > 0
+              ? `配音中断：本次新配好 ${fresh} 镜，当前共 ${after}/${detail.shots.length} 镜有配音；可再点「AI 配音」续跑（已完成的走缓存）。`
+              : `配音失败，本次没有新配音。当前共 ${after}/${detail.shots.length} 镜有配音。`,
+            "warning",
+          );
         } catch {
           // 刷新失败就只报原错误，不叠加第二个错误。
         }
@@ -1081,9 +1099,9 @@ export function Workbench({ projectId }: { projectId: string }) {
       ) : null}
       {notice ? (
         <div className="px-4 pt-3 sm:px-7 xl:px-9">
-          <div className="rounded-lg border border-success/40 bg-success-panel px-3 py-2 text-sm text-success">
-            <span>{notice}</span>
-            <button type="button" className="ml-3 text-xs underline" onClick={() => setNotice(null)}>
+          <div className={cn("rounded-lg border px-3 py-2 text-sm", notice.tone === "warning" ? "border-warning/40 bg-warning-panel text-warning" : "border-success/40 bg-success-panel text-success")}>
+            <span>{notice.text}</span>
+            <button type="button" className="ml-3 text-xs underline" onClick={() => setNoticeState(null)}>
               知道了
             </button>
           </div>
