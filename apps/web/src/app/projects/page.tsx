@@ -1,8 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, ApiError } from "@/lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, describeError, friendlyMessage } from "@/lib/api";
 import type { Project, ProjectStatus } from "@/lib/types";
 import { Icon } from "@/components/icon";
 import { ProjectCard } from "@/components/project-card";
@@ -11,16 +11,6 @@ import { Shell, SidebarMenuButton } from "@/components/shell";
 import { Alert, Button, Select, Spinner, STATUS_LABELS } from "@/components/ui";
 
 const STATUS_OPTIONS: (ProjectStatus | "全部状态")[] = ["全部状态", "draft", "planned", "scripted", "storyboarded", "exported"];
-
-/** 是否 macOS（快捷键徽章用）：客户端恒定值，服务端快照恒 false，水合后自动纠正，不会闪错。 */
-const subscribeNoop = () => () => {};
-function useIsMac() {
-  return useSyncExternalStore(
-    subscribeNoop,
-    () => typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent),
-    () => false,
-  );
-}
 
 export default function AllProjectsPage() {
   const router = useRouter();
@@ -41,7 +31,7 @@ export default function AllProjectsPage() {
       const result = await api.importSharePackage(file);
       router.push(`/projects/${result.project_id}`);
     } catch (err) {
-      setImportError(err instanceof ApiError ? err.message : String(err));
+      setImportError(friendlyMessage(describeError(err)).message);
     } finally {
       setImporting(false);
     }
@@ -49,7 +39,6 @@ export default function AllProjectsPage() {
   const [dialog, setDialog] = useState<{ type: "new" } | { type: "rename" | "delete"; project: Project } | null>(null);
   const [toast, setToast] = useState("");
   const search = useRef<HTMLInputElement>(null);
-  const isMac = useIsMac();
 
   const load = useCallback(
     () =>
@@ -59,7 +48,7 @@ export default function AllProjectsPage() {
           setProjects(data);
           setError(null);
         })
-        .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err))),
+        .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message)),
     [],
   );
 
@@ -111,7 +100,11 @@ export default function AllProjectsPage() {
               onChange={(e) => setQuery(e.target.value)}
               className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
             />
-            <kbd className="hidden shrink-0 rounded border border-line px-1.5 py-0.5 font-sans text-xs text-muted sm:block">{isMac ? "⌘K" : "Ctrl K"}</kbd>
+            <kbd className="kbd-shortcut hidden shrink-0 rounded border border-line px-1.5 py-0.5 font-sans text-xs text-muted sm:block">
+              {/* 平台由 THEME_BOOT 在水合前写到 html[data-platform]，首帧即为正确键位（CSS 见 globals.css）。 */}
+              <span className="kbd-mac">⌘K</span>
+              <span className="kbd-other">Ctrl K</span>
+            </kbd>
           </label>
         </div>
       </header>
@@ -193,7 +186,7 @@ export default function AllProjectsPage() {
                         setToast(`已复制「${p.name}」`);
                         load();
                       })
-                      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err)));
+                      .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message));
                   }}
                 />
               ))}

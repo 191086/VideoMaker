@@ -85,3 +85,14 @@
     }
   }
 }
+
+/* 平台差异的快捷键徽章：THEME_BOOT 在水合前写 html[data-platform]，首帧就显示正确的键位、不闪。 */
+.kbd-shortcut .kbd-mac {
+  display: none;
+}
+html[data-platform="mac"] .kbd-shortcut .kbd-mac {
+  display: inline;
+}
+html[data-platform="mac"] .kbd-shortcut .kbd-other {
+  display: none;
+}
