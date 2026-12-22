@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { Project, ProjectStatus } from "@/lib/types";
 import { Icon } from "@/components/icon";
@@ -11,6 +11,16 @@ import { Shell, SidebarMenuButton } from "@/components/shell";
 import { Alert, Button, Select, Spinner, STATUS_LABELS } from "@/components/ui";
 
 const STATUS_OPTIONS: (ProjectStatus | "全部状态")[] = ["全部状态", "draft", "planned", "scripted", "storyboarded", "exported"];
+
+/** 是否 macOS（快捷键徽章用）：客户端恒定值，服务端快照恒 false，水合后自动纠正，不会闪错。 */
+const subscribeNoop = () => () => {};
+function useIsMac() {
+  return useSyncExternalStore(
+    subscribeNoop,
+    () => typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent),
+    () => false,
+  );
+}
 
 export default function AllProjectsPage() {
   const router = useRouter();
@@ -39,6 +49,7 @@ export default function AllProjectsPage() {
   const [dialog, setDialog] = useState<{ type: "new" } | { type: "rename" | "delete"; project: Project } | null>(null);
   const [toast, setToast] = useState("");
   const search = useRef<HTMLInputElement>(null);
+  const isMac = useIsMac();
 
   const load = useCallback(
     () =>
@@ -100,7 +111,7 @@ export default function AllProjectsPage() {
               onChange={(e) => setQuery(e.target.value)}
               className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
             />
-            <kbd className="hidden shrink-0 rounded border border-line px-1.5 py-0.5 font-sans text-xs text-muted sm:block">Ctrl K</kbd>
+            <kbd className="hidden shrink-0 rounded border border-line px-1.5 py-0.5 font-sans text-xs text-muted sm:block">{isMac ? "⌘K" : "Ctrl K"}</kbd>
           </label>
         </div>
       </header>

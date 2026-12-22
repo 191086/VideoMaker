@@ -337,16 +337,19 @@ function OutlineList({ items, disabled, onChange }: { items: PlanOutlineItem[]; 
         <div key={index} className="flex items-center gap-2">
           <span className="w-5 shrink-0 text-right font-mono text-xs text-muted">{index + 1}</span>
           <Input
-            className="w-40 shrink-0"
+            className="w-40 shrink-0 truncate"
             value={item.title}
             aria-label={`第 ${index + 1} 段标题`}
             placeholder="这一段的标题"
+            title={item.title}
             onChange={(event) => update(index, { title: event.target.value })}
           />
           <Input
+            className="truncate"
             value={item.goal}
             aria-label={`第 ${index + 1} 段目标`}
             placeholder="这一段要让观众明白什么"
+            title={item.goal}
             onChange={(event) => update(index, { goal: event.target.value })}
           />
           <button type="button" className={iconButton} aria-label={`删除第 ${index + 1} 段`} onClick={() => onChange(items.filter((_, i) => i !== index))}>

@@ -477,8 +477,13 @@ export function RenameProjectDialog({ project, close, onRenamed }: { project: Pr
           <Alert>{error}</Alert>
         </div> : null}
         <Field label="项目名称">
-          <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus maxLength={80} />
+          <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus maxLength={80} aria-invalid={!name.trim() || undefined} />
         </Field>
+        {!name.trim() ? (
+          <p className="mt-2 text-xs text-warning" role="alert">
+            名称不能为空：填一个名字才能保存。
+          </p>
+        ) : null}
         <Button variant="primary" type="submit" className="mt-4" loading={saving} disabled={!name.trim()}>
           保存名称
         </Button>

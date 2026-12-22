@@ -26,6 +26,8 @@ export function StringListEditor({ label, items, placeholder, addLabel, maxItems
             value={item}
             aria-label={`${label} ${index + 1}`}
             placeholder={placeholder}
+            title={item}
+            className="truncate"
             onChange={(event) => onChange(items.map((current, i) => (i === index ? event.target.value : current)))}
           />
           <button type="button" className={iconButton} aria-label={`删除第 ${index + 1} 条`} onClick={() => onChange(items.filter((_, i) => i !== index))}>
