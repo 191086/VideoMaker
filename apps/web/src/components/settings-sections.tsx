@@ -73,7 +73,7 @@ export function ModelSection() {
           ))}
         </Select>
       </SettingsRow>
-      <SettingsRow title="默认模型" description="仅预填新建项目界面的展示配置；实际使用的模型由服务端统一配置（本区选择不会改变后端行为）。">
+      <SettingsRow title="默认模型" description="原型展示配置：目前暂未被创作流程读取，仅作记录；实际使用的模型由服务端统一配置。">
         <Select aria-label="默认模型" value={settings.model} onChange={(e) => setSetting("model", e.target.value)}>
           {models.map((option) => (
             <option key={option.value} value={option.value}>

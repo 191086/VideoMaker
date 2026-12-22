@@ -130,7 +130,7 @@ export function AssetsPanel({
         <span className="text-base font-bold">
           素材 <span className="text-muted">{assets.length}</span>
         </span>
-        <button type="button" className={cn("rounded-lg px-2 py-1.5 text-xs font-medium text-accent-ink hover:bg-selected", disabled && "opacity-40")} onClick={() => inputRef.current?.click()} disabled={disabled} title={disabled ? "AI 生成期间暂停上传，等当前任务完成后再传" : undefined}>
+        <button type="button" className={cn("rounded-lg px-2 py-1.5 text-xs font-medium text-accent-ink hover:bg-selected", disabled && "opacity-40")} onClick={() => inputRef.current?.click()} disabled={disabled} title={disabled ? "任务进行期间暂停上传（生成、配音、导出等），等当前任务完成后再试" : undefined}>
           <Icon name="upload" size={14} className="mr-1 inline" />
           上传
         </button>
@@ -154,7 +154,7 @@ export function AssetsPanel({
           type="button"
           onClick={() => inputRef.current?.click()}
           disabled={disabled}
-          title={disabled ? "AI 生成期间暂停上传，等当前任务完成后再传" : undefined}
+          title={disabled ? "任务进行期间暂停上传（生成、配音、导出等），等当前任务完成后再试" : undefined}
           onDragEnter={onDragEnter}
           onDragOver={(event) => event.preventDefault()}
           onDragLeave={onDragLeave}
