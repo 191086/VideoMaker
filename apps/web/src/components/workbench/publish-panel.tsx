@@ -79,7 +79,7 @@ export function PublishPanel({
     try {
       const saved = await api.setCover(project.id, { time: Number(coverTime) || 0, title: coverTitle.trim() || undefined });
       setPrevCopy(saved.publish_copy);
-      // 原位合入新封面（cover_url 指向内容哈希文件名，不会命中旧图缓存）；整页刷新会把左栏页签重置回「分镜」。
+      // 原位合入新封面（cover_url 指向服务端新生成的文件，重新生成不会命中旧图缓存）；整页刷新会把左栏页签重置回「分镜」。
       onProject(saved);
     } catch (error) {
       onError(describeError(error));
