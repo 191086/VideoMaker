@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api, describeError, friendlyMessage } from "@/lib/api";
 import type { Project } from "@/lib/types";
 import { Artwork } from "@/components/artwork";
 import { Icon } from "@/components/icon";
@@ -29,7 +29,7 @@ export default function Dashboard() {
           setProjects(data);
           setError(null);
         })
-        .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err))),
+        .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message)),
     [],
   );
 
@@ -137,7 +137,7 @@ export default function Dashboard() {
                         setToast(`已复制「${p.name}」`);
                         load();
                       })
-                      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err)));
+                      .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message));
                   }}
                 />
               ))}

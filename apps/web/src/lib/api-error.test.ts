@@ -77,6 +77,13 @@ test("friendlyMessage 把底层异常换成一句话说明，原文进 detail", 
   assert.equal(tts.message, "配音服务暂时不可用（超时或网络中断），请稍后重试。");
   // 断网走 networkError 的「无法连接后端」。
   assert.equal(friendlyMessage(describeError(networkError("http://x", "Failed to fetch"))).message, "网络连接失败，请检查网络或后端服务是否在运行。");
+  // 限流按状态码判断：传 error 对象才认 429。
+  const limited = parseApiError(429, "Too Many Requests", { detail: "上游限流" });
+  assert.equal(friendlyMessage(limited).message, "AI 服务限流中，请稍等片刻再重试。");
+  // 业务文本里恰好含数字 429：不是状态码来源，不误判。
+  const looksLike429 = friendlyMessage("删除失败：素材仍被 429 个分镜引用");
+  assert.equal(looksLike429.message, "删除失败：素材仍被 429 个分镜引用");
+  assert.equal(looksLike429.detail, "");
   // 业务错误（无可识别特征）原样返回，detail 为空。
   const plain = friendlyMessage("请先选择一个分镜");
   assert.equal(plain.message, "请先选择一个分镜");

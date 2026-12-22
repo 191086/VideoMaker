@@ -85,16 +85,18 @@ const FRIENDLY_PATTERNS: [RegExp, string][] = [
   [/RemoteProtocolError|peer closed|incomplete chunked|ECONNRESET|ECONNREFUSED/i, "AI 服务连接中断，请稍后重试。"],
   [/timed?\s*out|TimeoutError|超时/i, "请求超时，请稍后重试。"],
   [/Failed to fetch|NetworkError|Load failed|无法连接后端/i, "网络连接失败，请检查网络或后端服务是否在运行。"],
-  [/429|Too Many Requests|限流/i, "AI 服务限流中，请稍等片刻再重试。"],
+  [/Too Many Requests|限流/i, "AI 服务限流中，请稍等片刻再重试。"],
 ];
 
 /**
- * 面向用户的错误文案：把 describeError 的结果里含底层异常细节（英文堆栈、协议名）的部分
- * 换成一句话的中文说明。返回 detail 是原始全文，给 title / 展开详情用；未命中特征时原样返回。
- * 纯函数（只吃字符串）：调用方一般传 describeError(error) 的结果。
+ * 面向用户的错误文案：把含底层异常细节（英文堆栈、协议名）的部分换成一句话的中文说明。
+ * 返回 detail 是原始全文，给 title / 展开详情用；未命中特征时原样返回。
+ * 入参可以传 error 对象（限流按状态码 429 判断，不靠文本里恰好出现数字）或已 descried 的字符串。
  */
-export function friendlyMessage(text: string): { message: string; detail: string } {
-  const trimmed = text.trim();
-  const hit = FRIENDLY_PATTERNS.find(([pattern]) => pattern.test(trimmed));
-  return hit ? { message: hit[1], detail: trimmed } : { message: trimmed, detail: "" };
+export function friendlyMessage(error: unknown): { message: string; detail: string } {
+  const text = (typeof error === "string" ? error : describeError(error)).trim();
+  const byStatus = error instanceof ApiError && error.status === 429;
+  const hit = byStatus ? "AI 服务限流中，请稍等片刻再重试。" : FRIENDLY_PATTERNS.find(([pattern]) => pattern.test(text))?.[1];
+  if (!hit) return { message: text, detail: "" };
+  return { message: hit, detail: text };
 }
