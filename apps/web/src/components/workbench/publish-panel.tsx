@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { api, describeError, type PublishSpecResult } from "@/lib/api";
+import { api, describeError, mediaUrl, type PublishSpecResult } from "@/lib/api";
 import type { Project } from "@/lib/types";
 import { Alert, Button, Field, Input, Select, Textarea } from "../ui";
 
@@ -9,7 +9,16 @@ import { Alert, Button, Field, Input, Select, Textarea } from "../ui";
  * 发布辅助（PRD §5.8.5）：从成片任意一帧做封面（可叠加标题）、AI 生成发布文案
  * （可编辑、一键复制、极限词提醒）与目标平台发布规格检查。系统不执行自动发布。
  */
-export function PublishPanel({ project, onError }: { project: Project; onError: (message: string) => void }) {
+export function PublishPanel({
+  project,
+  onProject,
+  onError,
+}: {
+  project: Project;
+  /** 封面 / 文案保存成功后把服务端返回的项目合回宿主状态（避免整页刷新把页签重置掉）。 */
+  onProject: (project: Project) => void;
+  onError: (message: string) => void;
+}) {
   const [coverTime, setCoverTime] = useState("0");
   const [coverTitle, setCoverTitle] = useState("");
   const [busyCover, setBusyCover] = useState(false);
@@ -70,8 +79,8 @@ export function PublishPanel({ project, onError }: { project: Project; onError: 
     try {
       const saved = await api.setCover(project.id, { time: Number(coverTime) || 0, title: coverTitle.trim() || undefined });
       setPrevCopy(saved.publish_copy);
-      // 触发封面刷新（cover_url 是相对路径 + 时间戳打破缓存）。
-      window.location.reload();
+      // 原位合入新封面（cover_url 指向内容哈希文件名，不会命中旧图缓存）；整页刷新会把左栏页签重置回「分镜」。
+      onProject(saved);
     } catch (error) {
       onError(describeError(error));
     } finally {
@@ -102,7 +111,7 @@ export function PublishPanel({ project, onError }: { project: Project; onError: 
         <div className="font-medium text-ink">封面</div>
         {project.cover_url ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={`${project.cover_url}`} alt="项目封面" className="h-40 rounded-lg border border-line object-cover" />
+          <img src={mediaUrl(project.cover_url)} alt="项目封面" className="h-40 rounded-lg border border-line object-cover" />
         ) : (
           <p className="text-xs text-muted">还没有封面。导出成功后会自动取首帧；也可以从成片任意一帧生成。</p>
         )}

@@ -199,7 +199,8 @@ export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElemen
                       start={animation.start}
                       end={animation.end}
                       duration={duration}
-                      label={`${animation.target} · ${ANIMATION_LABELS[animation.type] ?? animation.type}`}
+                      // 类型放前面：块窄被截断时先看到动画类型，而不是元素名开头的单字母。
+                      label={`${ANIMATION_LABELS[animation.type] ?? animation.type} · ${animation.target}`}
                       title={`${animation.target}${typeOf(animation.target) ? `（${typeOf(animation.target)}）` : ""} · ${ANIMATION_LABELS[animation.type] ?? animation.type}：${animation.start} ~ ${animation.end} 秒`}
                       className={selected ? "border-accent bg-accent text-background" : "border-accent/50 bg-accent/20 text-ink"}
                       onClick={() => onSelectElement(animation.target)}
@@ -233,12 +234,20 @@ export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElemen
                 type="button"
                 className="h-full w-full"
                 onClick={onOpenMusic}
+                // 容器的 onPointerDown 会擦洗并捕获指针：不拦住的话 click 会派发给容器，弹窗打不开（与动画条同理）。
+                onPointerDown={(event) => event.stopPropagation()}
                 title="点击编辑背景音乐"
               >
                 <Bar start={0} end={projectDuration || duration} duration={projectDuration || duration} label={`背景音乐（音量 ${(music.volume * 100).toFixed(0)}%）`} title="背景音乐：点击编辑" className="border-accent/50 bg-selected text-accent-ink" />
               </button>
             ) : (
-              <button type="button" className="h-full w-full" onClick={onOpenMusic} title="点击设置背景音乐">
+              <button
+                type="button"
+                className="h-full w-full"
+                onClick={onOpenMusic}
+                onPointerDown={(event) => event.stopPropagation()}
+                title="点击设置背景音乐"
+              >
                 <Empty>{onOpenMusic ? "暂无背景音乐，点击设置" : "暂无背景音乐"}</Empty>
               </button>
             )}

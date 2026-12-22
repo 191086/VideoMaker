@@ -69,7 +69,7 @@ export interface TTSOptions {
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export { ApiError, describeError } from "./api-error";
-export { assetUsagesOf, reviewIssuesOf } from "./api-error";
+export { assetUsagesOf, friendlyMessage, reviewIssuesOf } from "./api-error";
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;

@@ -44,14 +44,17 @@ interface AssetsPanelProps {
   onUpload: (files: File[]) => void;
   onInsert: (asset: Asset) => void;
   onSetCover: (asset: Asset) => void;
+  /** 音频素材设为背景音乐：打开配乐弹窗并预选这个素材。 */
+  onSetMusic: (asset: Asset) => void;
   onDelete: (asset: Asset) => void;
   /** 上传过程中服务端拒绝或网络失败的原因（宿主给出）。 */
   uploadError: string | null;
+  /** AI 生成等长任务进行中：上传入口停用（服务端要保证项目状态一致）。 */
   disabled?: boolean;
 }
 
 /**
- * 工作台左栏的素材面板（PRD §5 素材库）：拖拽或选择文件上传、按类型筛选、插入画布 / 设为封面 / 删除。
+ * 工作台左栏的素材面板（PRD §5 素材库）：拖拽或选择文件上传、按类型筛选、插入画布 / 设为封面 / 设为背景音乐 / 删除。
  * 上传、插入、删除的实际动作由宿主执行（要写进操作历史、刷新项目封面）；这里只管选择与展示。
  */
 export function AssetsPanel({
@@ -62,6 +65,7 @@ export function AssetsPanel({
   onUpload,
   onInsert,
   onSetCover,
+  onSetMusic,
   onDelete,
   uploadError,
   disabled,
@@ -126,7 +130,7 @@ export function AssetsPanel({
         <span className="text-base font-bold">
           素材 <span className="text-muted">{assets.length}</span>
         </span>
-        <button type="button" className={cn("rounded-lg px-2 py-1.5 text-xs font-medium text-accent-ink hover:bg-selected", disabled && "opacity-40")} onClick={() => inputRef.current?.click()} disabled={disabled}>
+        <button type="button" className={cn("rounded-lg px-2 py-1.5 text-xs font-medium text-accent-ink hover:bg-selected", disabled && "opacity-40")} onClick={() => inputRef.current?.click()} disabled={disabled} title={disabled ? "AI 生成期间暂停上传，等当前任务完成后再传" : undefined}>
           <Icon name="upload" size={14} className="mr-1 inline" />
           上传
         </button>
@@ -150,6 +154,7 @@ export function AssetsPanel({
           type="button"
           onClick={() => inputRef.current?.click()}
           disabled={disabled}
+          title={disabled ? "AI 生成期间暂停上传，等当前任务完成后再传" : undefined}
           onDragEnter={onDragEnter}
           onDragOver={(event) => event.preventDefault()}
           onDragLeave={onDragLeave}
@@ -255,7 +260,15 @@ export function AssetsPanel({
                           插入画布
                         </button>
                       ) : (
-                        <span className="px-1.5 py-1 text-[11px] text-muted/70">背景音乐素材</span>
+                        <button
+                          type="button"
+                          className={cn(smallAction, "text-accent-ink hover:bg-selected hover:text-accent-ink")}
+                          disabled={disabled}
+                          onClick={() => onSetMusic(asset)}
+                          title="打开背景音乐设置并预选这条音频"
+                        >
+                          设为背景音乐
+                        </button>
                       )}
                       {asset.kind === "image" && !isCover ? (
                         <button type="button" className={smallAction} disabled={disabled} onClick={() => onSetCover(asset)}>

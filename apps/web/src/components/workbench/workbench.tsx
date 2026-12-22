@@ -26,7 +26,7 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, assetUsagesOf, describeError, reviewIssuesOf, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, describeError, friendlyMessage, reviewIssuesOf, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
 import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
@@ -86,6 +86,16 @@ function labelForPatch(patch: ShotPatch): string {
 /** 图片素材当封面时用的地址：缩略图优先，没有缩略图就是原图。 */
 function assetCoverUrl(asset: Asset): string {
   return asset.thumb_url ?? `/api/media/${mediaKeyOf(asset.src)}`;
+}
+
+/** 导出进度的统一口径：后端会发「渲染分镜 3/5：标题」与「渲染分镜 3/5 完成」两种格式，这里把分隔符与措辞固定成一种。 */
+function renderStepLabel(step: string | null): string {
+  if (!step) return "";
+  const match = step.match(/^渲染分镜\s*(\d+\s*\/\s*\d+)(?:\s*[:：]\s*(.*))?$/);
+  if (!match) return step;
+  const [, range, rest = ""] = match;
+  const title = rest.trim();
+  return title ? `渲染分镜 ${range} · ${title}` : `渲染分镜 ${range} 完成`;
 }
 
 /** 分镜的全量可编辑字段。navigation 是这次保存来自撤销 / 重做 / 跳转时的说明；普通编辑显式不带，会覆盖防抖窗口里残留的那条。 */
@@ -703,8 +713,9 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 样式编辑器的每次改动只带被改的字段，这里排队合并到项目上已保存的值：
   // 连续快速改多个字段时，每个请求都基于服务器最新值，不会互相覆盖（patch 为空对象 = 整体恢复默认）。
   const subtitleStyleRef = useRef<SubtitleStyleData>({});
-  // 背景音乐设置弹窗（PRD §5.7.3）：时间轴音乐轨点击打开。
+  // 背景音乐设置弹窗（PRD §5.7.3）：时间轴音乐轨点击打开；素材页签「设为背景音乐」会带上预选的素材。
   const [musicOpen, setMusicOpen] = useState(false);
+  const [musicPreselect, setMusicPreselect] = useState<string | null>(null);
   // 导出前检查（PRD §5.8.4）：点导出先跑检查，有问题弹窗列出来再决定。
   const [checkState, setCheckState] = useState<{ issues: ExportCheckIssue[]; errors: number } | null>(null);
   // 技术内容审核（PRD §5.2.5）：生成分镜被 error 级问题阻塞时弹出分级清单，确认忽略才放行。
@@ -786,10 +797,26 @@ export function Workbench({ projectId }: { projectId: string }) {
 
   const generateTTS = () =>
     run("AI 配音", async () => {
-      const detail = await api.generateTTS(projectId);
-      setProject((prev) => (prev ? { ...prev, ...detail } : detail));
-      history.replace(detail.shots);
-      markSynced(detail.shots);
+      try {
+        const detail = await api.generateTTS(projectId);
+        setProject((prev) => (prev ? { ...prev, ...detail } : detail));
+        history.replace(detail.shots);
+        markSynced(detail.shots);
+      } catch (error) {
+        // 批量配音可能部分成功（例如第 1 镜成功、第 2 镜超时失败）：
+        // 先刷新拿到已完成的部分，让镜头卡片的「已配音」标记如实反映，再抛错提示。
+        try {
+          const detail = await api.getProject(projectId);
+          setProject((prev) => (prev ? { ...prev, ...detail } : detail));
+          history.replace(detail.shots);
+          markSynced(detail.shots);
+          const voiced = detail.shots.filter((shot) => shot.has_audio).length;
+          if (voiced > 0) setNotice(`本次已配好 ${voiced}/${detail.shots.length} 镜；失败的镜头可再点「AI 配音」续跑（已完成的走缓存）。`);
+        } catch {
+          // 刷新失败就只报原错误，不叠加第二个错误。
+        }
+        throw error;
+      }
     });
 
   const exportVideo = () =>
@@ -810,10 +837,14 @@ export function Workbench({ projectId }: { projectId: string }) {
     });
 
   if (loadError) {
+    // 与页面内错误横幅同一套友好文案：底层异常换成一句话说明，原文进 title。
+    const shown = friendlyMessage(loadError);
     return (
       <Shell>
         <main className="mx-auto max-w-3xl px-6 py-10">
-          <Alert>{loadError}</Alert>
+          <Alert>
+            <span title={shown.detail || undefined}>{shown.message}</span>
+          </Alert>
           <Link href="/" className="mt-4 inline-flex items-center gap-2 text-sm text-accent-ink hover:underline">
             <Icon name="back" size={16} /> 返回工作台
           </Link>
@@ -862,7 +893,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         </div>
         <Badge status={project.status} className="ml-1" />
         <span className="rounded bg-hover px-1.5 py-0.5 text-[11px] text-muted">
-          {project.llm_provider === "mock" ? "Mock 导演" : "AI 导演"}
+          {project.llm_provider === "mock" ? "Mock 导演" : project.llm_provider ? "AI 导演" : "导演"}
         </span>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {saveState === "saving" ? <span className="text-xs text-muted">保存中…</span> : null}
@@ -967,7 +998,11 @@ export function Workbench({ projectId }: { projectId: string }) {
           project={project}
           assets={assets}
           busy={Boolean(busy)}
-          close={() => setMusicOpen(false)}
+          initialKey={musicPreselect}
+          close={() => {
+            setMusicOpen(false);
+            setMusicPreselect(null);
+          }}
           onSaved={mergeProject}
           onSaveError={(message) => setError(String(message))}
         />
@@ -1029,7 +1064,18 @@ export function Workbench({ projectId }: { projectId: string }) {
       {error ? (
         <div className="px-4 pt-3 sm:px-7 xl:px-9">
           <Alert>
-            <pre className="whitespace-pre-wrap font-sans">{error}</pre>
+            {(() => {
+              // 底层异常（英文堆栈、协议名）换成一句话说明，原文放 title 悬停可查。
+              const shown = friendlyMessage(error);
+              return (
+                <pre className="whitespace-pre-wrap font-sans" title={shown.detail || undefined}>
+                  {shown.message}
+                  {shown.detail ? (
+                    <span className="mt-1 block text-xs text-muted/70">悬停查看原始错误信息</span>
+                  ) : null}
+                </pre>
+              );
+            })()}
           </Alert>
         </div>
       ) : null}
@@ -1083,7 +1129,7 @@ export function Workbench({ projectId }: { projectId: string }) {
             <>
               <Badge status={job.status} />
               <ProgressBar value={job.progress} className="max-w-xs" />
-              <span className="text-muted">{job.current_step}</span>
+              <span className="text-muted">{renderStepLabel(job.current_step)}</span>
             </>
           )}
         </div>
@@ -1172,12 +1218,16 @@ export function Workbench({ projectId }: { projectId: string }) {
                   onUpload={(files) => void uploadAssets(files)}
                   onInsert={insertAsset}
                   onSetCover={(asset) => void setAssetCover(asset)}
+                  onSetMusic={(asset) => {
+                    setMusicPreselect(asset.src);
+                    setMusicOpen(true);
+                  }}
                   onDelete={(asset) => void deleteAsset(asset)}
                   disabled={!!busy}
                 />
                 </div>
               ) : sidebarTab === "publish" ? (
-                <PublishPanel project={project} onError={(message) => setError(String(message))} />
+                <PublishPanel project={project} onProject={mergeProject} onError={(message) => setError(String(message))} />
               ) : (
                 <PlanSummary
                   project={project}
