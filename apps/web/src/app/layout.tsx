@@ -12,8 +12,9 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  // THEME_BOOT 会在水合前改写 html 的 data-theme / data-platform：属性级差异是预期行为，suppress 掉告警。
   return (
-    <html lang="zh-CN" data-theme="dark">
+    <html lang="zh-CN" data-theme="dark" suppressHydrationWarning>
       <body className="font-sans">
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
         <SettingsProvider>{children}</SettingsProvider>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiError, assetUsagesOf, describeError, networkError, parseApiError, reviewIssuesOf } from "./api-error.ts";
+import { ApiError, assetUsagesOf, describeError, friendlyMessage, networkError, parseApiError, reviewIssuesOf } from "./api-error.ts";
 
 test("字符串 detail 直接作为错误说明", () => {
   const error = parseApiError(400, "Bad Request", { detail: "不支持的素材格式" });
@@ -65,4 +65,27 @@ test("网络错误与 describeError", () => {
     describeError(new ApiError(422, "场景校验失败", [{ path: "elements[0].x", message: "超出画布" }])),
     "场景校验失败\nelements[0].x: 超出画布",
   );
+});
+
+test("friendlyMessage 把底层异常换成一句话说明，原文进 detail", () => {
+  // LLM 上游断流：不再整段亮英文协议错误。
+  const llm = friendlyMessage("LLM 调用失败：LLM 请求失败：RemoteProtocolError: peer closed connection without sending complete message body (incomplete chunked read)");
+  assert.equal(llm.message, "AI 服务连接中断，请稍后重试。");
+  assert.ok(llm.detail.includes("RemoteProtocolError"));
+  // edge-tts 超时：横幅尾部不再悬着空冒号。
+  const tts = friendlyMessage("配音失败：edge-tts 合成失败：TimeoutError:");
+  assert.equal(tts.message, "配音服务暂时不可用（超时或网络中断），请稍后重试。");
+  // 断网走 networkError 的「无法连接后端」。
+  assert.equal(friendlyMessage(describeError(networkError("http://x", "Failed to fetch"))).message, "网络连接失败，请检查网络或后端服务是否在运行。");
+  // 限流按状态码判断：传 error 对象才认 429。
+  const limited = parseApiError(429, "Too Many Requests", { detail: "上游限流" });
+  assert.equal(friendlyMessage(limited).message, "AI 服务限流中，请稍等片刻再重试。");
+  // 业务文本里恰好含数字 429：不是状态码来源，不误判。
+  const looksLike429 = friendlyMessage("删除失败：素材仍被 429 个分镜引用");
+  assert.equal(looksLike429.message, "删除失败：素材仍被 429 个分镜引用");
+  assert.equal(looksLike429.detail, "");
+  // 业务错误（无可识别特征）原样返回，detail 为空。
+  const plain = friendlyMessage("请先选择一个分镜");
+  assert.equal(plain.message, "请先选择一个分镜");
+  assert.equal(plain.detail, "");
 });

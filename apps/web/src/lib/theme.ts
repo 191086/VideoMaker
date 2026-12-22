@@ -25,5 +25,5 @@ export function applyTheme(theme: Theme): () => void {
   return () => media.removeEventListener("change", update);
 }
 
-/** 注入 <body> 开头：水合前先按会话存储应用主题，避免首屏闪一下默认深色。 */
-export const THEME_BOOT = `(function(){try{var t=JSON.parse(sessionStorage.getItem("${SETTINGS_KEY}")||"null");t=t&&t.theme;if(t==="system")t=matchMedia("${DARK_QUERY}").matches?"dark":"light";if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})()`;
+/** 注入 <body> 开头：水合前先按会话存储应用主题并标记平台（data-platform，给平台差异文案用），避免首屏闪默认值。 */
+export const THEME_BOOT = `(function(){try{var t=JSON.parse(sessionStorage.getItem("${SETTINGS_KEY}")||"null");t=t&&t.theme;if(t==="system")t=matchMedia("${DARK_QUERY}").matches?"dark":"light";if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);document.documentElement.setAttribute("data-platform",/mac/i.test(navigator.platform||navigator.userAgent)?"mac":"other")}catch(e){}})()`;

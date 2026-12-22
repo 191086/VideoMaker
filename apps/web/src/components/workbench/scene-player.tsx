@@ -324,32 +324,43 @@ function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOp
         {/* 画布尺寸由宿主给出：入场层是绝对定位的，父元素要自己撑出画布的宽高比。放大后由外层滚动平移。 */}
         <div className="relative shrink-0" style={shot ? { width: canvasWidth, height: canvasHeight } : undefined}>
           {shot ? (
-            <>
-              {/* 入场转场：预览演的是这一镜的入场（叠在黑底上），成片里由拼接时的 xfade 完成两镜之间的叠化。 */}
-              <SceneEntrance transition={scene.transition} time={time} backdrop={DESIGN_TOKENS.color.black.value} radius="0.5rem">
-                <SceneRenderer
-                  scene={scene}
-                  time={time}
-                  playing={playing}
-                  height="100%"
-                  className="shadow-2xl"
-                  subtitles={shot.subtitles ?? undefined}
-                  narrationCues={shot.narration_cues ?? undefined}
-                  subtitleStyle={subtitleStyle}
-                  resolveMediaSrc={resolveMediaSrc}
-                  selectedElementId={selectedElementId ?? undefined}
-                  onElementClick={onSelectElement}
-                  onElementDragStart={(id) => {
-                    // 播放中拖动会让元素自己走位，先暂停再拖。
-                    setPlaying(false);
-                    onDragStartElement?.(id);
-                  }}
-                  onElementDragEnd={onDragElement}
-                  onElementResizeEnd={onResizeElement}
-                />
-              </SceneEntrance>
-              {guides ? <SafeAreaGuides width={scene.canvas.width} height={scene.canvas.height} /> : null}
-            </>
+            shot.scene ? (
+              <>
+                {/* 入场转场：预览演的是这一镜的入场（叠在黑底上），成片里由拼接时的 xfade 完成两镜之间的叠化。 */}
+                <SceneEntrance transition={scene.transition} time={time} backdrop={DESIGN_TOKENS.color.black.value} radius="0.5rem">
+                  <SceneRenderer
+                    scene={scene}
+                    time={time}
+                    playing={playing}
+                    height="100%"
+                    className="shadow-2xl"
+                    subtitles={shot.subtitles ?? undefined}
+                    narrationCues={shot.narration_cues ?? undefined}
+                    subtitleStyle={subtitleStyle}
+                    resolveMediaSrc={resolveMediaSrc}
+                    selectedElementId={selectedElementId ?? undefined}
+                    onElementClick={onSelectElement}
+                    onElementDragStart={(id) => {
+                      // 播放中拖动会让元素自己走位，先暂停再拖。
+                      setPlaying(false);
+                      onDragStartElement?.(id);
+                    }}
+                    onElementDragEnd={onDragElement}
+                    onElementResizeEnd={onResizeElement}
+                  />
+                </SceneEntrance>
+                {guides ? <SafeAreaGuides width={scene.canvas.width} height={scene.canvas.height} /> : null}
+              </>
+            ) : (
+              // 场景待生成：不再对着一块纯黑画布猜是不是坏了。
+              <div
+                className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-2xl text-center text-sm leading-relaxed text-muted"
+                style={{ background: DESIGN_TOKENS.color.black.value }}
+              >
+                <span>这一镜的场景还没有生成</span>
+                <span className="text-xs text-muted/70">点顶部的「生成分镜」生成画面（已有场景的分镜不会重做）</span>
+              </div>
+            )
           ) : (
             <div className="flex h-full w-[280px] items-center justify-center text-sm text-muted">选择或新增一个分镜</div>
           )}

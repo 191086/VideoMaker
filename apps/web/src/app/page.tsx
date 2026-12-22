@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api, describeError, friendlyMessage } from "@/lib/api";
 import type { Project } from "@/lib/types";
 import { Artwork } from "@/components/artwork";
 import { Icon } from "@/components/icon";
@@ -29,7 +29,7 @@ export default function Dashboard() {
           setProjects(data);
           setError(null);
         })
-        .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err))),
+        .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message)),
     [],
   );
 
@@ -107,7 +107,7 @@ export default function Dashboard() {
         <section className="mt-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h1 className="text-xl font-bold tracking-tight">最近项目</h1>
+              <h2 className="text-xl font-bold tracking-tight">最近项目</h2>
               <p className="mt-1 text-sm text-muted">继续上次的创作，或开启一个新主题。</p>
             </div>
             <Link href="/projects" className="text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-ink inline-flex min-h-11 items-center gap-2 rounded-lg px-3">
@@ -137,7 +137,7 @@ export default function Dashboard() {
                         setToast(`已复制「${p.name}」`);
                         load();
                       })
-                      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : String(err)));
+                      .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message));
                   }}
                 />
               ))}

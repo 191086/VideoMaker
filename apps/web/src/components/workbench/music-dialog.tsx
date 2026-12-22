@@ -14,6 +14,7 @@ export function MusicDialog({
   project,
   assets,
   busy,
+  initialKey,
   close,
   onSaved,
   onSaveError,
@@ -22,12 +23,14 @@ export function MusicDialog({
   /** 项目素材（工作台已加载）；音频素材从这里面挑。 */
   assets: Asset[] | null;
   busy: boolean;
+  /** 打开时预选的音频素材 src（素材页签「设为背景音乐」带进来）；不传就用项目当前的。 */
+  initialKey?: string | null;
   close: () => void;
   onSaved: (project: Project) => void;
   onSaveError: (error: unknown) => void;
 }) {
   const current = project.music;
-  const [key, setKey] = useState(current?.key ?? "");
+  const [key, setKey] = useState(initialKey ?? current?.key ?? "");
   const [volume, setVolume] = useState(String(current?.volume ?? 0.5));
   const [fadeIn, setFadeIn] = useState(String(current?.fadeIn ?? 0));
   const [fadeOut, setFadeOut] = useState(String(current?.fadeOut ?? 0));

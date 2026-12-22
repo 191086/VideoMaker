@@ -234,8 +234,10 @@ export function Inspector(props: InspectorProps) {
                   props.onPatchShot({ locked_elements: [...locked] });
                 }}
               />
+            ) : shot.scene ? (
+              <p className="text-xs text-muted/70">在下拉里选一个元素，或直接在画布上点击。</p>
             ) : (
-              <p className="text-xs text-muted/70">该分镜还没有场景，或尚未选择元素。</p>
+              <p className="text-xs text-muted/70">该分镜还没有场景：先用「生成分镜」或「重新生成场景」生成，再在这里编辑元素。</p>
             )}
           </>
         ) : null}
@@ -521,7 +523,8 @@ function LayoutTab({ shot, onApplyLayout }: { shot: Shot; onApplyLayout: (layout
   return (
     <>
       {!shot.layout ? (
-        <Alert>
+        // 说明性提示而不是报错：绝对坐标场景本来就合法，只是换一种编辑方式。
+        <Alert tone="info">
           当前分镜没有 layout（可能是绝对坐标场景）。选择原型并应用，即可转换为可语义编辑的布局。
         </Alert>
       ) : null}
@@ -838,7 +841,8 @@ const HEX6 = /^#[0-9a-fA-F]{6}$/;
 
 const COLOR_OPTIONS = COLOR_TOKEN_NAMES.map((name) => ({
   value: name,
-  label: `${DESIGN_TOKENS.color[name].label} · ${name}`,
+  // 令牌名放前面：下拉窄、选项长被截断时，先露出来的是能直接写进 DSL 的名字。
+  label: `${name} · ${DESIGN_TOKENS.color[name].label}`,
 }));
 /** 非令牌但 DSL 接受的关键字：布局原型会用 stroke / fill: "none" 表示不绘制。 */
 const COLOR_KEYWORD_OPTIONS = [
@@ -1554,11 +1558,18 @@ function SubtitleStyleFields({ style, onChange }: { style: SubtitleStyleData; on
         </button>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <Field label="位置" hint="顶部贴安全区上缘，会与镜头标题同区：适合没有标题的画面">
-          <Select value={style.position ?? "bottom"} onChange={(e) => onChange({ position: e.target.value === "top" ? "top" : undefined })}>
+        {/* 位置说明放控件下方的小字（title 同步保留）：行内 hint 在半列宽里必折行会把控件压低错位，
+            纯 title 对触屏 / 键盘用户不可见。 */}
+        <Field label="位置">
+          <Select
+            value={style.position ?? "bottom"}
+            title="顶部贴安全区上缘，会与镜头标题同区：适合没有标题的画面"
+            onChange={(e) => onChange({ position: e.target.value === "top" ? "top" : undefined })}
+          >
             <option value="bottom">底部（默认）</option>
             <option value="top">顶部</option>
           </Select>
+          <span className="mt-1 block text-[11px] leading-4 text-muted/70">顶部贴安全区，适合无标题画面</span>
         </Field>
         <Field label="字体">
           <Select value={style.font ?? "sans"} onChange={(e) => onChange({ font: e.target.value === "serif" ? "serif" : undefined })}>

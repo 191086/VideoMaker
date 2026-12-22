@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, describeError } from "@/lib/api";
+import { api, ApiError, describeError, friendlyMessage } from "@/lib/api";
 import type { TemplateInfo } from "@/lib/types";
 import {
   BRIEF_FIELD_LABELS,
@@ -127,7 +127,7 @@ export function CreateProjectDialog({
         if (!nameTyped.current) setName(result.name);
         setExtracted(true);
       } catch (err) {
-        setError(describeError(err));
+        setError(friendlyMessage(describeError(err)).message);
       } finally {
         setExtracting(false);
       }
@@ -136,7 +136,7 @@ export function CreateProjectDialog({
     try {
       setContent(await readFileAsText(file));
     } catch (err) {
-      setError(describeError(err));
+      setError(friendlyMessage(describeError(err)).message);
     }
   };
 
@@ -161,7 +161,7 @@ export function CreateProjectDialog({
       if (!nameTyped.current) setName(result.name);
       setExtracted(true);
     } catch (err) {
-      setError(describeError(err));
+      setError(friendlyMessage(describeError(err)).message);
     } finally {
       setExtracting(false);
     }
@@ -180,7 +180,7 @@ export function CreateProjectDialog({
     } catch (err) {
       // 项目已经建好：留在对话框里让人重试，或者先进编辑器（顶部有「导入分镜」）。
       setCreatedId(projectId);
-      setError(`脚本导入分镜失败：${describeError(err)}`);
+      setError(`脚本导入分镜失败：${friendlyMessage(describeError(err)).message}`);
     } finally {
       setImporting(false);
     }
@@ -215,7 +215,7 @@ export function CreateProjectDialog({
       if (onCreated) onCreated(project);
       else router.push(`/projects/${project.id}`);
     } catch (err) {
-      setError(describeError(err));
+      setError(friendlyMessage(describeError(err)).message);
     } finally {
       setCreating(false);
     }
@@ -477,8 +477,13 @@ export function RenameProjectDialog({ project, close, onRenamed }: { project: Pr
           <Alert>{error}</Alert>
         </div> : null}
         <Field label="项目名称">
-          <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus maxLength={80} />
+          <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus maxLength={80} aria-invalid={!name.trim() || undefined} />
         </Field>
+        {!name.trim() ? (
+          <p className="mt-2 text-xs text-warning" role="alert">
+            名称不能为空：填一个名字才能保存。
+          </p>
+        ) : null}
         <Button variant="primary" type="submit" className="mt-4" loading={saving} disabled={!name.trim()}>
           保存名称
         </Button>

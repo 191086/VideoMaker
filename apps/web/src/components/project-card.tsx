@@ -53,7 +53,8 @@ export function ProjectCard({ project, onOpen, onRename, onDelete, onDuplicate }
             {artLabels[art]}
           </span>
           <span className="absolute right-2.5 bottom-2 max-w-[70%] truncate rounded bg-[#101215] px-1.5 py-0.5 font-mono text-xs text-white">
-            {project.llm_provider === "mock" ? "MOCK" : "AI"}
+            {/* 与工作台的导演徽章同一口径：mock 显 MOCK，未知/未落值不显角标（中性）。 */}
+            {project.llm_provider === "mock" ? "MOCK" : project.llm_provider ? "AI" : ""}
           </span>
         </div>
         <div className="px-3.5 pt-3 pb-3.5">

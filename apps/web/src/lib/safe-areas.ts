@@ -26,28 +26,29 @@ export const SAFE_AREA_PRESETS: Record<SafeAreaPresetKey, SafeAreaPreset> = {
   douyin: {
     key: "douyin",
     label: "抖音",
-    hint: "顶部标题区与底部操作栏遮挡",
+    // hint 会拼进下拉选项文案，保持短（设置页与工作台的下拉都不宽，长文案会被截断）。
+    hint: "上下遮挡较多",
     portrait: { top: 0.12, bottom: 0.855, left: 0.05, right: 0.05 },
     landscape: { top: 0.08, bottom: 0.9, left: 0.06, right: 0.06 },
   },
   "wechat-channels": {
     key: "wechat-channels",
     label: "微信视频号",
-    hint: "底部有更强的操作栏遮挡",
+    hint: "底部遮挡强",
     portrait: { top: 0.1, bottom: 0.82, left: 0.05, right: 0.05 },
     landscape: { top: 0.08, bottom: 0.88, left: 0.06, right: 0.06 },
   },
   bilibili: {
     key: "bilibili",
     label: "哔哩哔哩",
-    hint: "横屏播放，UI 遮挡较小",
+    hint: "横屏，遮挡较小",
     portrait: { top: 0.08, bottom: 0.88, left: 0.05, right: 0.05 },
     landscape: { top: 0.06, bottom: 0.92, left: 0.05, right: 0.05 },
   },
   custom: {
     key: "custom",
     label: "自定义",
-    hint: "自己设置四条边的比例",
+    hint: "自定四边比例",
     portrait: { top: 0.12, bottom: 0.855, left: 0.05, right: 0.05 },
     landscape: { top: 0.08, bottom: 0.9, left: 0.06, right: 0.06 },
   },

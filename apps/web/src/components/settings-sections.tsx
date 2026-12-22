@@ -56,7 +56,7 @@ export function ModelSection() {
   const models = MODELS[settings.provider] ?? [];
   return (
     <SettingsSection icon="sparkle" title="AI 模型">
-      <SettingsRow title="模型供应商" description="切换供应商后，模型列表会随之更新。">
+      <SettingsRow title="模型供应商" description="展示配置：切换后模型列表随之更新；实际调用由服务端配置决定。">
         <Select
           aria-label="模型供应商"
           value={settings.provider}
@@ -73,7 +73,7 @@ export function ModelSection() {
           ))}
         </Select>
       </SettingsRow>
-      <SettingsRow title="默认模型" description="当前为原型配置，不发送请求，也无需 API 密钥。">
+      <SettingsRow title="默认模型" description="原型展示配置：目前暂未被创作流程读取，仅作记录；实际使用的模型由服务端统一配置。">
         <Select aria-label="默认模型" value={settings.model} onChange={(e) => setSetting("model", e.target.value)}>
           {models.map((option) => (
             <option key={option.value} value={option.value}>
