@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, describeError, friendlyMessage } from "@/lib/api";
+import { api, friendlyMessage } from "@/lib/api";
 import type { TemplateInfo } from "@/lib/types";
 import {
   BRIEF_FIELD_LABELS,
@@ -127,7 +127,7 @@ export function CreateProjectDialog({
         if (!nameTyped.current) setName(result.name);
         setExtracted(true);
       } catch (err) {
-        setError(friendlyMessage(describeError(err)).message);
+        setError(friendlyMessage(err).message);
       } finally {
         setExtracting(false);
       }
@@ -136,7 +136,7 @@ export function CreateProjectDialog({
     try {
       setContent(await readFileAsText(file));
     } catch (err) {
-      setError(friendlyMessage(describeError(err)).message);
+      setError(friendlyMessage(err).message);
     }
   };
 
@@ -161,7 +161,7 @@ export function CreateProjectDialog({
       if (!nameTyped.current) setName(result.name);
       setExtracted(true);
     } catch (err) {
-      setError(friendlyMessage(describeError(err)).message);
+      setError(friendlyMessage(err).message);
     } finally {
       setExtracting(false);
     }
@@ -180,7 +180,7 @@ export function CreateProjectDialog({
     } catch (err) {
       // 项目已经建好：留在对话框里让人重试，或者先进编辑器（顶部有「导入分镜」）。
       setCreatedId(projectId);
-      setError(`脚本导入分镜失败：${friendlyMessage(describeError(err)).message}`);
+      setError(`脚本导入分镜失败：${friendlyMessage(err).message}`);
     } finally {
       setImporting(false);
     }
@@ -215,7 +215,7 @@ export function CreateProjectDialog({
       if (onCreated) onCreated(project);
       else router.push(`/projects/${project.id}`);
     } catch (err) {
-      setError(friendlyMessage(describeError(err)).message);
+      setError(friendlyMessage(err).message);
     } finally {
       setCreating(false);
     }
@@ -465,7 +465,7 @@ export function RenameProjectDialog({ project, close, onRenamed }: { project: Pr
       close();
       onRenamed();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      setError(friendlyMessage(err).message);
       setSaving(false);
     }
   };
@@ -504,7 +504,7 @@ export function DeleteProjectDialog({ project, close, onDeleted }: { project: Pr
       close();
       onDeleted();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      setError(friendlyMessage(err).message);
       setDeleting(false);
     }
   };
