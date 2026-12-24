@@ -74,15 +74,25 @@ def _user_content(payload: dict, images: Sequence[bytes] | None) -> str | list[d
     return parts
 
 
+def resolve_provider_name() -> str:
+    """按配置解析导演来源名（openai_compatible / mock），不构造客户端。
+
+    写 provider 字段（建项目）只需要这个名字：构造真实客户端会创建一个没人关闭的
+    httpx.AsyncClient，每次建项目泄漏一个连接池。
+    """
+    settings = get_settings()
+    provider = settings.llm_provider
+    if provider == "openai_compatible" or (provider == "auto" and settings.llm_api_key):
+        return "openai_compatible"
+    return "mock"
+
+
 def get_llm() -> LLMClient:
     from app.services.llm.mock import MockLLMClient
     from app.services.llm.openai_compatible import OpenAICompatibleClient
 
-    settings = get_settings()
-    provider = settings.llm_provider
-    if provider == "mock":
-        return MockLLMClient()
-    if provider == "openai_compatible" or (provider == "auto" and settings.llm_api_key):
+    if resolve_provider_name() == "openai_compatible":
+        settings = get_settings()
         return OpenAICompatibleClient(
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key,
