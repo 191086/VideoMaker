@@ -27,6 +27,7 @@ import {
   type StylePreset,
 } from "@videomaker/scene-dsl";
 import { ApiError, api, assetUsagesOf, describeError, friendlyMessage, reviewIssuesOf, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import { renderStepLabel, ttsResumeNotice } from "@/lib/job-labels";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
 import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
@@ -88,25 +89,6 @@ function assetCoverUrl(asset: Asset): string {
   return asset.thumb_url ?? `/api/media/${mediaKeyOf(asset.src)}`;
 }
 
-/**
- * 导出进度标签：后端两种口径语义不同——
- * 「渲染分镜 n/m：标题」出自逐镜准备阶段（配音 / payload / 缓存检查，n 是正在准备的 1-based 序号），
- * 「渲染分镜 n/m 完成」出自并行渲染阶段（n 是已渲染完的片段数，只数缓存未命中的）。
- * 前端按相位显示为「准备分镜 n/m · 标题」与「渲染分镜 n/m 完成」：两个阶段各有前缀，
- * 数字各自单调，不会出现 5/5 之后又回到 1/5 的假回退。
- */
-function renderStepLabel(step: string | null): string {
-  if (!step) return "";
-  const done = step.match(/^渲染分镜\s*(\d+\s*\/\s*\d+)\s*完成$/);
-  if (done) return `渲染分镜 ${done[1]} 完成`;
-  const preparing = step.match(/^渲染分镜\s*(\d+)\s*\/\s*(\d+)(?:\s*[:：]\s*(.*))?$/);
-  if (preparing) {
-    const title = (preparing[3] ?? "").trim();
-    return title ? `准备分镜 ${preparing[1]}/${preparing[2]} · ${title}` : `准备分镜 ${preparing[1]}/${preparing[2]}`;
-  }
-  return step;
-}
-
 /** 分镜的全量可编辑字段。navigation 是这次保存来自撤销 / 重做 / 跳转时的说明；普通编辑显式不带，会覆盖防抖窗口里残留的那条。 */
 function shotPatch(shot: Shot, navigation: HistoryNavigation | null = null): ShotPatch {
   return {
@@ -143,9 +125,10 @@ function mergeSavedShot(local: Shot | undefined, saved: Shot, submitted: string)
 
 export function Workbench({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<ProjectDetail | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // 存原始错误对象：friendlyMessage 按 ApiError 的状态码命中（429 / 5xx），先 descried 成字符串就丢了状态。
+  const [error, setError] = useState<unknown>(null);
   // 中性提示（如「已另存为模板」）与部分成功的警示提示共用一个槽位：与错误分开，tone 决定配色。
   const [notice, setNoticeState] = useState<{ text: string; tone: "success" | "warning" } | null>(null);
   const setNotice = useCallback((text: string, tone: "success" | "warning" = "success") => setNoticeState({ text, tone }), []);
@@ -163,7 +146,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         result.audit_pass ? "success" : "warning",
       );
     } catch (err) {
-      setError(describeError(err));
+      setError(err);
     }
   };
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
@@ -218,7 +201,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     api
       .getProject(projectId)
       .then((detail) => applyDetail(detail))
-      .catch((err: unknown) => setLoadError(describeError(err)));
+      .catch((err: unknown) => setLoadError(err));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
@@ -235,7 +218,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       .then((list) => {
         if (!cancelled) setAssets(list);
       })
-      .catch((err: unknown) => setError(describeError(err)));
+      .catch((err: unknown) => setError(err));
     return () => {
       cancelled = true;
     };
@@ -268,7 +251,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           })
           .catch((err: unknown) => {
             setSaveState("error");
-            setError(describeError(err));
+            setError(err);
           });
       }, delay);
       pending.current.set(shotId, { timer, patch: merged, snapshot });
@@ -308,7 +291,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           setJob(next);
           if (next.status === "succeeded") setProject((prev) => (prev ? { ...prev, status: "exported" } : prev));
         })
-        .catch((err: unknown) => setError(describeError(err)));
+        .catch((err: unknown) => setError(err));
     }, 2000);
     return () => clearInterval(timer);
   }, [job]);
@@ -327,7 +310,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       try {
         await task();
       } catch (err) {
-        setError(describeError(err));
+        setError(err);
       } finally {
         setBusy(null);
       }
@@ -437,7 +420,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       };
       const next = { ...current, ...patch };
       setProject((prev) => (prev ? { ...prev, style_preset: next } : prev));
-      api.updateProject(projectId, { style_preset: next }).catch((err: unknown) => setError(describeError(err)));
+      api.updateProject(projectId, { style_preset: next }).catch((err: unknown) => setError(err));
     },
     [project, projectId],
   );
@@ -628,7 +611,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       const saved = await api.setAssetCover(asset.id);
       setProject((prev) => (prev ? { ...prev, cover_url: saved.cover_url } : prev));
     } catch (err: unknown) {
-      setError(describeError(err));
+      setError(err);
     }
   }, []);
 
@@ -647,7 +630,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           setSelectedElementId(null);
           setSidebarTab("shots");
         }
-        setError(describeError(err));
+        setError(err);
       }
     },
     [refreshAssets],
@@ -674,7 +657,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     const next = [...shots];
     [next[index], next[target]] = [next[target], next[index]];
     history.set(next, "调整分镜顺序");
-    api.reorderShots(projectId, next.map((s) => s.id)).catch((err: unknown) => setError(describeError(err)));
+    api.reorderShots(projectId, next.map((s) => s.id)).catch((err: unknown) => setError(err));
   };
 
   /** 复制镜头：副本紧跟在原镜头后面，选中它方便接着改。 */
@@ -746,7 +729,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           mergeProject(saved);
         })
         .catch((error: unknown) => {
-          if (error instanceof ApiError) setError(describeError(error));
+          if (error instanceof ApiError) setError(error);
           else throw error;
         });
     },
@@ -808,28 +791,25 @@ export function Workbench({ projectId }: { projectId: string }) {
 
   const generateTTS = () =>
     run("AI 配音", async () => {
+      // 基线在请求前取：放 catch 里的话，请求期间已完成的配音会算不进「本次新配好」。
+      const before = shotsRef.current.filter((shot) => shot.has_audio).length;
       try {
         const detail = await api.generateTTS(projectId);
         setProject((prev) => (prev ? { ...prev, ...detail } : detail));
         history.replace(detail.shots);
         markSynced(detail.shots);
+        // 成功清掉上一次中断留下的警示提示：提示槽只反映最近一次配音的结果。
+        setNoticeState(null);
       } catch (error) {
         // 批量配音可能部分成功（例如第 1 镜成功、第 2 镜超时失败）：
         // 先刷新拿到已完成的部分，让镜头卡片的「已配音」标记如实反映，再抛错提示。
         try {
-          const before = shotsRef.current.filter((shot) => shot.has_audio).length;
           const detail = await api.getProject(projectId);
           setProject((prev) => (prev ? { ...prev, ...detail } : detail));
           history.replace(detail.shots);
           markSynced(detail.shots);
           const after = detail.shots.filter((shot) => shot.has_audio).length;
-          const fresh = after - before;
-          setNotice(
-            fresh > 0
-              ? `配音中断：本次新配好 ${fresh} 镜，当前共 ${after}/${detail.shots.length} 镜有配音；可再点「AI 配音」续跑（已完成的走缓存）。`
-              : `配音失败，本次没有新配音。当前共 ${after}/${detail.shots.length} 镜有配音。`,
-            "warning",
-          );
+          setNotice(ttsResumeNotice(after - before, after, detail.shots.length), "warning");
         } catch {
           // 刷新失败就只报原错误，不叠加第二个错误。
         }
