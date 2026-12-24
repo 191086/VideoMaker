@@ -1,11 +1,20 @@
 # 项目名默认取目录名，多 worktree 并行互不串扰；需要固定名时设置 COMPOSE_PROJECT_NAME。
 # 宿主机端口全部可用环境变量覆盖（也写在项目根目录的 .env 里），并行跑多套环境时不冲突。
 
+# 容器日志上限：单容器 10m × 3 个文件轮转，防止 dev 栈日志无限增长挤爆 Docker VM 磁盘。
+# logging 只对新创建/重建的容器生效，已有容器要重建后才应用。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 # 应用容器共用的配置：源码以 bind mount 挂载（热重载），
 # node_modules / .venv / .next 用命名卷隔离，避免宿主机与容器的平台二进制混用。
 x-dev-common: &dev-common
   build:
     context: .
+  logging: *default-logging
   environment: &dev-environment
     DATABASE_URL: postgresql+psycopg://videomaker:videomaker@postgres:5432/videomaker
     REDIS_URL: redis://redis:6379/0
@@ -26,6 +35,7 @@ x-dev-common: &dev-common
 services:
   postgres:
     image: public.ecr.aws/docker/library/postgres:17-bookworm
+    logging: *default-logging
     environment:
       POSTGRES_USER: videomaker
       POSTGRES_PASSWORD: videomaker
@@ -42,6 +52,7 @@ services:
 
   redis:
     image: public.ecr.aws/docker/library/redis:8
+    logging: *default-logging
     ports:
       - "${REDIS_PORT:-6379}:6379"
     healthcheck:
@@ -56,6 +67,7 @@ services:
     # arm64 主机走 QEMU 模拟，仅本地开发可接受）。有自建 / 多架构镜像时用 MINIO_IMAGE 覆盖。
     image: ${MINIO_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/minio/minio@sha256:40aedd240d410e335941e74dee2c11d64b84c3e131d4db835ad71ad192655232}
     command: server /data --console-address ":9001"
+    logging: *default-logging
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
