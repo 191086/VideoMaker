@@ -29,7 +29,11 @@ async def get_ai_job(job_id: str, db: AsyncSession = Depends(get_db)):
     return svc.ai_job_out(job)
 
 
-@router.get("/projects/{project_id}/ai-jobs/latest", response_model=AiJobOut)
+@router.get(
+    "/projects/{project_id}/ai-jobs/latest",
+    response_model=AiJobOut,
+    responses={status.HTTP_204_NO_CONTENT: {"description": "该项目还没有 AI 任务"}},
+)
 async def latest_ai_job(project_id: str, db: AsyncSession = Depends(get_db)):
     """最近一条任务（进入页面恢复进度）；没有则 204。"""
     job = await svc.get_latest_job(db, project_id)

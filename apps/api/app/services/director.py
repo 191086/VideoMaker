@@ -157,6 +157,16 @@ def scene_canvas(canvas: dict | None) -> dict:
     return {"width": width, "height": height, "background": "background"}
 
 
+def _animation_end(value: object) -> float:
+    """动画 end 的容错换算。真实 LLM 会输出 "5s" / null 这类非法值，这里不抛——
+    非法值原样留在场景里，由 validate_scene 报类型错走修复重试（PRD §9.4），
+    而不是让整个生成流程带着一个绕过校验链的异常崩掉。"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _normalize_scene(
     raw: dict,
     *,
@@ -176,7 +186,11 @@ def _normalize_scene(
     scene["canvas"] = scene_canvas(canvas)
 
     max_end = max(
-        (float(a.get("end", 0)) for a in scene.get("animations", []) if isinstance(a, dict)),
+        (
+            _animation_end(a.get("end", 0))
+            for a in scene.get("animations", [])
+            if isinstance(a, dict)
+        ),
         default=0,
     )
     scene["duration"] = max(float(duration), math.ceil(max_end * 10) / 10)
@@ -736,7 +750,8 @@ class Director:
             logger.warning(
                 "Scene 生成未通过校验（第 %d 次）：%s", attempt, validation.issue_lines()[:5]
             )
-            if on_attempt is not None:
+            if on_attempt is not None and attempt < max_attempts:
+                # 还有下一次重试才回调：最后一次校验失败没有「第 3/3 次重试」可显示。
                 on_attempt(attempt)
             payload = {
                 **payload,

@@ -583,8 +583,8 @@ class AiJobCreate(BaseModel):
         return self
 
     def to_request(self) -> dict:
-        """发起参数存进 detail.request，调度循环按 kind 取用。"""
-        return self.model_dump(exclude={"kind"})
+        """发起参数存进 detail.request，调度循环按 kind 取用；只存显式给出的字段。"""
+        return self.model_dump(exclude={"kind"}, exclude_unset=True)
 
 
 class AiJobShotOut(BaseModel):

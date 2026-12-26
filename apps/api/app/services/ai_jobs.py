@@ -32,6 +32,9 @@ from app.services import projects as projects_service
 from app.services.director import Director, SceneGenResult
 from app.services.llm import LLMError, get_llm
 
+# 内部约定：projects_service 的 _review_shots / _scene_payload / _store_generated_scene
+# 是 projects 与 ai_jobs 共用的分镜管线实现（任务与同步路径必须同口径），改名需两处同步。
+
 logger = logging.getLogger(__name__)
 
 KIND_STORYBOARD = "storyboard"
@@ -49,6 +52,13 @@ DETAIL_ACTIVE = ("pending", "running")
 
 _CANCELLED = object()
 """被取消的工作单元的返回哨兵：调度循环据此标记取消，而不是让取消异常往外冒。"""
+
+# 任务级失败的错误码里，设计文档枚举之外的一个：调度器自身异常（bug / 落库失败）。
+# 不是 llm_error（没有 LLM 网络问题），也不是 interrupted（进程没有重启）。
+ERROR_INTERNAL = "internal_error"
+
+# 进程关闭时给调度协程的优雅收尾宽限（request_cancel 之后通常秒级结束）。
+_SHUTDOWN_GRACE_SECONDS = 5.0
 
 
 class JobConflictError(Exception):
@@ -160,6 +170,11 @@ class _JobHandle:
     async def run_unit(self, coro) -> object:
         """跑一个可取消工作单元（LLM 调用）。被取消时返回哨兵而不抛异常：
         工作协程不受取消影响，数据库写入永远只发生在调度循环里。"""
+        if self.cancel_event.is_set():
+            # 取消可能在「上一次落库提交」期间到达（此时 units 为空，request_cancel
+            # 遍历不到任何单元）：入口再查一次，不再启动新的 LLM 调用。
+            coro.close()
+            return _CANCELLED
         unit = asyncio.ensure_future(coro)
         self.units.add(unit)
         try:
@@ -172,6 +187,8 @@ class _JobHandle:
             self.units.discard(unit)
 
 
+# 进程内注册表：单进程语义（设计 §3.2）。多 worker 部署时它只覆盖本进程的任务，
+# 跨进程靠数据库里的 cancel_requested / status 标记与各自进程的启动扫描。
 _handles: dict[str, _JobHandle] = {}
 
 
@@ -209,14 +226,26 @@ async def find_active_job(db, project_id: str) -> AiJob | None:
 
 
 async def get_latest_job(db, project_id: str) -> AiJob | None:
-    """最近一条任务（进入页面恢复进度用）；没有则 None → 204。"""
+    """最近一条任务（进入页面恢复进度用）；没有则 None → 204。
+
+    id 做次级排序只是保证 created_at 打平时结果稳定（id 是随机 uuid，不代表先后）；
+    生产里每次发起是独立事务，时间戳微秒级不会打平。
+    """
     await projects_service.get_project(db, project_id)
     return await db.scalar(
         select(AiJob)
         .where(AiJob.project_id == project_id)
-        .order_by(AiJob.created_at.desc())
+        .order_by(AiJob.created_at.desc(), AiJob.id.desc())
         .limit(1)
     )
+
+
+def _is_active_index_violation(error: IntegrityError) -> bool:
+    """是否撞上 uq_ai_jobs_active：只有唯一索引冲突翻译成 409，
+    其他完整性错误（FK 等）照常抛出，不掩盖成冲突。"""
+    orig = error.orig
+    constraint = getattr(getattr(orig, "diag", None), "constraint_name", None)
+    return constraint == "uq_ai_jobs_active" or "uq_ai_jobs_active" in str(orig)
 
 
 async def start_ai_job(db, project_id: str, payload: AiJobCreate) -> AiJob:
@@ -239,9 +268,12 @@ async def start_ai_job(db, project_id: str, payload: AiJobCreate) -> AiJob:
     db.add(job)
     try:
         await db.commit()
-    except IntegrityError:
+    except IntegrityError as error:
         # 并发发起撞上部分唯一索引：返回已在跑的那个任务，前端接管显示。
+        # 其他完整性错误（FK 等）不是冲突，照常抛出，不掩盖成 409。
         await db.rollback()
+        if not _is_active_index_violation(error):
+            raise
         active = await find_active_job(db, project_id)
         if active is None:
             raise
@@ -285,25 +317,32 @@ async def cancel_job(db, job_id: str) -> AiJob:
 
 
 async def interrupt_stale_jobs(db) -> int:
-    """把残留的 pending / running 任务置终态：已请求取消的置 cancelled，其余
-    failed + interrupted。部分唯一索引只约束进行中的行，置完终态索引即释放。"""
-    cancelled = await db.execute(
-        update(AiJob)
-        .where(AiJob.status.in_(ACTIVE_STATUSES), AiJob.cancel_requested_at.is_not(None))
-        .values(status=STATUS_CANCELLED, finished_at=func.now())
-    )
-    interrupted = await db.execute(
-        update(AiJob)
-        .where(AiJob.status.in_(ACTIVE_STATUSES))
-        .values(
-            status=STATUS_FAILED,
-            error_code="interrupted",
-            error="服务重启导致任务中断；已完成的镜头已保留，可重新发起补齐剩余镜头",
-            finished_at=func.now(),
-        )
-    )
+    """把残留的 pending / running 任务置终态：已请求取消的置 cancelled（明细剩余镜
+    标 cancelled），其余 failed + interrupted（剩余镜标 skipped）——明细与终态一致，
+    前端照实显示「中断前完成了哪些镜」。部分唯一索引只约束进行中的行，置完终态即释放。"""
+    stale = (await db.execute(select(AiJob).where(AiJob.status.in_(ACTIVE_STATUSES)))).scalars()
+    jobs = list(stale)
+    for job in jobs:
+        user_cancelled = job.cancel_requested_at is not None
+        job.status = STATUS_CANCELLED if user_cancelled else STATUS_FAILED
+        if not user_cancelled:
+            job.error_code = "interrupted"
+            job.error = "服务重启导致任务中断；已完成的镜头已保留，可重新发起补齐剩余镜头"
+        job.finished_at = func.now()
+        detail = job.detail if isinstance(job.detail, dict) else {}
+        shots = detail.get("shots")
+        if isinstance(shots, list):
+            job.detail = {
+                **detail,
+                "shots": [
+                    {**item, "status": "cancelled" if user_cancelled else "skipped"}
+                    if isinstance(item, dict) and item.get("status") in DETAIL_ACTIVE
+                    else item
+                    for item in shots
+                ],
+            }
     await db.commit()
-    return cancelled.rowcount + interrupted.rowcount
+    return len(jobs)
 
 
 async def scan_at_startup() -> None:
@@ -319,17 +358,24 @@ async def scan_at_startup() -> None:
 
 
 async def shutdown_jobs() -> None:
-    """进程关闭：取消在跑的调度协程，尽力把仍活跃的任务置终态（失败靠启动扫描兜底）。"""
+    """进程关闭：先 request_cancel 优雅打断在途 LLM 单元（调度协程自己走取消收尾，
+    已完成镜头正常落库），给一段宽限；超时再硬取消协程。最后尽力把仍活跃的任务置
+    终态（失败靠启动扫描兜底）。"""
     handles = list(_handles.values())
     _handles.clear()
     for handle in handles:
-        if handle.task is not None:
-            handle.task.cancel()
-    if handles:
-        await asyncio.gather(
-            *(handle.task for handle in handles if handle.task is not None),
-            return_exceptions=True,
-        )
+        handle.request_cancel()
+    tasks = [handle.task for handle in handles if handle.task is not None]
+    if tasks:
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True), timeout=_SHUTDOWN_GRACE_SECONDS
+            )
+        except TimeoutError:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     try:
         async with _open_session() as session:
             await interrupt_stale_jobs(session)
@@ -352,7 +398,15 @@ async def _run_job(job_id: str) -> None:
         logger.exception("AI 任务 %s 异常退出", job_id)
         try:
             async with _open_session() as session:
-                await _finish(session, job_id, STATUS_FAILED, error="任务内部异常，请重新发起")
+                # WHERE 含 pending：claim 之前的瞬时异常（会话建连、首查失败）也要把
+                # 任务置终态，否则它永远占着部分唯一索引，项目无法再发起任何任务。
+                await _finish(
+                    session,
+                    job_id,
+                    STATUS_FAILED,
+                    error_code=ERROR_INTERNAL,
+                    error="任务内部异常，请重新发起",
+                )
         except Exception:
             logger.exception("AI 任务 %s 置失败终态也未成功，等启动扫描兜底", job_id)
     finally:
@@ -399,7 +453,8 @@ async def _finish(
     error: str | None = None,
     result: dict | None = None,
 ) -> None:
-    """置终态。条件 UPDATE（WHERE status='running'）保证取消与完成竞争只有一方生效。"""
+    """置终态。条件 UPDATE（WHERE status IN pending/running）保证取消与完成竞争只有
+    一方生效，也覆盖「还没 claim 就异常退出」的 pending 任务（不能留在索引里）。"""
     await session.rollback()  # 异常路径可能留下中间态事务；终态独立提交
     values: dict = {"status": status, "finished_at": func.now()}
     if error_code is not None:
@@ -409,12 +464,12 @@ async def _finish(
     if result is not None:
         values["result"] = result
     claim = await session.execute(
-        update(AiJob).where(AiJob.id == job_id, AiJob.status == STATUS_RUNNING).values(**values)
+        update(AiJob).where(AiJob.id == job_id, AiJob.status.in_(ACTIVE_STATUSES)).values(**values)
     )
     await session.commit()
     if claim.rowcount == 0:
         logger.warning(
-            "AI 任务 %s 置 %s 未生效：任务已不在 running（取消/完成竞争）", job_id, status
+            "AI 任务 %s 置 %s 未生效：任务已不在 pending/running（取消/完成竞争）", job_id, status
         )
 
 
@@ -603,52 +658,68 @@ async def _run_storyboard(session: AsyncSession, job: AiJob, handle: _JobHandle)
 
     abort: str | None = None
     failure: LLMError | None = None
-    while pending:
-        waiter = asyncio.ensure_future(handle.wake.wait())
-        try:
-            done, _ = await asyncio.wait(
-                set(pending) | {waiter}, return_when=asyncio.FIRST_COMPLETED
-            )
-        finally:
-            waiter.cancel()
-        dirty = False
-        if handle.wake.is_set():
-            handle.wake.clear()
-            dirty = True
-        for task in done - {waiter}:
-            outcome = task.result()
-            state = states[pending.pop(task)]
-            if outcome.stopped:
-                continue  # 因停止信号没开跑：终态由 abort 类型统一标记（cancelled / skipped）
-            if outcome.cancelled:
-                if state["status"] in DETAIL_ACTIVE:
-                    state["status"] = "cancelled"
-                abort = abort or "cancelled"
+    try:
+        while pending:
+            waiter = asyncio.ensure_future(handle.wake.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    set(pending) | {waiter}, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                waiter.cancel()
+            dirty = False
+            if handle.wake.is_set():
+                handle.wake.clear()
                 dirty = True
-            elif outcome.error is not None:
-                state["status"] = "error"
-                failure = outcome.error
-                dirty = True
-            else:
-                shot = shots_by_id[outcome.shot_id]
-                # 先落库提交，再标 ok/error、done 加一（设计 §6：完成一镜存一镜）。
-                await projects_service._store_generated_scene(session, shot, outcome.result)
-                state["status"] = "ok" if outcome.result.success else "error"
-                state["attempts"] = outcome.result.attempts
-                live.done += 1
-                dirty = True
-        if abort is None:
-            # 镜头边界兜底：读一次数据库里的取消标记（设计 §6）；注册表事件是本进程的快捷通知。
-            cancel_hit = await _cancel_requested(session, job.id) or handle.cancel_event.is_set()
-            if cancel_hit:
-                abort = "cancelled"  # 用户取消与网络失败同时发生时，取消优先
-            elif failure is not None:
-                abort = "llm_error"
-            if abort is not None:
-                handle.request_cancel()
-        if dirty or abort is not None:
-            # persist 以 commit 收尾：接下来的等待（LLM 在途）不占用数据库事务。
-            await persist()
+            for task in done - {waiter}:
+                outcome = task.result()
+                state = states[pending.pop(task)]
+                if outcome.stopped:
+                    continue  # 因停止信号没开跑：终态由 abort 类型统一标记（cancelled / skipped）
+                if outcome.cancelled:
+                    if state["status"] in DETAIL_ACTIVE:
+                        state["status"] = "cancelled"
+                    abort = abort or "cancelled"
+                    dirty = True
+                elif outcome.error is not None:
+                    state["status"] = "error"
+                    failure = outcome.error
+                    dirty = True
+                else:
+                    shot = shots_by_id[outcome.shot_id]
+                    # 先落库提交（设计 §6：完成一镜存一镜）——崩溃窗口内镜头不丢，
+                    # 重发时该镜 dsl_status 已 ok，不会被重复生成。
+                    await projects_service._store_generated_scene(session, shot, outcome.result)
+                    await session.commit()
+                    # 再标 ok/error、done 加一（进度与明细随后一起提交）。
+                    state["status"] = "ok" if outcome.result.success else "error"
+                    state["attempts"] = outcome.result.attempts
+                    live.done += 1
+                    dirty = True
+            if abort is None:
+                # 镜头边界兜底：读一次数据库里的取消标记（设计 §6）；注册表事件是本进程的快捷通知。
+                cancel_hit = (
+                    await _cancel_requested(session, job.id) or handle.cancel_event.is_set()
+                )
+                if cancel_hit:
+                    abort = "cancelled"  # 用户取消与网络失败同时发生时，取消优先
+                elif failure is not None:
+                    abort = "llm_error"
+                if abort is not None:
+                    handle.request_cancel()
+            if dirty or abort is not None:
+                # persist 以 commit 收尾：接下来的等待（LLM 在途）不占用数据库事务。
+                await persist()
+    except Exception:
+        # 调度器自身异常退出（bug、落库失败）：排空在途 worker——取消它们的 LLM 单元、
+        # 取回全部结果，不留孤儿协程在后台继续烧 token；任务随后按 internal_error 置失败。
+        logger.exception("AI 任务 %s 调度循环异常退出，排空在途 worker", job.id)
+        handle.request_cancel()
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        raise
 
     if abort == "cancelled":
         await _abort_cancelled(session, job, live)
