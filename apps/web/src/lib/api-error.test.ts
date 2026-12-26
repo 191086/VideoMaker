@@ -80,6 +80,28 @@ test("friendlyMessage 把底层异常换成一句话说明，原文进 detail", 
   // 限流按状态码判断：传 error 对象才认 429。
   const limited = parseApiError(429, "Too Many Requests", { detail: "上游限流" });
   assert.equal(friendlyMessage(limited).message, "AI 服务限流中，请稍等片刻再重试。");
+  // 只靠状态码命中：detail 换成无文本特征的说明，状态路径单独可达。
+  const limitedByStatus = friendlyMessage(parseApiError(429, "Too Many Requests", { detail: "本窗口配额已用尽" }));
+  assert.equal(limitedByStatus.message, "AI 服务限流中，请稍等片刻再重试。");
+  assert.equal(limitedByStatus.detail, "本窗口配额已用尽");
+  // 同样的文本不是 429 就不误判。
+  assert.equal(friendlyMessage(parseApiError(400, "Bad Request", { detail: "本窗口配额已用尽" })).message, "本窗口配额已用尽");
+  // 5xx 状态行（后端没给 detail 时的 "500 Internal Server Error"）也换成人话。
+  const serverError = friendlyMessage(parseApiError(500, "Internal Server Error", undefined));
+  assert.equal(serverError.message, "后端服务暂时不可用，请稍后重试。");
+  assert.equal(serverError.detail, "500 Internal Server Error");
+  // 带底层细节的 502 同样按状态命中，原文进 detail。
+  const badGateway = friendlyMessage(parseApiError(502, "Bad Gateway", { detail: "upstream reset" }));
+  assert.equal(badGateway.message, "后端服务暂时不可用，请稍后重试。");
+  // 5xx 只做兜底：文本特征命中时给具体文案，不被通用「服务暂时不可用」吞掉。
+  const ttsDown = friendlyMessage(parseApiError(502, "Bad Gateway", { detail: "配音失败：edge-tts 合成失败：TimeoutError:" }));
+  assert.equal(ttsDown.message, "配音服务暂时不可用（超时或网络中断），请稍后重试。");
+  const llmDown = friendlyMessage(
+    parseApiError(502, "Bad Gateway", { detail: "LLM 调用失败：LLM 请求失败：RemoteProtocolError: peer closed connection" }),
+  );
+  assert.equal(llmDown.message, "AI 服务连接中断，请稍后重试。");
+  // 4xx 业务错误不走状态替换。
+  assert.equal(friendlyMessage(parseApiError(404, "Not Found", { detail: "项目不存在" })).message, "项目不存在");
   // 业务文本里恰好含数字 429：不是状态码来源，不误判。
   const looksLike429 = friendlyMessage("删除失败：素材仍被 429 个分镜引用");
   assert.equal(looksLike429.message, "删除失败：素材仍被 429 个分镜引用");
