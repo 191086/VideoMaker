@@ -550,6 +550,78 @@ class RenderJobOut(_ORM):
     finished_at: datetime | None
 
 
+# ---------------------------------------------------------------------------
+# AI job（长任务，走查 #3）：storyboard / ai_refine / tts 共用一套契约
+# ---------------------------------------------------------------------------
+
+
+class AiJobCreate(BaseModel):
+    """发起 AI 任务。请求体按 kind 区分（设计文档 Part B §2.3）。
+
+    首期只实现 storyboard 的真实执行；ai_refine / tts 的 runner 在后续 PR 接入，
+    提前发起会得到 400。
+    """
+
+    kind: Literal["storyboard", "ai_refine", "tts"]
+    # storyboard：沿用同步接口的参数语义。
+    regenerate: bool = False
+    confirm_review_errors: bool = False
+    # ai_refine：单镜任务，target_shot_id 记在这里。
+    shot_id: str | None = Field(default=None, max_length=36)
+    max_rounds: int | None = Field(default=None, ge=1, le=4)
+    # tts：默认只配未配音镜头（mode="missing"），all 是整批重配。
+    mode: Literal["missing", "all"] = "missing"
+    shot_ids: list[str] | None = None
+    voice: str | None = Field(default=None, max_length=64)
+    style: str | None = Field(default=None, max_length=32)
+    rate: int | None = Field(default=None, ge=-50, le=50)
+
+    @model_validator(mode="after")
+    def _check_kind_fields(self) -> AiJobCreate:
+        if self.kind == "ai_refine" and not self.shot_id:
+            raise ValueError("发起 AI 优化必须指定 shot_id")
+        return self
+
+    def to_request(self) -> dict:
+        """发起参数存进 detail.request，调度循环按 kind 取用；只存显式给出的字段。"""
+        return self.model_dump(exclude={"kind"}, exclude_unset=True)
+
+
+class AiJobShotOut(BaseModel):
+    """明细里一个镜头的进度条目（storyboard / tts）。"""
+
+    shot_id: str
+    title: str
+    status: str  # pending | running | ok | error | skipped | cancelled
+    attempts: int = 0
+
+
+class AiJobOut(BaseModel):
+    """AI 任务的进度契约（与 RenderJobOut 同构）。done / total / phase / shots / steps
+    存在 detail JSON 里，出接口时展开；elapsed_seconds 由 started_at 即时计算不落库。"""
+
+    id: str
+    project_id: str
+    kind: str
+    status: str
+    progress: float
+    done: int
+    total: int
+    phase: str | None
+    current_step: str | None
+    shots: list[AiJobShotOut]
+    steps: list[dict]
+    target_shot_id: str | None
+    result: dict | None
+    cancel_requested: bool
+    error_code: str | None
+    error: str | None
+    elapsed_seconds: float
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
 class ComponentMeta(BaseModel):
     element_types: list[str] = ELEMENT_TYPES
     animation_types: list[str] = ANIMATION_TYPES

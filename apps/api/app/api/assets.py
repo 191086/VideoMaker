@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.api.deps import ensure_asset_project_idle, get_db
 from app.schemas.api import AssetOut, ProjectOut
 from app.services import assets as svc
 
@@ -30,7 +30,11 @@ async def set_cover(asset_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.set_cover(db, asset_id)
 
 
-@router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/assets/{asset_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(ensure_asset_project_idle)],
+)
 async def delete_asset(asset_id: str, db: AsyncSession = Depends(get_db)):
     """删除素材；仍被分镜场景引用时返回 409，并列出引用它的分镜。"""
     await svc.delete_asset(db, asset_id)

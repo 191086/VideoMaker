@@ -1,7 +1,7 @@
 import pytest
 
 from app.schemas.scene import validate_scene
-from app.services.director import Director
+from app.services.director import Director, _animation_end, _normalize_scene
 from app.services.llm.mock import MockLLMClient, build_mock_scene
 
 
@@ -237,3 +237,61 @@ def test_resolve_provider_name_follows_config(monkeypatch: pytest.MonkeyPatch) -
 
     _patch_settings(monkeypatch, llm_provider="openai_compatible", llm_api_key="k")
     assert llm_module.resolve_provider_name() == "openai_compatible"
+
+
+# ---------------------------------------------------------------------------
+# 校验修复链的健壮性（审查整改回归）
+# ---------------------------------------------------------------------------
+
+
+class _AlwaysInvalidLLM:
+    """永远输出过不了校验的 JSON：用于验证 on_attempt 只在有下一次重试时回调。"""
+
+    provider = "broken"
+
+    async def complete_json(self, *, task, system, payload, temperature=0.4, images=None):
+        return {}  # 缺 elements：校验必失败
+
+
+async def test_on_attempt_only_fires_while_retries_remain() -> None:
+    """m1 回归：最后一次校验失败后没有下一次重试，不再回调 on_attempt——
+    否则 UI 会显示「第 3/3 次校验重试」但其实不会再重试。"""
+    director = Director(_AlwaysInvalidLLM())
+    calls: list[int] = []
+
+    result = await director.scene(
+        shot_id="shot_1",
+        shot_title="标题",
+        narration="旁白",
+        visual="画面",
+        duration=8.0,
+        index=0,
+        total=1,
+        topic="梯度下降",
+        on_attempt=calls.append,
+    )
+
+    assert not result.success
+    assert result.attempts == 3
+    assert calls == [1, 2]
+
+
+def test_animation_end_tolerates_real_llm_output() -> None:
+    """M3 回归：真实 LLM 会输出 "5s" / null 这类非法 end。规范化不在这里崩——
+    非法值留在场景里，由 validate_scene 报类型错，走校验修复重试。"""
+    assert _animation_end("5s") == 0.0
+    assert _animation_end(None) == 0.0
+    assert _animation_end(2.5) == 2.5
+
+    scene = _normalize_scene(
+        {
+            "elements": [{"id": "a", "type": "text", "props": {"x": 0, "y": 0, "text": "hi"}}],
+            "animations": [{"target": "a", "type": "move", "at": 0, "duration": 1, "end": "abc"}],
+        },
+        shot_id="shot_1",
+        shot_title="标题",
+        duration=8.0,
+    )
+    validation = validate_scene(scene)
+    assert not validation.success
+    assert any("number" in issue.message for issue in validation.issues)

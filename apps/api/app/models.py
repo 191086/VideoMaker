@@ -1,4 +1,4 @@
-"""ORM 模型（Project / Shot / Asset / SceneVersion / RenderJob）。
+"""ORM 模型（Project / Shot / Asset / SceneVersion / RenderJob / AiJob）。
 
 分镜（Shot）直接挂在 Project 下并持有当前 Scene DSL；每次 AI 生成或用户修改
 都会写入一条 SceneVersion，用于失败回滚与历史追溯（PRD §10）。
@@ -11,7 +11,18 @@ import math
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -258,4 +269,51 @@ class RenderJob(Base):
     qc: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     """成片质量检测（PRD 第三阶段）：黑帧 / 静音 / 规格的问题清单与统计。"""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AiJob(Base):
+    """长任务（走查 #3）：storyboard / ai_refine / tts 共用一张表，与 RenderJob 契约同构。
+
+    detail 存进度明细（phase / done / total / shots[] / steps[] 与发起时的请求参数），
+    result 存终态结构化结果（storyboard 是 review_blocked 的问题清单）。同一项目同时
+    只允许一个进行中的任务，由部分唯一索引 uq_ai_jobs_active 兜底。
+    """
+
+    __tablename__ = "ai_jobs"
+    __table_args__ = (
+        Index(
+            "uq_ai_jobs_active",
+            "project_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    # storyboard | ai_refine | tts
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending"
+    )  # pending | running | succeeded | failed | cancelled
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    current_step: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    detail: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """进度明细：{ phase, done, total, shots: [...], steps: [...], request }。"""
+    target_shot_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    """作用对象是单个镜头（ai_refine）时的分镜 id；storyboard / tts 为空。"""
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    """终态结构化结果，按 kind 不同；review_blocked 的问题清单在这里。"""
+    error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # review_blocked | llm_error | tts_error | interrupted | NULL
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    """非空即已请求取消；调度循环据此中断剩余镜头。"""
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

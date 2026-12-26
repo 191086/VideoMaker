@@ -157,6 +157,16 @@ def scene_canvas(canvas: dict | None) -> dict:
     return {"width": width, "height": height, "background": "background"}
 
 
+def _animation_end(value: object) -> float:
+    """动画 end 的容错换算。真实 LLM 会输出 "5s" / null 这类非法值，这里不抛——
+    非法值原样留在场景里，由 validate_scene 报类型错走修复重试（PRD §9.4），
+    而不是让整个生成流程带着一个绕过校验链的异常崩掉。"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _normalize_scene(
     raw: dict,
     *,
@@ -176,7 +186,11 @@ def _normalize_scene(
     scene["canvas"] = scene_canvas(canvas)
 
     max_end = max(
-        (float(a.get("end", 0)) for a in scene.get("animations", []) if isinstance(a, dict)),
+        (
+            _animation_end(a.get("end", 0))
+            for a in scene.get("animations", [])
+            if isinstance(a, dict)
+        ),
         default=0,
     )
     scene["duration"] = max(float(duration), math.ceil(max_end * 10) / 10)
@@ -461,11 +475,14 @@ class Director:
         style: dict | None = None,
         canvas: dict | None = None,
         template_hint: dict | None = None,
+        on_attempt: Callable[[int], None] | None = None,
     ) -> SceneGenResult:
         """生成分镜场景。canvas 是项目的画布（输出比例），决定安全区、分区与布局原型的几何。
 
         template_hint 是组合优先检索命中的场景模板说明（PRD §5.4）：存在时导演优先按
         模板骨架（layout 原型 + 动画清单）组织画面，参数按本镜头内容替换。
+        on_attempt 在每次校验未通过、即将重试时被调用（参数是刚失败的尝试序号），
+        长任务用它更新进度；重试逻辑与上限不变。
         """
         shot = {
             "id": shot_id,
@@ -497,6 +514,7 @@ class Director:
             shot=shot,
             style=style,
             canvas=canvas,
+            on_attempt=on_attempt,
         )
 
     async def edit_scene(
@@ -510,6 +528,7 @@ class Director:
         locked_elements: list[str] | None = None,
         images: Sequence[bytes] | None = None,
         system: str = prompts.EDIT_SYSTEM,
+        on_attempt: Callable[[int], None] | None = None,
     ) -> SceneGenResult:
         # 修改不改画幅：画布沿用场景自己的，安全区与分区说明按它生成。
         canvas = scene.get("canvas") or None
@@ -530,6 +549,7 @@ class Director:
             style=scene.get("style"),
             images=images,
             canvas=canvas,
+            on_attempt=on_attempt,
         )
 
     async def critique_scene(
@@ -702,6 +722,7 @@ class Director:
         style: dict | None = None,
         images: Sequence[bytes] | None = None,
         canvas: dict | None = None,
+        on_attempt: Callable[[int], None] | None = None,
     ) -> SceneGenResult:
         max_attempts = max(1, self.settings.llm_max_repair_attempts)
         last_issues: list[SceneIssue] = []
@@ -729,6 +750,9 @@ class Director:
             logger.warning(
                 "Scene 生成未通过校验（第 %d 次）：%s", attempt, validation.issue_lines()[:5]
             )
+            if on_attempt is not None and attempt < max_attempts:
+                # 还有下一次重试才回调：最后一次校验失败没有「第 3/3 次重试」可显示。
+                on_attempt(attempt)
             payload = {
                 **payload,
                 "previous_output": raw,

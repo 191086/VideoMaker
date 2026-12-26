@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import health_router
+from app.api.ai_jobs import router as ai_jobs_router
 from app.api.assets import router as assets_router
 from app.api.components import router as components_router
 from app.api.manim import router as manim_router
@@ -19,6 +20,7 @@ from app.api.share import router as share_router
 from app.api.shots import router as shots_router
 from app.api.templates import router as templates_router
 from app.core.config import get_settings
+from app.services.ai_jobs import JobConflictError, scan_at_startup, shutdown_jobs
 from app.services.assets import AssetInUseError, AssetTooLargeError
 from app.services.llm import LLMError
 from app.services.manim import ManimError
@@ -36,7 +38,11 @@ async def lifespan(_: FastAPI):
         await asyncio.to_thread(get_storage().ensure_bucket)
     except Exception as error:  # noqa: BLE001 - 存储不可用不应阻止 API 启动，健康检查会暴露问题
         logger.warning("MinIO 暂不可用，跳过 bucket 初始化：%s", error)
+    # 启动扫描：上个进程残留的进行中任务置终态（已请求取消的置 cancelled）。
+    await scan_at_startup()
     yield
+    # 关闭时尽力置终态；置不上的由下次启动扫描兜底。
+    await shutdown_jobs()
 
 
 def create_app() -> FastAPI:
@@ -52,6 +58,7 @@ def create_app() -> FastAPI:
     )
 
     application.include_router(health_router, prefix="/api")
+    application.include_router(ai_jobs_router)
     application.include_router(projects_router)
     application.include_router(shots_router)
     application.include_router(render_jobs_router)
@@ -88,6 +95,20 @@ def create_app() -> FastAPI:
                 "detail": {
                     "message": str(exc),
                     "issues": [i.as_dict() for i in exc.issues],
+                }
+            },
+        )
+
+    # AI 任务冲突：重复发起 job_already_running / 任务进行中写受保护路由 project_job_running。
+    @application.exception_handler(JobConflictError)
+    async def _job_conflict(_: Request, exc: JobConflictError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "code": exc.code,
+                    "job_id": exc.job.id if exc.job is not None else None,
+                    "kind": exc.job.kind if exc.job is not None else None,
                 }
             },
         )
