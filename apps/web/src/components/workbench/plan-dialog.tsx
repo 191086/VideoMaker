@@ -6,7 +6,7 @@ import { Icon } from "@/components/icon";
 import { BriefFieldLabel } from "@/components/brief-field";
 import { StringListEditor } from "@/components/list-editor";
 import { Alert, Button, Input, Select, Textarea, iconButton } from "@/components/ui";
-import { api, describeError, friendlyMessage } from "@/lib/api";
+import { api, friendlyMessage } from "@/lib/api";
 import { MAX_FOCUS_POINTS, TONES, briefDiffers, briefDraftOf, emptyBrief, sanitizeBrief, type BriefDraft } from "@/lib/brief";
 import { MAX_LIST_ITEMS, MAX_OUTLINE_ITEMS, MAX_TARGET_DURATION, MIN_TARGET_DURATION, PLAN_SECTION_LABELS, clampDuration, mergeSection, planDiffers, sanitizePlan } from "@/lib/plan";
 import type { BriefField, Plan, PlanOutlineItem, PlanSection, Project, ProjectDetail } from "@/lib/types";
@@ -145,7 +145,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
   const closeNow = () => {
     if (draft && dirty) {
       // 不等保存完成就关：失败时工作台已经看不到这个弹窗，错误交给顶部的错误条。
-      persist(draft, audience, brief).catch((err: unknown) => onSaveError(`策划保存失败：${describeError(err)}`));
+      persist(draft, audience, brief).catch((err: unknown) => onSaveError(`策划保存失败：${friendlyMessage(err).message}`));
     }
     close();
   };
