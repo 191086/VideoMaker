@@ -42,7 +42,7 @@ function job(overrides: Partial<AiJob> = {}): AiJob {
   };
 }
 
-const shot = (status: AiJobShotDetail["status"]): AiJobShotDetail => ({ id: `s-${status}`, title: "t", status });
+const shot = (status: AiJobShotDetail["status"]): AiJobShotDetail => ({ shot_id: `s-${status}`, title: "t", status });
 
 test("isJobActive 只认 pending / running，不看 kind", () => {
   for (const status of ["pending", "running"] as const) assert.equal(isJobActive(job({ status })), true);
@@ -100,12 +100,17 @@ test("storyboardOutcome 六分支", () => {
     kind: "interrupted",
     done: 3,
   });
+  // internal_error（可续跑的任务级失败）
+  assert.deepEqual(storyboardOutcome(job({ status: "failed", error_code: "internal_error", done: 4, shots: [shot("ok"), shot("ok"), shot("cancelled")] })), {
+    kind: "internal_error",
+    done: 2,
+  });
   // 进行中返回 null
   assert.equal(storyboardOutcome(job({ status: "running" })), null);
   assert.equal(storyboardOutcome(job({ status: "pending" })), null);
 });
 
-test("storyboardTerminalNotice：六分支文案，review_blocked 不走提示", () => {
+test("storyboardTerminalNotice：各终态文案，review_blocked 不走提示", () => {
   const text = (outcome: ReturnType<typeof storyboardOutcome>) => outcome && storyboardTerminalNotice(outcome)?.text;
   assert.equal(text(storyboardOutcome(job({ status: "succeeded", shots: [shot("ok")] }))), "分镜生成完成");
   assert.equal(
@@ -120,6 +125,10 @@ test("storyboardTerminalNotice：六分支文案，review_blocked 不走提示",
   assert.equal(
     text(storyboardOutcome(job({ status: "failed", error_code: "interrupted", shots: [shot("ok"), shot("ok"), shot("ok"), shot("pending")] }))),
     "服务重启导致生成中断，已完成的 3 镜已保存",
+  );
+  assert.equal(
+    text(storyboardOutcome(job({ status: "failed", error_code: "internal_error", shots: [shot("ok"), shot("cancelled")] }))),
+    "系统内部异常导致任务中止，已完成的镜头已保留，请重新发起",
   );
   assert.equal(storyboardTerminalNotice({ kind: "review_blocked", issues: [] }), null);
   // tone：全部成功 success，其余 warning

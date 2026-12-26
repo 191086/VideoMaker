@@ -117,6 +117,10 @@ test("friendlyMessage 把底层异常换成一句话说明，原文进 detail", 
   // 其它 409 冲突不受影响。
   const other409 = friendlyMessage(parseApiError(409, "Conflict", { detail: { message: "仍被引用", shots: [] } }));
   assert.equal(other409.message, "仍被引用");
+  // 任务级 internal_error（文本特征）：给可续跑的中性说明，原文进 detail。
+  const internal = friendlyMessage("任务中止：internal_error: runner crashed");
+  assert.equal(internal.message, "系统内部异常导致任务中止，已完成的镜头已保留，请重新发起。");
+  assert.ok(internal.detail.includes("internal_error"));
   // 业务文本里恰好含数字 429：不是状态码来源，不误判。
   const looksLike429 = friendlyMessage("删除失败：素材仍被 429 个分镜引用");
   assert.equal(looksLike429.message, "删除失败：素材仍被 429 个分镜引用");

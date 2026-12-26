@@ -15,14 +15,15 @@ export interface AiReviewIssue {
 
 export type AiJobKind = "storyboard" | "ai_refine" | "tts";
 export type AiJobStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
-export type AiJobErrorCode = "review_blocked" | "llm_error" | "tts_error" | "interrupted" | null;
+export type AiJobErrorCode = "review_blocked" | "llm_error" | "tts_error" | "interrupted" | "internal_error" | null;
 
 /** 任务明细里单个镜头（storyboard）的状态。 */
 export type AiJobItemStatus = "pending" | "running" | "ok" | "error" | "skipped" | "cancelled";
 
 export interface AiJobShotDetail {
-  id: string;
-  title?: string;
+  /** 后端契约字段名是 shot_id（与 shots 表主键同名），别按镜匹配时拿 undefined。 */
+  shot_id: string;
+  title: string;
   status: AiJobItemStatus;
   /** 校验重试次数（第 k/3 次）。 */
   attempts?: number;
@@ -124,6 +125,7 @@ export type StoryboardOutcome =
   | { kind: "partial"; done: number; failed: number }
   | { kind: "review_blocked"; issues: AiReviewIssue[] }
   | { kind: "llm_error"; message: string | null; done: number }
+  | { kind: "internal_error"; done: number }
   | { kind: "cancelled"; done: number }
   | { kind: "interrupted"; done: number };
 
@@ -143,6 +145,7 @@ export function storyboardOutcome(job: AiJob): StoryboardOutcome | null {
       return { kind: "review_blocked", issues: Array.isArray(issues) ? issues : [] };
     }
     if (job.error_code === "interrupted") return { kind: "interrupted", done: shotsOkCount(job) };
+    if (job.error_code === "internal_error") return { kind: "internal_error", done: shotsOkCount(job) };
     return { kind: "llm_error", message: job.error, done: shotsOkCount(job) };
   }
   return null;
@@ -164,6 +167,8 @@ export function storyboardTerminalNotice(outcome: StoryboardOutcome): { text: st
       return { text: `生成中断：${outcome.message ?? "AI 服务异常"}。已完成的 ${outcome.done} 镜已保存`, tone: "warning" };
     case "interrupted":
       return { text: `服务重启导致生成中断，已完成的 ${outcome.done} 镜已保存`, tone: "warning" };
+    case "internal_error":
+      return { text: "系统内部异常导致任务中止，已完成的镜头已保留，请重新发起", tone: "warning" };
     case "review_blocked":
       return null;
   }

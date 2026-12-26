@@ -86,6 +86,7 @@ const FRIENDLY_PATTERNS: [RegExp, string][] = [
   [/timed?\s*out|TimeoutError|超时/i, "请求超时，请稍后重试。"],
   [/Failed to fetch|NetworkError|Load failed|无法连接后端/i, "网络连接失败，请检查网络或后端服务是否在运行。"],
   [/Too Many Requests|限流/i, "AI 服务限流中，请稍等片刻再重试。"],
+  [/internal_error/i, "系统内部异常导致任务中止，已完成的镜头已保留，请重新发起。"],
 ];
 
 /** 长任务契约（设计 §5.3）的 409 冲突码 → 一句话说明；detail 是 {code, job_id, kind}。 */

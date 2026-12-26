@@ -247,12 +247,21 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 同项目写操作的锁（设计 §7）：run()/busy 照旧管同步短操作，jobActive 把后台任务也算进来。
   const lock = busy !== null || jobActive;
   // 生成期间禁止撤销 / 重做（设计 §7）：任务手里的镜头快照会被历史跳转打乱。
+  // history 对象每渲染都是新的：走 ref 保持回调稳定，快捷键监听只订阅一次。
+  const historyRef = useRef(history);
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
+  const jobActiveRef = useRef(jobActive);
+  useEffect(() => {
+    jobActiveRef.current = jobActive;
+  }, [jobActive]);
   const undoIfIdle = useCallback(() => {
-    if (!jobActive) history.undo();
-  }, [history, jobActive]);
+    if (!jobActiveRef.current) historyRef.current.undo();
+  }, []);
   const redoIfIdle = useCallback(() => {
-    if (!jobActive) history.redo();
-  }, [history, jobActive]);
+    if (!jobActiveRef.current) historyRef.current.redo();
+  }, []);
   useUndoShortcuts(undoIfIdle, redoIfIdle);
 
   /** 把后端返回的分镜视为已同步：之后的自动保存不会把它再原样提交一遍。 */
@@ -318,6 +327,7 @@ export function Workbench({ projectId }: { projectId: string }) {
   useEffect(() => {
     selectedShotIdRef.current = selectedShotId;
   }, [selectedShotId]);
+  // 保存失败时把错误抛给调用方：防抖路径在定时器里吞掉（只展示），flush 路径向上传播（阻止发起任务）。
   const saveNow = useCallback(
     (shotId: string, patch: ShotPatch, snapshot: string) =>
       api
@@ -331,16 +341,23 @@ export function Workbench({ projectId }: { projectId: string }) {
         .catch((err: unknown) => {
           setSaveState("error");
           setError(err);
+          throw err;
         }),
     [replace],
   );
-  /** 发起 AI 任务前把还在防抖窗口里的改动立刻落库：任务按开始时的文案快照生成。 */
+  /**
+   * 发起 AI 任务前把还在防抖窗口里的改动立刻落库：任务按开始时的文案快照生成，
+   * 必须等 PATCH 落库后再发起，否则 runner 读到的还是旧文案。返回 Promise.all，
+   * 任一保存失败即拒绝（调用方不发起）。
+   */
   const flushPendingSaves = useCallback(() => {
+    const writes: Promise<unknown>[] = [];
     pending.current.forEach((entry, shotId) => {
       clearTimeout(entry.timer);
       pending.current.delete(shotId);
-      void saveNow(shotId, entry.patch, entry.snapshot);
+      writes.push(saveNow(shotId, entry.patch, entry.snapshot));
     });
+    return Promise.all(writes);
   }, [saveNow]);
   const scheduleSave = useCallback(
     (shotId: string, patch: ShotPatch, snapshot: string, delay = 600) => {
@@ -352,7 +369,8 @@ export function Workbench({ projectId }: { projectId: string }) {
       const merged = { ...(entry?.patch ?? {}), ...patch };
       const timer = setTimeout(() => {
         pending.current.delete(shotId);
-        void saveNow(shotId, merged, snapshot);
+        // 防抖路径的失败已经在 saveNow 里展示，这里不往上抛（没有调用方接）。
+        saveNow(shotId, merged, snapshot).catch(() => {});
       }, delay);
       pending.current.set(shotId, { timer, patch: merged, snapshot });
       setSaveState("saving");
@@ -906,7 +924,9 @@ export function Workbench({ projectId }: { projectId: string }) {
    */
   const startStoryboardJob = useCallback(
     async (options: { regenerate?: boolean; confirmReviewErrors?: boolean } = {}) => {
-      flushPendingSaves();
+      // 等 PATCH 真正落库再发起：runner 开头就读 project.shots，不等的话会按旧文案快照生成。
+      // 保存失败（reject）直接向上抛给 run() 的错误横幅，不发起任务。
+      await flushPendingSaves();
       try {
         const job = await api.startAiJob(projectId, {
           kind: "storyboard",
@@ -920,12 +940,14 @@ export function Workbench({ projectId }: { projectId: string }) {
           const job = await api.getAiJob(err.data.job_id);
           setAiJob(job);
           setReviewIssues(null);
+          // 接管到的可能已经结束（另一端刚跑完）：走终态分支刷新与提示，别停在空状态。
+          if (!isJobActive(job)) handleTerminalJob(job, "recovery");
           return;
         }
         throw err;
       }
     },
-    [flushPendingSaves, projectId, setAiJob],
+    [flushPendingSaves, handleTerminalJob, projectId, setAiJob],
   );
 
   /** 取消（设计 §8）：confirm 后按钮停在「正在取消…」直到轮询看到终态。 */
@@ -962,7 +984,9 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 取消按钮在 jobActive 期间必须可点（lock 含 jobActive，对取消不适用），发起 / 继续才吃锁。
   const storyboardCancelling = cancellingJob || (jobActive && aiJob?.cancel_requested === true);
   const resumeRemaining =
-    !jobActive && aiJob?.status === "failed" && aiJob.error_code === "llm_error" ? remainingStoryboardCount(shots) : 0;
+    !jobActive && aiJob?.status === "failed" && (aiJob.error_code === "llm_error" || aiJob.error_code === "internal_error")
+      ? remainingStoryboardCount(shots)
+      : 0;
 
   const generatePlan = () =>
     run("生成策划", async () => {
@@ -1215,7 +1239,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         <MusicDialog
           project={project}
           assets={assets}
-          busy={Boolean(busy)}
+          busy={lock}
           initialKey={musicPreselect}
           close={() => {
             setMusicOpen(false);
@@ -1451,7 +1475,7 @@ export function Workbench({ projectId }: { projectId: string }) {
                 />
                 </div>
               ) : sidebarTab === "publish" ? (
-                <PublishPanel project={project} onProject={mergeProject} onError={(message) => setError(String(message))} />
+                <PublishPanel project={project} onProject={mergeProject} onError={(message) => setError(String(message))} coverLocked={jobActive} />
               ) : (
                 <PlanSummary
                   project={project}
@@ -1473,7 +1497,8 @@ export function Workbench({ projectId }: { projectId: string }) {
             subtitleStyle={project?.subtitle_style ?? undefined}
             music={project?.music}
             projectDuration={project?.duration}
-            onOpenMusic={() => setMusicOpen(true)}
+            onOpenMusic={jobActive ? undefined : () => setMusicOpen(true)}
+            musicLocked={jobActive}
             selectedElementId={selectedElementId}
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
             onDragStartElement={setSelectedElementId}

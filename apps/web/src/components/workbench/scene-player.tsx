@@ -35,6 +35,8 @@ interface ScenePlayerProps {
   onResizeElement?: (id: string, box: ElementBox) => void;
   /** AI 任务进行中画布只读（设计 §7）：拖动与角柄缩放停用，点选浏览保留。 */
   editable?: boolean;
+  /** AI 任务进行中背景音乐入口禁用（owner 决策⑤）：时间轴音乐轨按钮停用。 */
+  musicLocked?: boolean;
 }
 
 interface PlayerProps extends ScenePlayerProps {
@@ -129,7 +131,7 @@ function syncBgmTime(bgm: HTMLAudioElement, time: number, music: MusicData, sour
   bgm.currentTime = bgmSourceTime(time, music, sourceDuration);
 }
 
-function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOpenMusic, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, editable = true, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
+function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOpenMusic, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, editable = true, musicLocked = false, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
   // 没有选中分镜时用示例场景占位；画布换成项目的（横屏项目的占位框也是横的）。
   const fallback = useMemo(
     () => (canvas ? { ...FALLBACK_SCENE, canvas: { ...canvas, background: FALLBACK_SCENE.canvas.background } } : FALLBACK_SCENE),
@@ -448,6 +450,7 @@ function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOp
           music={music}
           projectDuration={projectDuration}
           onOpenMusic={onOpenMusic}
+          musicLocked={musicLocked}
         />
       ) : null}
       {/* 配音随主时间轴播放（见上方联动逻辑），原生 audio 控件不再单独露出。 */}

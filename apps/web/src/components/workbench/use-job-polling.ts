@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { POLL_BACKOFF_THRESHOLD, isJobActive, pollIntervalMs, type AiJob } from "@/lib/ai-job";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 
 /**
  * AI 任务的通用轮询（设计 §8）：正常 2 秒一次；连续失败 3 次起改 10 秒退避并置
@@ -35,8 +35,13 @@ export function useJobPolling(options: { jobId: string | null; onJob: (job: AiJo
           onJobRef.current(job);
           if (isJobActive(job)) schedule();
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (cancelled) return;
+          // 任务不存在 / 无权限：退避也不会好，停止轮询（连接提示一并撤下）。
+          if (err instanceof ApiError && (err.status === 404 || err.status === 401)) {
+            setLost(null);
+            return;
+          }
           consecutiveFailures += 1;
           if (consecutiveFailures >= POLL_BACKOFF_THRESHOLD) setLost({ jobId });
           schedule();

@@ -198,7 +198,7 @@ export function PlanDialog({ project, busy, readOnly = false, close, onProject, 
                 min={MIN_TARGET_DURATION}
                 max={MAX_TARGET_DURATION}
                 value={draft?.target_duration ?? 60}
-                disabled={!draft}
+                disabled={!draft || readOnly}
                 onChange={(event) => {
                   update({ target_duration: Number(event.target.value) });
                   markGiven("target_duration");
@@ -208,7 +208,7 @@ export function PlanDialog({ project, busy, readOnly = false, close, onProject, 
             </label>
             <label className="text-sm text-muted">
               <BriefFieldLabel label="表达方式" origin={brief.origins.tone} />
-              <Select value={brief.tone} onChange={(event) => editBrief({ tone: event.target.value })}>
+              <Select value={brief.tone} disabled={readOnly} onChange={(event) => editBrief({ tone: event.target.value })}>
                 {TONES.map((tone) => (
                   <option key={tone} value={tone}>
                     {tone}
@@ -250,7 +250,7 @@ export function PlanDialog({ project, busy, readOnly = false, close, onProject, 
         {draft ? (
           <>
             <Section title={PLAN_SECTION_LABELS.title} hint={REGEN_HINTS.title} busy={lock} regenerating={regenerating === "title"} onRegenerate={() => void regenerate("title")}>
-              <Input value={draft.title} aria-label={PLAN_SECTION_LABELS.title} onChange={(event) => update({ title: event.target.value })} />
+              <Input value={draft.title} aria-label={PLAN_SECTION_LABELS.title} disabled={readOnly} onChange={(event) => update({ title: event.target.value })} />
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.core_points} hint={REGEN_HINTS.core_points} busy={lock} regenerating={regenerating === "core_points"} onRegenerate={() => void regenerate("core_points")}>
@@ -258,7 +258,7 @@ export function PlanDialog({ project, busy, readOnly = false, close, onProject, 
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.narrative_logic} hint={REGEN_HINTS.narrative_logic} busy={lock} regenerating={regenerating === "narrative_logic"} onRegenerate={() => void regenerate("narrative_logic")}>
-              <Textarea rows={4} aria-label={PLAN_SECTION_LABELS.narrative_logic} value={draft.narrative_logic} onChange={(event) => update({ narrative_logic: event.target.value })} />
+              <Textarea rows={4} aria-label={PLAN_SECTION_LABELS.narrative_logic} value={draft.narrative_logic} disabled={readOnly} onChange={(event) => update({ narrative_logic: event.target.value })} />
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.outline} hint={REGEN_HINTS.outline} busy={lock} regenerating={regenerating === "outline"} onRegenerate={() => void regenerate("outline")}>
@@ -270,7 +270,7 @@ export function PlanDialog({ project, busy, readOnly = false, close, onProject, 
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.hook} hint={REGEN_HINTS.hook} busy={lock} regenerating={regenerating === "hook"} onRegenerate={() => void regenerate("hook")}>
-              <Textarea rows={3} aria-label={PLAN_SECTION_LABELS.hook} value={draft.hook} onChange={(event) => update({ hook: event.target.value })} />
+              <Textarea rows={3} aria-label={PLAN_SECTION_LABELS.hook} value={draft.hook} disabled={readOnly} onChange={(event) => update({ hook: event.target.value })} />
             </Section>
 
             <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
