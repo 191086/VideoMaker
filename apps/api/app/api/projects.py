@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.api.deps import ensure_project_idle, get_db
 from app.schemas.api import (
     BriefExtractRequest,
     BriefOut,
@@ -47,7 +47,11 @@ async def get_project(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.get_project(db, project_id, with_shots=True)
 
 
-@router.post("/{project_id}/import-script", response_model=ProjectDetail)
+@router.post(
+    "/{project_id}/import-script",
+    response_model=ProjectDetail,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def import_script(project_id: str, db: AsyncSession = Depends(get_db)):
     """把项目创建时带的视频脚本整理成分镜（替换现有分镜）。"""
     return await svc.import_script(db, project_id)
@@ -79,7 +83,11 @@ async def save_template(
     )
 
 
-@router.post("/{project_id}/apply-style", response_model=ProjectDetail)
+@router.post(
+    "/{project_id}/apply-style",
+    response_model=ProjectDetail,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def apply_style(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.apply_style_preset(db, project_id)
 
@@ -92,7 +100,11 @@ async def duplicate_project(project_id: str, db: AsyncSession = Depends(get_db))
     return await svc.duplicate_project(db, project_id)
 
 
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def delete_project(project_id: str, db: AsyncSession = Depends(get_db)):
     await svc.delete_project(db, project_id)
 
@@ -108,7 +120,11 @@ async def generate_plan(
     )
 
 
-@router.post("/{project_id}/script", response_model=ProjectDetail)
+@router.post(
+    "/{project_id}/script",
+    response_model=ProjectDetail,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def generate_script(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.generate_script(db, project_id)
 
@@ -119,7 +135,11 @@ async def review_project(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.review_project(db, project_id)
 
 
-@router.post("/{project_id}/storyboard", response_model=ProjectDetail)
+@router.post(
+    "/{project_id}/storyboard",
+    response_model=ProjectDetail,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def generate_storyboard(
     project_id: str,
     payload: StoryboardRequest | None = None,
@@ -132,7 +152,11 @@ async def generate_storyboard(
     )
 
 
-@router.post("/{project_id}/tts", response_model=ProjectDetail)
+@router.post(
+    "/{project_id}/tts",
+    response_model=ProjectDetail,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def generate_tts(
     project_id: str, payload: TTSRequest | None = None, db: AsyncSession = Depends(get_db)
 ):
@@ -172,18 +196,30 @@ async def export_checks(project_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post(
-    "/{project_id}/export", response_model=RenderJobOut, status_code=status.HTTP_202_ACCEPTED
+    "/{project_id}/export",
+    response_model=RenderJobOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(ensure_project_idle)],
 )
 async def export_project(project_id: str, db: AsyncSession = Depends(get_db)):
     return await svc.create_export_job(db, project_id)
 
 
-@router.post("/{project_id}/shots", response_model=ShotOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{project_id}/shots",
+    response_model=ShotOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def add_shot(project_id: str, payload: ShotCreate, db: AsyncSession = Depends(get_db)):
     return await svc.add_shot(db, project_id, payload)
 
 
-@router.post("/{project_id}/shots/merge", response_model=ProjectDetail)
+@router.post(
+    "/{project_id}/shots/merge",
+    response_model=ProjectDetail,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def merge_shots(
     project_id: str, payload: ShotsMergeRequest, db: AsyncSession = Depends(get_db)
 ):
@@ -191,7 +227,11 @@ async def merge_shots(
     return await svc.merge_shots(db, project_id, payload.shot_ids)
 
 
-@router.post("/{project_id}/shots/reorder", response_model=ProjectDetail)
+@router.post(
+    "/{project_id}/shots/reorder",
+    response_model=ProjectDetail,
+    dependencies=[Depends(ensure_project_idle)],
+)
 async def reorder_shots(project_id: str, payload: dict, db: AsyncSession = Depends(get_db)):
     order = payload.get("order")
     if not isinstance(order, list) or not all(isinstance(item, str) for item in order):

@@ -33,7 +33,12 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from minio.error import S3Error  # noqa: E402
 from sqlalchemy import create_engine, make_url, text  # noqa: E402
 from sqlalchemy.exc import OperationalError  # noqa: E402
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine  # noqa: E402
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    create_async_engine,  # noqa: E402
+)
 
 import app.models  # noqa: E402, F401 - 把全部 ORM 模型注册到 Base.metadata，供建表使用
 from app.api.deps import get_db  # noqa: E402
@@ -213,6 +218,35 @@ def fake_silence_pad(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+async def isolated_ai_jobs(monkeypatch):
+    """AI 任务的调度循环在测试里默认不可用：会话工厂直接抛错——意外发起的任务会立刻
+    暴露，而不是偷偷连到开发库。要真跑调度循环的测试用 job_runner 覆盖会话工厂；
+    只验证接口语义的测试用 paused_jobs 阻止 spawn。残留协程在测试结束后取消。"""
+    import asyncio
+
+    from app.services import ai_jobs as ai_jobs_service
+
+    def _forbidden():
+        raise AssertionError(
+            "测试里 AI 任务调度循环使用了默认会话工厂；"
+            "用 job_runner（绑定测试事务）或 paused_jobs（不启动）覆盖"
+        )
+
+    monkeypatch.setattr(ai_jobs_service, "_open_session", _forbidden)
+    yield
+    handles = list(ai_jobs_service._handles.values())
+    ai_jobs_service._handles.clear()
+    for handle in handles:
+        if handle.task is not None:
+            handle.task.cancel()
+    if handles:
+        await asyncio.gather(
+            *(handle.task for handle in handles if handle.task is not None),
+            return_exceptions=True,
+        )
+
+
+@pytest.fixture(autouse=True)
 def isolated_media(monkeypatch, tmp_path) -> MemoryStorage:
     """任何测试都不真正运行 Manim / FFmpeg、不触碰 MinIO：对象存储换成内存实现，
     Manim 渲染与素材探测 / 缩略图换成确定性假实现。
@@ -319,22 +353,28 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-async def db(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+async def db_connection(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+    """测试事务所在的连接：AI 任务调度循环的会话需要绑定到同一条连接时用它。"""
+    async with engine.connect() as connection:
+        yield connection
+
+
+@pytest.fixture
+async def db(db_connection: AsyncConnection) -> AsyncIterator[AsyncSession]:
     """每个测试独占一个连接事务，结束后整体回滚，测试之间互不污染。
 
     服务层里的 commit 在此模式下只释放保存点，数据不会真正落到测试库。
     """
-    async with engine.connect() as connection:
-        transaction = await connection.begin()
-        session = AsyncSession(
-            bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
-        )
-        try:
-            yield session
-        finally:
-            await session.close()
-            if transaction.is_active:
-                await transaction.rollback()
+    transaction = await db_connection.begin()
+    session = AsyncSession(
+        bind=db_connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    )
+    try:
+        yield session
+    finally:
+        await session.close()
+        if transaction.is_active:
+            await transaction.rollback()
 
 
 # ---------------------------------------------------------------------------
