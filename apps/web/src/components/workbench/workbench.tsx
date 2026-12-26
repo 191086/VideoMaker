@@ -130,8 +130,12 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 存原始错误对象：friendlyMessage 按 ApiError 的状态码命中（429 / 5xx），先 descried 成字符串就丢了状态。
   const [error, setError] = useState<unknown>(null);
   // 中性提示（如「已另存为模板」）与部分成功的警示提示共用一个槽位：与错误分开，tone 决定配色。
-  const [notice, setNoticeState] = useState<{ text: string; tone: "success" | "warning" } | null>(null);
-  const setNotice = useCallback((text: string, tone: "success" | "warning" = "success") => setNoticeState({ text, tone }), []);
+  // source 标记提示的来源（如 "tts"）：后续同类操作成功时只清自己的提示，不碰别处刚设的。
+  const [notice, setNoticeState] = useState<{ text: string; tone: "success" | "warning"; source?: string } | null>(null);
+  const setNotice = useCallback(
+    (text: string, tone: "success" | "warning" = "success", source?: string) => setNoticeState({ text, tone, source }),
+    [],
+  );
   const [componentOpen, setComponentOpen] = useState(false);
   const componentImportRef = useRef<HTMLInputElement>(null);
   const importComponentPackage = async (file: File | undefined) => {
@@ -798,8 +802,8 @@ export function Workbench({ projectId }: { projectId: string }) {
         setProject((prev) => (prev ? { ...prev, ...detail } : detail));
         history.replace(detail.shots);
         markSynced(detail.shots);
-        // 成功清掉上一次中断留下的警示提示：提示槽只反映最近一次配音的结果。
-        setNoticeState(null);
+        // 成功只清配音自己留下的警示提示：别处刚设的提示（组件导入、模板保存）不受影响。
+        setNoticeState((current) => (current?.source === "tts" ? null : current));
       } catch (error) {
         // 批量配音可能部分成功（例如第 1 镜成功、第 2 镜超时失败）：
         // 先刷新拿到已完成的部分，让镜头卡片的「已配音」标记如实反映，再抛错提示。
@@ -809,7 +813,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           history.replace(detail.shots);
           markSynced(detail.shots);
           const after = detail.shots.filter((shot) => shot.has_audio).length;
-          setNotice(ttsResumeNotice(after - before, after, detail.shots.length), "warning");
+          setNotice(ttsResumeNotice(after - before, after, detail.shots.length), "warning", "tts");
         } catch {
           // 刷新失败就只报原错误，不叠加第二个错误。
         }
