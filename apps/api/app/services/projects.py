@@ -63,7 +63,7 @@ from app.services.director import (
     scene_canvas,
 )
 from app.services.layouts import materialize_layout
-from app.services.llm import get_llm
+from app.services.llm import get_llm, resolve_provider_name
 from app.services.storage import get_storage
 
 logger = logging.getLogger(__name__)
@@ -340,7 +340,8 @@ async def create_project(db, data: ProjectCreate) -> Project:
         narrative_pattern=data.narrative_pattern,
         # 创建时就写入真实导演来源：前端徽章在首次生成前如实显示（列默认值是 "mock"，
         # 不写的话真实 LLM 环境下的新项目会一直顶着「Mock 导演」直到第一次生成）。
-        llm_provider=Director(get_llm()).provider,
+        # 只取名字不构造客户端：get_llm() 会为真实供应商建 httpx.AsyncClient，没人关闭它。
+        llm_provider=resolve_provider_name(),
     )
     if data.brief is not None:
         # 创作要求是主题与受众的来源：建项目时单独填的受众并入进去，

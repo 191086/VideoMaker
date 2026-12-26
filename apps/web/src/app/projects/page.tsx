@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, describeError, friendlyMessage } from "@/lib/api";
+import { api, friendlyMessage } from "@/lib/api";
 import type { Project, ProjectStatus } from "@/lib/types";
 import { Icon } from "@/components/icon";
 import { ProjectCard } from "@/components/project-card";
@@ -31,7 +31,7 @@ export default function AllProjectsPage() {
       const result = await api.importSharePackage(file);
       router.push(`/projects/${result.project_id}`);
     } catch (err) {
-      setImportError(friendlyMessage(describeError(err)).message);
+      setImportError(friendlyMessage(err).message);
     } finally {
       setImporting(false);
     }
@@ -48,7 +48,7 @@ export default function AllProjectsPage() {
           setProjects(data);
           setError(null);
         })
-        .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message)),
+        .catch((err: unknown) => setError(friendlyMessage(err).message)),
     [],
   );
 
@@ -186,7 +186,7 @@ export default function AllProjectsPage() {
                         setToast(`已复制「${p.name}」`);
                         load();
                       })
-                      .catch((err: unknown) => setError(friendlyMessage(describeError(err)).message));
+                      .catch((err: unknown) => setError(friendlyMessage(err).message));
                   }}
                 />
               ))}

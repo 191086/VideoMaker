@@ -211,6 +211,34 @@ def test_mock_scene_passes_validation_directly() -> None:
         assert validation.success, validation.issue_lines()
 
 
+def _patch_settings(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> None:
+    from types import SimpleNamespace
+
+    import app.services.llm as llm_module
+    from app.core.config import get_settings as real_get_settings
+
+    base = real_get_settings()
+    fake = SimpleNamespace(**{**base.model_dump(), **overrides})
+    monkeypatch.setattr(llm_module, "get_settings", lambda: fake)
+
+
+def test_resolve_provider_name_follows_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """建项目只解析来源名，不构造真实客户端（那会留下无人关闭的 httpx 连接池）。"""
+    import app.services.llm as llm_module
+
+    _patch_settings(monkeypatch, llm_provider="mock", llm_api_key="")
+    assert llm_module.resolve_provider_name() == "mock"
+
+    # auto：有 key 走真实供应商，没 key 用 mock。
+    _patch_settings(monkeypatch, llm_provider="auto", llm_api_key="")
+    assert llm_module.resolve_provider_name() == "mock"
+    _patch_settings(monkeypatch, llm_provider="auto", llm_api_key="k")
+    assert llm_module.resolve_provider_name() == "openai_compatible"
+
+    _patch_settings(monkeypatch, llm_provider="openai_compatible", llm_api_key="k")
+    assert llm_module.resolve_provider_name() == "openai_compatible"
+
+
 # ---------------------------------------------------------------------------
 # 校验修复链的健壮性（审查整改回归）
 # ---------------------------------------------------------------------------
