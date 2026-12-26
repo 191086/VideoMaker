@@ -1,8 +1,13 @@
-"""AI 任务纯逻辑的单测：进度换算、步骤文案与契约展开（不依赖数据库）。"""
+"""AI 任务纯逻辑的单测：进度换算、步骤文案、契约展开与取消/冲突原语（不依赖数据库）。"""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+from sqlalchemy.exc import IntegrityError
 
 from app.models import AiJob
+from app.schemas.api import AiJobCreate
+from app.services import ai_jobs as ai_jobs_service
 from app.services.ai_jobs import ai_job_out, progress_ratio, shot_step_label
 
 
@@ -105,3 +110,56 @@ def test_ai_job_out_without_started_at_reports_zero_elapsed() -> None:
 
     assert out.status == "pending"
     assert out.elapsed_seconds == 0.0
+
+
+# ---------------------------------------------------------------------------
+# 取消与冲突原语（审查整改回归）
+# ---------------------------------------------------------------------------
+
+
+async def test_run_unit_refuses_to_start_after_cancel_request() -> None:
+    """M1 回归：取消在「上一次落库提交」期间到达时 units 为空，request_cancel 遍历
+    不到任何在途单元——run_unit 入口必须再查一次 cancel_event，否则下一个 LLM 单元
+    （如 review）会照常启动并完整跑完。"""
+    handle = ai_jobs_service._JobHandle()
+    handle.cancel_event.set()
+    ran = False
+
+    async def unit() -> str:
+        nonlocal ran
+        ran = True
+        return "ran"
+
+    coro = unit()
+    result = await handle.run_unit(coro)
+
+    assert result is ai_jobs_service._CANCELLED
+    assert ran is False
+    assert coro.cr_await is None  # 协程已被关闭，不会挂起等着被回收警告
+
+
+def test_only_the_active_unique_index_translates_to_conflict() -> None:
+    """m5 回归：只有撞上 uq_ai_jobs_active 才翻译成 409；FK 等其他完整性错误不掩盖。"""
+
+    def integrity(orig) -> IntegrityError:
+        return IntegrityError("INSERT INTO ai_jobs ...", {}, orig)
+
+    assert ai_jobs_service._is_active_index_violation(
+        integrity(SimpleNamespace(diag=SimpleNamespace(constraint_name="uq_ai_jobs_active")))
+    )
+    assert ai_jobs_service._is_active_index_violation(
+        integrity(Exception('duplicate key value violates unique constraint "uq_ai_jobs_active"'))
+    )
+    assert not ai_jobs_service._is_active_index_violation(
+        integrity(SimpleNamespace(diag=SimpleNamespace(constraint_name="fk_ai_jobs_project_id")))
+    )
+    assert not ai_jobs_service._is_active_index_violation(
+        integrity(Exception("foreign key violation"))
+    )
+
+
+def test_to_request_keeps_only_explicit_fields() -> None:
+    """m7 回归：detail.request 只存显式给出的字段，缺省值不落库。"""
+    assert AiJobCreate(kind="storyboard").to_request() == {}
+    explicit = AiJobCreate(kind="storyboard", regenerate=True, confirm_review_errors=True)
+    assert explicit.to_request() == {"regenerate": True, "confirm_review_errors": True}

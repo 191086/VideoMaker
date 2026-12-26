@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AiJob, Project, SceneVersion
@@ -44,14 +45,22 @@ class FakeLLM:
     def __init__(self) -> None:
         self._mock = MockLLMClient()
         self.review_issues: list[dict] | None = None
+        self.hold_review = False  # review 停闸：未 set 的 review_gate 让审核调用停住（可被取消）
+        self.review_gate = asyncio.Event()
+        self.review_entered = asyncio.Event()
         self.scene_error: Exception | None = None
         self.invalid_scene_times = 0
+        self.poison_scene_ends = 0  # 前 N 个 scene 响应带 end:"abc"（真实 LLM 会输出的非法值）
         self.pass_through = 10**9
         self.gate = asyncio.Event()  # 停闸点：未 set 时 scene 调用停在这里（可被取消打断）
         self.on_park = None  # 停闸点回调（在调度协程内串行执行，用自己的短会话）
         self.scene_calls = 0
 
     async def complete_json(self, *, task, system, payload, temperature=0.4, images=None):
+        if task == "review":
+            self.review_entered.set()
+            if self.hold_review:
+                await self.review_gate.wait()  # 默认停闸：等待期间可被取消打断
         if task == "review" and self.review_issues is not None:
             return {"issues": self.review_issues}
         if task == "scene":
@@ -65,9 +74,18 @@ class FakeLLM:
             if self.invalid_scene_times > 0:
                 self.invalid_scene_times -= 1
                 return {}  # 缺 elements：校验失败，导演走修复重试
-        return await self._mock.complete_json(
+        result = await self._mock.complete_json(
             task=task, system=system, payload=payload, temperature=temperature, images=images
         )
+        if task == "scene" and self.poison_scene_ends > 0:
+            self.poison_scene_ends -= 1
+            scene = dict(result)
+            animations = [dict(item) for item in scene.get("animations") or []]
+            if animations:
+                animations[0]["end"] = "abc"
+                scene["animations"] = animations
+            return scene
+        return result
 
 
 @pytest.fixture
@@ -537,12 +555,35 @@ async def test_startup_scan_marks_stale_jobs(db: AsyncSession) -> None:
     second = Project(name="乙", topic="乙")
     db.add_all([first, second])
     await db.flush()
-    running = AiJob(project_id=first.id, kind="storyboard", status="running")
+    running = AiJob(
+        project_id=first.id,
+        kind="storyboard",
+        status="running",
+        detail={
+            "phase": "shots",
+            "done": 1,
+            "total": 3,
+            "shots": [
+                {"shot_id": "s1", "title": "a", "status": "ok", "attempts": 1},
+                {"shot_id": "s2", "title": "b", "status": "running", "attempts": 0},
+                {"shot_id": "s3", "title": "c", "status": "pending", "attempts": 0},
+            ],
+        },
+    )
     cancelling = AiJob(
         project_id=second.id,
         kind="storyboard",
         status="running",
         cancel_requested_at=datetime.now(UTC),
+        detail={
+            "phase": "shots",
+            "done": 0,
+            "total": 2,
+            "shots": [
+                {"shot_id": "s4", "title": "d", "status": "running", "attempts": 0},
+                {"shot_id": "s5", "title": "e", "status": "pending", "attempts": 0},
+            ],
+        },
     )
     db.add_all([running, cancelling])
     await db.flush()
@@ -557,5 +598,132 @@ async def test_startup_scan_marks_stale_jobs(db: AsyncSession) -> None:
     assert running.finished_at is not None
     assert cancelling.status == "cancelled"
     assert cancelling.error_code is None
+    # 明细与终态一致：已落库的镜保持 ok，其余按中断类型标 skipped / cancelled（m3）。
+    assert [shot["status"] for shot in running.detail["shots"]] == ["ok", "skipped", "skipped"]
+    assert [shot["status"] for shot in cancelling.detail["shots"]] == ["cancelled", "cancelled"]
     # 置完终态后部分唯一索引释放：同一项目可以重新发起（无 active 冲突）。
     assert await ai_jobs_service.find_active_job(db, first.id) is None
+
+
+# ---------------------------------------------------------------------------
+# 审查整改回归（PR #8 复审）
+# ---------------------------------------------------------------------------
+
+
+async def test_cancel_during_review_interrupts_review_unit(
+    client: AsyncClient, project: dict, job_runner: None, fake_llm: FakeLLM
+) -> None:
+    """审核 LLM 在途时取消：审核单元立刻中断，镜头全部标 cancelled，无场景落库。"""
+    await _scripted_project(client, project)
+    fake_llm.hold_review = True
+    job = await _start_job(client, project["id"])
+    await asyncio.wait_for(fake_llm.review_entered.wait(), timeout=5)
+
+    cancelled = await client.post(f"/api/ai-jobs/{job['id']}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["cancel_requested"] is True
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "cancelled"
+    assert [shot["status"] for shot in body["shots"]] == ["cancelled"] * 6
+    assert body["done"] == 0
+    detail = (await client.get(f"/api/projects/{project['id']}")).json()
+    assert all(shot["scene"] is None for shot in detail["shots"])
+
+
+async def test_invalid_animation_end_repairs_then_shot_errors(
+    client: AsyncClient, project: dict, job_runner: None, fake_llm: FakeLLM
+) -> None:
+    """M3 回归：真实 LLM 会输出非法 end（如 "5s"/null）。规范化不再抛异常——非法值
+    进校验修复链，重试耗尽后该镜标 error（保留旧场景口径），其余镜头照常，任务按
+    「跑完但有遗留」成功，没有孤儿 worker。"""
+    await _scripted_project(client, project)
+    fake_llm.poison_scene_ends = 3  # 第 1 镜的 3 次尝试全部带 end:"abc"
+
+    job = await _start_job(client, project["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "succeeded"
+    assert body["shots"][0]["status"] == "error"
+    assert body["shots"][0]["attempts"] == 3
+    assert [shot["status"] for shot in body["shots"][1:]] == ["ok"] * 5
+    detail = (await client.get(f"/api/projects/{project['id']}")).json()
+    first, *rest = detail["shots"]
+    assert first["dsl_status"] == "error" and first["scene"] is None
+    assert all(shot["dsl_status"] == "ok" for shot in rest)
+    assert detail["status"] != "storyboarded"  # 有未通过镜头，不置 storyboarded
+
+
+async def test_scheduler_crash_marks_job_failed_and_drains_workers(
+    client: AsyncClient, project: dict, job_runner: None, fake_llm: FakeLLM, monkeypatch
+) -> None:
+    """调度循环自身异常（M3 防线）：排空在途 worker（不留孤儿协程），任务按
+    internal_error 置失败而不是 error_code=NULL 的泛化失败。"""
+    await _scripted_project(client, project)
+
+    async def boom(db, shot, result, **kwargs):
+        raise RuntimeError("落库失败")
+
+    monkeypatch.setattr(ai_jobs_service.projects_service, "_store_generated_scene", boom)
+    job = await _start_job(client, project["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "failed"
+    assert body["error_code"] == "internal_error"
+    assert "内部异常" in body["error"]
+
+
+class _SessionWithBrokenGet:
+    """首查即抛瞬时 DB 错误的会话代理：模拟 claim 之前的数据库故障（M2 回归）。"""
+
+    def __init__(self, real) -> None:
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    async def get(self, *args, **kwargs):
+        raise OperationalError("SELECT ai_jobs ...", {}, RuntimeError("db down"))
+
+    async def __aenter__(self):
+        await self._real.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return await self._real.__aexit__(*exc_info)
+
+
+async def test_transient_failure_before_claim_marks_pending_job_failed(
+    client: AsyncClient, db_connection, project: dict, monkeypatch
+) -> None:
+    """M2 回归：claim 前的瞬时异常也要把 pending 任务置终态——否则它永远占着部分
+    唯一索引，项目无法再发起任何任务（409），且 error_code 不得是 NULL。"""
+    await _scripted_project(client, project)
+    calls = {"n": 0}
+
+    def factory():
+        calls["n"] += 1
+        session = AsyncSession(
+            bind=db_connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
+        if calls["n"] == 1:
+            return _SessionWithBrokenGet(session)
+        return session
+
+    monkeypatch.setattr(ai_jobs_service, "_open_session", factory)
+    job = await _start_job(client, project["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "failed"
+    assert body["error_code"] == "internal_error"
+    assert "内部异常" in body["error"]
+
+    # 终态已置：部分唯一索引释放，项目可以再次发起（不再 409 job_already_running）。
+    resumed = await client.post(
+        f"/api/projects/{project['id']}/ai-jobs", json={"kind": "storyboard"}
+    )
+    assert resumed.status_code == 202
