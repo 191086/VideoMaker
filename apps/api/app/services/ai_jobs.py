@@ -62,12 +62,16 @@ _SHUTDOWN_GRACE_SECONDS = 5.0
 
 
 class JobConflictError(Exception):
-    """HTTP 409：job_already_running（重复发起）或 project_job_running（受保护路由）。"""
+    """HTTP 409：job_already_running（重复发起）或 project_job_running（受保护路由）。
 
-    def __init__(self, *, code: str, job: AiJob | None) -> None:
+    message 是人类可读的通用文案（前端按 kind 换词仍以 code 为键），409 detail 恒带。
+    """
+
+    def __init__(self, *, code: str, job: AiJob | None, message: str) -> None:
         super().__init__(code)
         self.code = code
         self.job = job
+        self.message = message
 
 
 class _TaskFailure(Exception):
@@ -114,6 +118,7 @@ def ai_job_out(job: AiJob, *, now: datetime | None = None) -> AiJobOut:
         if isinstance(item, dict)
     ]
     steps = [item for item in detail.get("steps") or [] if isinstance(item, dict)]
+    ok_count = sum(1 for shot in shots if shot.status == "ok")
     end = job.finished_at or now or datetime.now(UTC)
     elapsed = (end - job.started_at).total_seconds() if job.started_at else 0.0
     return AiJobOut(
@@ -124,6 +129,7 @@ def ai_job_out(job: AiJob, *, now: datetime | None = None) -> AiJobOut:
         progress=job.progress,
         done=int(detail.get("done") or 0),
         total=int(detail.get("total") or 0),
+        shots_ok=ok_count,
         phase=detail.get("phase"),
         current_step=job.current_step,
         shots=shots,
@@ -199,7 +205,10 @@ def _open_session() -> AsyncSession:
 
 def _spawn(job_id: str) -> None:
     """发起调度协程并登记句柄。测试可把它换成不启动的版本（任务停在 pending）。"""
-    handle = _JobHandle(task=asyncio.create_task(_run_job(job_id)))
+    handle = _JobHandle()
+    # 句柄显式传参：shutdown_jobs 会先清注册表再发优雅取消，尚未首次执行的调度协程
+    # 若回查注册表会拿到全新句柄（cancel_event 未置位），优雅取消信号就丢了。
+    handle.task = asyncio.create_task(_run_job(job_id, handle))
     _handles[job_id] = handle
 
 
@@ -258,7 +267,11 @@ async def start_ai_job(db, project_id: str, payload: AiJobCreate) -> AiJob:
             raise ValueError("还没有分镜脚本，请先生成脚本")
     active = await find_active_job(db, project_id)
     if active is not None:
-        raise JobConflictError(code="job_already_running", job=active)
+        raise JobConflictError(
+            code="job_already_running",
+            job=active,
+            message="已有任务进行中，可取消后再试",
+        )
     job = AiJob(
         project_id=project_id,
         kind=payload.kind,
@@ -277,7 +290,11 @@ async def start_ai_job(db, project_id: str, payload: AiJobCreate) -> AiJob:
         active = await find_active_job(db, project_id)
         if active is None:
             raise
-        raise JobConflictError(code="job_already_running", job=active) from None
+        raise JobConflictError(
+            code="job_already_running",
+            job=active,
+            message="已有任务进行中，可取消后再试",
+        ) from None
     await db.refresh(job)
     _spawn(job.id)
     return job
@@ -346,7 +363,12 @@ async def interrupt_stale_jobs(db) -> int:
 
 
 async def scan_at_startup() -> None:
-    """lifespan 启动钩子：清理上个进程残留的任务。数据库暂不可用时只警告。"""
+    """lifespan 启动钩子：清理上个进程残留的任务。数据库暂不可用时只警告。
+
+    单进程语义（设计 §3.2）：本扫描不区分任务是哪个进程的——多 worker 部署时它会
+    把其他 worker 正在跑的任务也置终态。当前部署是单 uvicorn 进程；将来多 worker
+    须先给任务加进程归属（如 worker id 列）再放开。
+    """
     try:
         async with _open_session() as session:
             count = await interrupt_stale_jobs(session)
@@ -388,10 +410,10 @@ async def shutdown_jobs() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _run_job(job_id: str) -> None:
+async def _run_job(job_id: str, handle: _JobHandle) -> None:
     try:
         async with _open_session() as session:
-            await _run_job_session(session, job_id, _handles.get(job_id) or _JobHandle())
+            await _run_job_session(session, job_id, handle)
     except asyncio.CancelledError:
         raise  # 进程关闭：启动扫描 / 关闭钩子兜底置终态
     except Exception:
@@ -427,7 +449,13 @@ async def _run_job_session(session: AsyncSession, job_id: str, handle: _JobHandl
         return  # 与「取消打到还没开跑」竞争失败：任务已被置 cancelled
     runner = RUNNERS.get(job.kind)
     if runner is None:  # 防御：发起入口已经挡过一次
-        await _finish(session, job_id, STATUS_FAILED, error=f"AI 任务类型 {job.kind} 暂未支持")
+        await _finish(
+            session,
+            job_id,
+            STATUS_FAILED,
+            error_code=ERROR_INTERNAL,
+            error=f"AI 任务类型 {job.kind} 暂未支持",
+        )
         return
     try:
         await runner(session, job, handle)
@@ -565,100 +593,105 @@ async def _run_storyboard(session: AsyncSession, job: AiJob, handle: _JobHandle)
         job.detail = live.detail()
         await session.commit()
 
-    # ---- review：首次生成先跑内容审核，error 级问题阻塞（确认后带标记重新发起）----
-    if with_review:
-        live.current_step = "审核脚本内容"
-        await persist()
-        issues = await handle.run_unit(projects_service._review_shots(director, project, targets))
-        if issues is _CANCELLED:
-            await _abort_cancelled(session, job, live)
-            return
-        if has_errors(issues) and not confirm_review_errors:
-            blocked = projects_service.ReviewBlockedError(issues)
-            raise _TaskFailure(
-                code="review_blocked",
-                message=str(blocked),
-                result={"issues": [issue.as_dict() for issue in issues]},
-            )
-        live.done = 1
-        live.phase = "shots"
-        live.current_step = None
-        await persist()
-
-    # ---- shots：LLM 调用放进可取消单元，调度循环逐镜取结果、落库、更新进度 ----
+    # ---- review + shots：LLM 调用放进可取消单元，调度循环逐镜取结果、落库、更新进度。
+    # 失败统一走下面的 except：排空在途 worker（不留孤儿协程）、明细收尾（P3-3），
+    # 再由上层按错误码置终态。
     semaphore = asyncio.Semaphore(concurrency)
     pending: dict[asyncio.Task, str] = {}
-
-    for ordinal, (index, shot) in enumerate(targets, start=1):
-        state = states[shot.id]
-
-        async def worker(shot=shot, ordinal=ordinal, state=state, index=index) -> _ShotOutcome:
-            async with semaphore:
-                if handle.cancel_event.is_set() or handle.fail_event.is_set():
-                    return _ShotOutcome(shot_id=shot.id, stopped=True)
-                state["status"] = "running"
-                live.current_step = (
-                    shot_step_label(ordinal, len(targets), shot.title)
-                    if concurrency == 1
-                    else f"生成分镜 {live.done}/{len(targets)}"
-                )
-                handle.wake.set()
-                started = time.perf_counter()
-
-                def on_attempt(attempt: int) -> None:
-                    state["attempts"] = attempt
-                    if concurrency == 1:
-                        live.current_step = shot_step_label(
-                            ordinal,
-                            len(targets),
-                            shot.title,
-                            attempt=attempt,
-                            max_attempts=max_attempts,
-                        )
-                    logger.info(
-                        "AI 任务 %s 分镜「%s」第 %d 次校验未通过，开始重试（已 %.1f 秒）",
-                        job.id,
-                        shot.title,
-                        attempt,
-                        time.perf_counter() - started,
-                    )
-                    handle.wake.set()
-
-                try:
-                    result = await handle.run_unit(
-                        director.scene(
-                            **projects_service._scene_payload(
-                                project, shot, index=index, total=len(ordered)
-                            ),
-                            on_attempt=on_attempt,
-                        )
-                    )
-                except LLMError as error:
-                    # 网络级失败：置停止信号，还没开跑的镜头不再发起（中止其余镜头）。
-                    handle.fail_event.set()
-                    return _ShotOutcome(shot_id=shot.id, error=error)
-                elapsed = time.perf_counter() - started
-                if result is _CANCELLED:
-                    logger.info(
-                        "AI 任务 %s 分镜「%s」在第 %.1f 秒被取消", job.id, shot.title, elapsed
-                    )
-                    return _ShotOutcome(shot_id=shot.id, cancelled=True)
-                state["attempts"] = result.attempts
-                logger.info(
-                    "AI 任务 %s 分镜「%s」场景生成耗时 %.1f 秒（尝试 %d 次，%s）",
-                    job.id,
-                    shot.title,
-                    elapsed,
-                    result.attempts,
-                    "通过校验" if result.success else "未通过校验，保留旧场景",
-                )
-                return _ShotOutcome(shot_id=shot.id, result=result)
-
-        pending[asyncio.ensure_future(worker())] = shot.id
-
     abort: str | None = None
     failure: LLMError | None = None
     try:
+        # ---- review：首次生成先跑内容审核，error 级问题阻塞（确认后带标记重新发起）----
+        if with_review:
+            live.current_step = "审核脚本内容"
+            await persist()
+            issues = await handle.run_unit(
+                projects_service._review_shots(director, project, targets)
+            )
+            if issues is _CANCELLED:
+                await _abort_cancelled(session, job, live)
+                return
+            if has_errors(issues) and not confirm_review_errors:
+                blocked = projects_service.ReviewBlockedError(issues)
+                raise _TaskFailure(
+                    code="review_blocked",
+                    message=str(blocked),
+                    result={"issues": [issue.as_dict() for issue in issues]},
+                )
+            live.done = 1
+            live.phase = "shots"
+            live.current_step = None
+            await persist()
+
+        # ---- shots：LLM 调用放进可取消单元，调度循环逐镜取结果、落库、更新进度 ----
+
+        for ordinal, (index, shot) in enumerate(targets, start=1):
+            state = states[shot.id]
+
+            async def worker(shot=shot, ordinal=ordinal, state=state, index=index) -> _ShotOutcome:
+                async with semaphore:
+                    if handle.cancel_event.is_set() or handle.fail_event.is_set():
+                        return _ShotOutcome(shot_id=shot.id, stopped=True)
+                    state["status"] = "running"
+                    live.current_step = (
+                        shot_step_label(ordinal, len(targets), shot.title)
+                        if concurrency == 1
+                        else f"生成分镜 {live.done}/{len(targets)}"
+                    )
+                    handle.wake.set()
+                    started = time.perf_counter()
+
+                    def on_attempt(attempt: int) -> None:
+                        state["attempts"] = attempt
+                        if concurrency == 1:
+                            live.current_step = shot_step_label(
+                                ordinal,
+                                len(targets),
+                                shot.title,
+                                attempt=attempt,
+                                max_attempts=max_attempts,
+                            )
+                        logger.info(
+                            "AI 任务 %s 分镜「%s」第 %d 次校验未通过，开始重试（已 %.1f 秒）",
+                            job.id,
+                            shot.title,
+                            attempt,
+                            time.perf_counter() - started,
+                        )
+                        handle.wake.set()
+
+                    try:
+                        result = await handle.run_unit(
+                            director.scene(
+                                **projects_service._scene_payload(
+                                    project, shot, index=index, total=len(ordered)
+                                ),
+                                on_attempt=on_attempt,
+                            )
+                        )
+                    except LLMError as error:
+                        # 网络级失败：置停止信号，还没开跑的镜头不再发起（中止其余镜头）。
+                        handle.fail_event.set()
+                        return _ShotOutcome(shot_id=shot.id, error=error)
+                    elapsed = time.perf_counter() - started
+                    if result is _CANCELLED:
+                        logger.info(
+                            "AI 任务 %s 分镜「%s」在第 %.1f 秒被取消", job.id, shot.title, elapsed
+                        )
+                        return _ShotOutcome(shot_id=shot.id, cancelled=True)
+                    state["attempts"] = result.attempts
+                    logger.info(
+                        "AI 任务 %s 分镜「%s」场景生成耗时 %.1f 秒（尝试 %d 次，%s）",
+                        job.id,
+                        shot.title,
+                        elapsed,
+                        result.attempts,
+                        "通过校验" if result.success else "未通过校验，保留旧场景",
+                    )
+                    return _ShotOutcome(shot_id=shot.id, result=result)
+
+            pending[asyncio.ensure_future(worker())] = shot.id
+
         while pending:
             waiter = asyncio.ensure_future(handle.wake.wait())
             try:
@@ -711,26 +744,27 @@ async def _run_storyboard(session: AsyncSession, job: AiJob, handle: _JobHandle)
                 # persist 以 commit 收尾：接下来的等待（LLM 在途）不占用数据库事务。
                 await persist()
     except Exception:
-        # 调度器自身异常退出（bug、落库失败）：排空在途 worker——取消它们的 LLM 单元、
-        # 取回全部结果，不留孤儿协程在后台继续烧 token；任务随后按 internal_error 置失败。
-        logger.exception("AI 任务 %s 调度循环异常退出，排空在途 worker", job.id)
+        # 调度器自身异常退出（bug、落库失败、审核 LLM 网络错误）：排空在途 worker——
+        # 取消它们的 LLM 单元、取回全部结果，不留孤儿协程在后台继续烧 token；并把明细
+        # 收成与终态一致（P3-3，会话可能已坏，尽力而为），随后按对应错误码置终态。
+        logger.exception("AI 任务 %s 调度异常退出，排空在途 worker 并收尾明细", job.id)
         handle.request_cancel()
         for task in pending:
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        try:
+            await _settle_detail(session, job, live)
+        except Exception:
+            logger.warning("AI 任务 %s 明细收尾失败，由终态置写与启动扫描兜底", job.id)
         raise
 
     if abort == "cancelled":
         await _abort_cancelled(session, job, live)
         return
     if abort == "llm_error":
-        # 网络级失败中止剩余镜头：已落库的保留；没到终态的（含被中止的在途单元）标 skipped。
-        for item in live.shots:
-            if item["status"] not in ("ok", "error"):
-                item["status"] = "skipped"
-        live.current_step = None
-        await persist()
+        # 网络级失败中止剩余镜头：已落库的保留，没到终态的标 skipped，明细与终态一致。
+        await _settle_detail(session, job, live)
         raise _TaskFailure(code="llm_error", message=str(failure))
 
     # ---- finalize：全部 ok 时项目状态置 storyboarded（与同步路径同一口径）----
@@ -751,16 +785,26 @@ async def _run_storyboard(session: AsyncSession, job: AiJob, handle: _JobHandle)
     await _finish(session, job.id, STATUS_SUCCEEDED)
 
 
-async def _abort_cancelled(session: AsyncSession, job: AiJob, live: _Live) -> None:
-    """取消收尾：已落库（ok）与校验失败（error）的镜头保持原样，其余标 cancelled。"""
+async def _settle_detail(
+    session: AsyncSession, job: AiJob, live: _Live, *, active_to: str = "skipped"
+) -> None:
+    """终态收尾（P3-3）：明细里没到终态的条目标 active_to、清 current_step，随进度
+    一起提交。取消收尾与各失败路径（review_blocked / llm_error / internal_error）
+    共用——明细要与终态一致，不留「6 镜 pending、步骤文案还停在审核中」的残影。
+    已落库（ok）与校验失败（error）的镜头保持原样。"""
     for item in live.shots:
-        if item["status"] not in ("ok", "error"):
-            item["status"] = "cancelled"
+        if item["status"] in DETAIL_ACTIVE:
+            item["status"] = active_to
     live.current_step = None
     job.progress = progress_ratio(live.done, live.total)
     job.current_step = live.current_step
     job.detail = live.detail()
     await session.commit()
+
+
+async def _abort_cancelled(session: AsyncSession, job: AiJob, live: _Live) -> None:
+    """取消收尾：其余镜头标 cancelled，任务置 cancelled（已完成镜头保留）。"""
+    await _settle_detail(session, job, live, active_to="cancelled")
     await _finish(session, job.id, STATUS_CANCELLED)
 
 
