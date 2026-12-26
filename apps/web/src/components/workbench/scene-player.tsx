@@ -33,6 +33,8 @@ interface ScenePlayerProps {
   onDragElement: (id: string, delta: Point) => void;
   /** 拖动角柄缩放结束：提交新的位置与尺寸（画布坐标）。 */
   onResizeElement?: (id: string, box: ElementBox) => void;
+  /** AI 任务进行中画布只读（设计 §7）：拖动与角柄缩放停用，点选浏览保留。 */
+  editable?: boolean;
 }
 
 interface PlayerProps extends ScenePlayerProps {
@@ -127,7 +129,7 @@ function syncBgmTime(bgm: HTMLAudioElement, time: number, music: MusicData, sour
   bgm.currentTime = bgmSourceTime(time, music, sourceDuration);
 }
 
-function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOpenMusic, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
+function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOpenMusic, selectedElementId, onSelectElement, onDragStartElement, onDragElement, onResizeElement, editable = true, guides, onToggleGuides, zoom, onZoom, tracksOpen, onToggleTracks }: PlayerProps) {
   // 没有选中分镜时用示例场景占位；画布换成项目的（横屏项目的占位框也是横的）。
   const fallback = useMemo(
     () => (canvas ? { ...FALLBACK_SCENE, canvas: { ...canvas, background: FALLBACK_SCENE.canvas.background } } : FALLBACK_SCENE),
@@ -340,13 +342,14 @@ function PlayerInner({ shot, canvas, subtitleStyle, music, projectDuration, onOp
                     resolveMediaSrc={resolveMediaSrc}
                     selectedElementId={selectedElementId ?? undefined}
                     onElementClick={onSelectElement}
-                    onElementDragStart={(id) => {
+                    onElementDragStart={editable ? (id) => {
                       // 播放中拖动会让元素自己走位，先暂停再拖。
                       setPlaying(false);
                       onDragStartElement?.(id);
-                    }}
-                    onElementDragEnd={onDragElement}
-                    onElementResizeEnd={onResizeElement}
+                    } : undefined}
+                    // 拖动与角柄只在可编辑时下发：SceneRenderer 按回调是否存在开/关拖拽与缩放手柄。
+                    onElementDragEnd={editable ? onDragElement : undefined}
+                    onElementResizeEnd={editable ? onResizeElement : undefined}
                   />
                 </SceneEntrance>
                 {guides ? <SafeAreaGuides width={scene.canvas.width} height={scene.canvas.height} /> : null}
