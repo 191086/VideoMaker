@@ -108,7 +108,11 @@ export function friendlyMessage(error: unknown): { message: string; detail: stri
   const isApiError = error instanceof ApiError;
   const conflictCode = isApiError && typeof error.data.code === "string" ? error.data.code : null;
   const conflictHit = conflictCode ? JOB_CONFLICT_MESSAGES[conflictCode] : undefined;
-  if (conflictHit) return { message: conflictHit, detail: text };
+  if (conflictHit) {
+    // 后端给了贴合场景的 message（如删除项目的 409）就优先用它；没有时才用映射兜底。
+    const contextMessage = text && !text.startsWith("409 ") ? text : conflictHit;
+    return { message: contextMessage, detail: text };
+  }
   const status = isApiError ? error.status : 0;
   const patternHit = FRIENDLY_PATTERNS.find(([pattern]) => pattern.test(text))?.[1];
   const hit =

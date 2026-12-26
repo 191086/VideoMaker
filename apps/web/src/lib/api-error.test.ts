@@ -108,7 +108,8 @@ test("friendlyMessage 把底层异常换成一句话说明，原文进 detail", 
   const jobRunningWithMessage = friendlyMessage(
     parseApiError(409, "Conflict", { detail: { code: "job_already_running", message: "配音进行中", job_id: "j1" } }),
   );
-  assert.equal(jobRunningWithMessage.message, "已有任务进行中，可取消后再试。");
+  // 后端给了贴合场景的 message 时优先展示（如按 kind 换词、删除项目场景），映射只做兜底。
+  assert.equal(jobRunningWithMessage.message, "配音进行中");
   assert.equal(jobRunningWithMessage.detail, "配音进行中");
   const projectRunning = friendlyMessage(
     parseApiError(409, "Conflict", { detail: { code: "project_job_running", job_id: "j1", kind: "storyboard" } }),
