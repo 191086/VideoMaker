@@ -104,7 +104,9 @@ jobs:
   # 其他平台洗掉 baseline。
   visual-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Dockerfile 无 layer 缓存，每次构建 40+ 分钟，45 分钟会把已跑完的对比在收尾时取消
+    # （golden 全 0.000% 也照样取消）；放宽到与 visual-regen-amd64 一致。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 

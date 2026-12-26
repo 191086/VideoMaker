@@ -86,18 +86,34 @@ const FRIENDLY_PATTERNS: [RegExp, string][] = [
   [/timed?\s*out|TimeoutError|超时/i, "请求超时，请稍后重试。"],
   [/Failed to fetch|NetworkError|Load failed|无法连接后端/i, "网络连接失败，请检查网络或后端服务是否在运行。"],
   [/Too Many Requests|限流/i, "AI 服务限流中，请稍等片刻再重试。"],
+  [/internal_error/i, "系统内部异常导致任务中止，已完成的镜头已保留，请重新发起。"],
 ];
+
+/** 长任务契约（设计 §5.3）的 409 冲突码 → 一句话说明；detail 是 {code, job_id, kind}。 */
+const JOB_CONFLICT_MESSAGES: Record<string, string> = {
+  job_already_running: "已有任务进行中，可取消后再试。",
+  project_job_running: "任务进行中，暂不能修改分镜。",
+};
 
 /**
  * 面向用户的错误文案：把含底层异常细节（英文堆栈、协议名）的部分换成一句话的中文说明。
  * 返回 detail 是原始全文，给 title / 展开详情用；未命中特征时原样返回。
- * 入参可以传 error 对象或已 descried 的字符串。优先级：429 按状态码命中（不靠文本里恰好
- * 出现数字）；其余先按文本特征（5xx 的具体文案——配音、AI 连接中断——比通用兜底更可行动，
- * 不能被状态码吞掉），5xx 只在没有文本特征时兜底成「服务暂时不可用」。
+ * 入参可以传 error 对象或已 descried 的字符串。优先级：任务冲突码（409 detail.code，契约里
+ * 的结构化字段）→ 429 按状态码命中（不靠文本里恰好出现数字）→ 其余先按文本特征（5xx 的
+ * 具体文案——配音、AI 连接中断——比通用兜底更可行动，不能被状态码吞掉），5xx 只在无文本
+ * 特征时兜底成「服务暂时不可用」。
  */
 export function friendlyMessage(error: unknown): { message: string; detail: string } {
   const text = (typeof error === "string" ? error : describeError(error)).trim();
-  const status = error instanceof ApiError ? error.status : 0;
+  const isApiError = error instanceof ApiError;
+  const conflictCode = isApiError && typeof error.data.code === "string" ? error.data.code : null;
+  const conflictHit = conflictCode ? JOB_CONFLICT_MESSAGES[conflictCode] : undefined;
+  if (conflictHit) {
+    // 后端给了贴合场景的 message（如删除项目的 409）就优先用它；没有时才用映射兜底。
+    const contextMessage = text && !text.startsWith("409 ") ? text : conflictHit;
+    return { message: contextMessage, detail: text };
+  }
+  const status = isApiError ? error.status : 0;
   const patternHit = FRIENDLY_PATTERNS.find(([pattern]) => pattern.test(text))?.[1];
   const hit =
     status === 429

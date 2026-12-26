@@ -49,8 +49,10 @@ interface AssetsPanelProps {
   onDelete: (asset: Asset) => void;
   /** 上传过程中服务端拒绝或网络失败的原因（宿主给出）。 */
   uploadError: string | null;
-  /** AI 生成等长任务进行中：上传入口停用（服务端要保证项目状态一致）。 */
-  disabled?: boolean;
+  /** 同步长操作（如导出检查）进行中：上传入口暂用。AI 任务进行中上传是放开的（设计 §7）。 */
+  uploadDisabled?: boolean;
+  /** AI 任务进行中：插入 / 设封面 / 设为背景音乐 / 删除这些会碰项目数据的动作停用；上传不受影响。 */
+  editDisabled?: boolean;
 }
 
 /**
@@ -68,7 +70,8 @@ export function AssetsPanel({
   onSetMusic,
   onDelete,
   uploadError,
-  disabled,
+  uploadDisabled = false,
+  editDisabled = false,
 }: AssetsPanelProps) {
   const [filter, setFilter] = useState<Filter>("all");
   const [dragging, setDragging] = useState(false);
@@ -118,7 +121,7 @@ export function AssetsPanel({
     event.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
-    if (!disabled) take(event.dataTransfer.files);
+    if (!uploadDisabled) take(event.dataTransfer.files);
   };
 
   const visible = filter === "all" ? assets : assets.filter((asset) => asset.kind === filter);
@@ -130,7 +133,7 @@ export function AssetsPanel({
         <span className="text-base font-bold">
           素材 <span className="text-muted">{assets.length}</span>
         </span>
-        <button type="button" className={cn("rounded-lg px-2 py-1.5 text-xs font-medium text-accent-ink hover:bg-selected", disabled && "opacity-40")} onClick={() => inputRef.current?.click()} disabled={disabled} title={disabled ? "任务进行期间暂停上传（生成、配音、导出等），等当前任务完成后再试" : undefined}>
+        <button type="button" className={cn("rounded-lg px-2 py-1.5 text-xs font-medium text-accent-ink hover:bg-selected", uploadDisabled && "opacity-40")} onClick={() => inputRef.current?.click()} disabled={uploadDisabled}>
           <Icon name="upload" size={14} className="mr-1 inline" />
           上传
         </button>
@@ -153,8 +156,7 @@ export function AssetsPanel({
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          disabled={disabled}
-          title={disabled ? "任务进行期间暂停上传（生成、配音、导出等），等当前任务完成后再试" : undefined}
+          disabled={uploadDisabled}
           onDragEnter={onDragEnter}
           onDragOver={(event) => event.preventDefault()}
           onDragLeave={onDragLeave}
@@ -226,7 +228,7 @@ export function AssetsPanel({
                   <button
                     type="button"
                     onClick={() => insertable && onInsert(asset)}
-                    disabled={disabled || !insertable}
+                    disabled={editDisabled || !insertable}
                     title={insertable ? "插入到当前分镜的画布" : "音频素材用于背景音乐"}
                     aria-label={insertable ? `插入素材 ${asset.name}` : `素材 ${asset.name}`}
                     className="relative block aspect-[4/3] w-full bg-sidebar"
@@ -256,14 +258,14 @@ export function AssetsPanel({
                     <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{describeAsset(asset)}</div>
                     <div className="mt-1 flex flex-wrap gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                       {insertable ? (
-                        <button type="button" className={smallAction} disabled={disabled} onClick={() => onInsert(asset)}>
+                        <button type="button" className={smallAction} disabled={editDisabled} onClick={() => onInsert(asset)}>
                           插入画布
                         </button>
                       ) : (
                         <button
                           type="button"
                           className={cn(smallAction, "text-accent-ink hover:bg-selected hover:text-accent-ink")}
-                          disabled={disabled}
+                          disabled={editDisabled}
                           onClick={() => onSetMusic(asset)}
                           title="打开背景音乐设置并预选这条音频"
                         >
@@ -271,14 +273,14 @@ export function AssetsPanel({
                         </button>
                       )}
                       {asset.kind === "image" && !isCover ? (
-                        <button type="button" className={smallAction} disabled={disabled} onClick={() => onSetCover(asset)}>
+                        <button type="button" className={smallAction} disabled={editDisabled} onClick={() => onSetCover(asset)}>
                           设为封面
                         </button>
                       ) : null}
                       <button
                         type="button"
                         className={cn(smallAction, "ml-auto text-danger hover:bg-danger/10 hover:text-danger")}
-                        disabled={disabled}
+                        disabled={editDisabled}
                         onClick={() => onDelete(asset)}
                         aria-label={`删除素材 ${asset.name}`}
                       >

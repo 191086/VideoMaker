@@ -102,6 +102,26 @@ test("friendlyMessage 把底层异常换成一句话说明，原文进 detail", 
   assert.equal(llmDown.message, "AI 服务连接中断，请稍后重试。");
   // 4xx 业务错误不走状态替换。
   assert.equal(friendlyMessage(parseApiError(404, "Not Found", { detail: "项目不存在" })).message, "项目不存在");
+  // 长任务契约（设计 §5.3）的 409 冲突码按 detail.code 命中；detail 里带 message 时原文进 detail。
+  const jobRunning = friendlyMessage(parseApiError(409, "Conflict", { detail: { code: "job_already_running", job_id: "j1", kind: "tts" } }));
+  assert.equal(jobRunning.message, "已有任务进行中，可取消后再试。");
+  const jobRunningWithMessage = friendlyMessage(
+    parseApiError(409, "Conflict", { detail: { code: "job_already_running", message: "配音进行中", job_id: "j1" } }),
+  );
+  // 后端给了贴合场景的 message 时优先展示（如按 kind 换词、删除项目场景），映射只做兜底。
+  assert.equal(jobRunningWithMessage.message, "配音进行中");
+  assert.equal(jobRunningWithMessage.detail, "配音进行中");
+  const projectRunning = friendlyMessage(
+    parseApiError(409, "Conflict", { detail: { code: "project_job_running", job_id: "j1", kind: "storyboard" } }),
+  );
+  assert.equal(projectRunning.message, "任务进行中，暂不能修改分镜。");
+  // 其它 409 冲突不受影响。
+  const other409 = friendlyMessage(parseApiError(409, "Conflict", { detail: { message: "仍被引用", shots: [] } }));
+  assert.equal(other409.message, "仍被引用");
+  // 任务级 internal_error（文本特征）：给可续跑的中性说明，原文进 detail。
+  const internal = friendlyMessage("任务中止：internal_error: runner crashed");
+  assert.equal(internal.message, "系统内部异常导致任务中止，已完成的镜头已保留，请重新发起。");
+  assert.ok(internal.detail.includes("internal_error"));
   // 业务文本里恰好含数字 429：不是状态码来源，不误判。
   const looksLike429 = friendlyMessage("删除失败：素材仍被 429 个分镜引用");
   assert.equal(looksLike429.message, "删除失败：素材仍被 429 个分镜引用");

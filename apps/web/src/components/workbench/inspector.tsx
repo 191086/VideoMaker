@@ -105,6 +105,8 @@ interface InspectorProps {
   onJumpHistory: (index: number) => void;
   onRestoreVersion: (version: number) => Promise<void>;
   busy: boolean;
+  /** AI 任务进行中（设计 §7）：检查器文案与画布只读，动作按钮随 busy（=工作台 lock）停用。 */
+  readOnly?: boolean;
   /** 「分镜」页签顶部的镜头操作（PRD §5.2.4），由工作台执行。 */
   shotActions: ShotActions;
 }
@@ -162,7 +164,12 @@ export function Inspector(props: InspectorProps) {
         ))}
       </div>
 
+      {/* fieldset disabled 一次性停用本页签全部表单控件：生成期间检查器只读（设计 §7 新增禁用）。 */}
+      <fieldset disabled={props.readOnly || undefined} className="m-0 flex min-h-0 flex-1 flex-col border-0 p-0">
       <div className="flex-1 space-y-4 overflow-y-auto pr-1">
+        {props.readOnly ? (
+          <Alert tone="info">任务生成中，检查器暂时只读；想修改请先取消生成（已完成镜头会保留）。</Alert>
+        ) : null}
         {props.sceneIssues.length > 0 && (tab === "element") ? (
           <Alert tone={props.sceneIssuesBlocking ? "error" : "warning"}>
             <div className="font-medium">
@@ -264,6 +271,7 @@ export function Inspector(props: InspectorProps) {
           />
         ) : null}
       </div>
+      </fieldset>
     </div>
   );
 }
