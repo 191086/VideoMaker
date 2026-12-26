@@ -116,6 +116,8 @@ export function aiJobStepLabel(job: Pick<AiJob, "kind" | "status" | "current_ste
 /**
  * storyboard 任务的终态分支（设计 §8 表）。非终态返回 null。
  * 问题清单取自 result.issues（契约 §B2.3：result = review_blocked 问题清单）。
+ * 「已完成的 k 镜」按 shots 明细统计而不是 job.done：done 是进度单元（首次生成含审核步，
+ * 比镜头数多 1），提示里的 k 指镜头。
  */
 export type StoryboardOutcome =
   | { kind: "all_ok" }
@@ -125,19 +127,23 @@ export type StoryboardOutcome =
   | { kind: "cancelled"; done: number }
   | { kind: "interrupted"; done: number };
 
+function shotsOkCount(job: AiJob): number {
+  return job.shots.filter((shot) => shot.status === "ok").length;
+}
+
 export function storyboardOutcome(job: AiJob): StoryboardOutcome | null {
   if (job.status === "succeeded") {
     const failed = job.shots.filter((shot) => shot.status === "error").length;
     return failed === 0 ? { kind: "all_ok" } : { kind: "partial", done: job.shots.length - failed, failed };
   }
-  if (job.status === "cancelled") return { kind: "cancelled", done: job.done };
+  if (job.status === "cancelled") return { kind: "cancelled", done: shotsOkCount(job) };
   if (job.status === "failed") {
     if (job.error_code === "review_blocked") {
       const issues = (job.result?.issues as AiReviewIssue[] | undefined) ?? [];
       return { kind: "review_blocked", issues: Array.isArray(issues) ? issues : [] };
     }
-    if (job.error_code === "interrupted") return { kind: "interrupted", done: job.done };
-    return { kind: "llm_error", message: job.error, done: job.done };
+    if (job.error_code === "interrupted") return { kind: "interrupted", done: shotsOkCount(job) };
+    return { kind: "llm_error", message: job.error, done: shotsOkCount(job) };
   }
   return null;
 }

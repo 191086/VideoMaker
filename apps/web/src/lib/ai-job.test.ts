@@ -87,16 +87,16 @@ test("storyboardOutcome 六分支", () => {
     kind: "review_blocked",
     issues,
   });
-  // llm_error
-  assert.deepEqual(storyboardOutcome(job({ status: "failed", error_code: "llm_error", error: "上游断流", done: 2 })), {
-    kind: "llm_error",
-    message: "上游断流",
-    done: 2,
+  // llm_error / cancelled / interrupted 的「已完成 k 镜」按 shots 明细统计（done 是进度单元，含审核步）。
+  assert.deepEqual(
+    storyboardOutcome(job({ status: "failed", error_code: "llm_error", error: "上游断流", done: 3, shots: [shot("ok"), shot("ok"), shot("error")] })),
+    { kind: "llm_error", message: "上游断流", done: 2 },
+  );
+  assert.deepEqual(storyboardOutcome(job({ status: "cancelled", done: 4, shots: [shot("ok"), shot("ok"), shot("ok"), shot("cancelled")] })), {
+    kind: "cancelled",
+    done: 3,
   });
-  // cancelled
-  assert.deepEqual(storyboardOutcome(job({ status: "cancelled", done: 3 })), { kind: "cancelled", done: 3 });
-  // interrupted
-  assert.deepEqual(storyboardOutcome(job({ status: "failed", error_code: "interrupted", done: 3 })), {
+  assert.deepEqual(storyboardOutcome(job({ status: "failed", error_code: "interrupted", done: 5, shots: [shot("ok"), shot("ok"), shot("ok"), shot("pending")] })), {
     kind: "interrupted",
     done: 3,
   });
@@ -112,13 +112,13 @@ test("storyboardTerminalNotice：六分支文案，review_blocked 不走提示",
     text(storyboardOutcome(job({ status: "succeeded", shots: [shot("ok"), shot("error"), shot("error")] }))),
     "1 镜完成，2 镜未通过校验，可在检查器里重新生成",
   );
-  assert.equal(text(storyboardOutcome(job({ status: "cancelled", done: 3 }))), "已取消，已完成的 3 镜已保存");
+  assert.equal(text(storyboardOutcome(job({ status: "cancelled", shots: [shot("ok"), shot("ok"), shot("cancelled")] }))), "已取消，已完成的 2 镜已保存");
   assert.equal(
-    text(storyboardOutcome(job({ status: "failed", error_code: "llm_error", error: "上游断流", done: 2 }))),
-    "生成中断：上游断流。已完成的 2 镜已保存",
+    text(storyboardOutcome(job({ status: "failed", error_code: "llm_error", error: "上游断流", shots: [shot("ok"), shot("error")] }))),
+    "生成中断：上游断流。已完成的 1 镜已保存",
   );
   assert.equal(
-    text(storyboardOutcome(job({ status: "failed", error_code: "interrupted", done: 3 }))),
+    text(storyboardOutcome(job({ status: "failed", error_code: "interrupted", shots: [shot("ok"), shot("ok"), shot("ok"), shot("pending")] }))),
     "服务重启导致生成中断，已完成的 3 镜已保存",
   );
   assert.equal(storyboardTerminalNotice({ kind: "review_blocked", issues: [] }), null);
