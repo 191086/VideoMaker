@@ -91,19 +91,18 @@ const FRIENDLY_PATTERNS: [RegExp, string][] = [
 /**
  * 面向用户的错误文案：把含底层异常细节（英文堆栈、协议名）的部分换成一句话的中文说明。
  * 返回 detail 是原始全文，给 title / 展开详情用；未命中特征时原样返回。
- * 入参可以传 error 对象（限流按状态码 429 判断，5xx 统一成「服务暂时不可用」，
- * 不靠文本里恰好出现数字）或已 descried 的字符串（此时只按文本特征命中）。
+ * 入参可以传 error 对象或已 descried 的字符串。优先级：429 按状态码命中（不靠文本里恰好
+ * 出现数字）；其余先按文本特征（5xx 的具体文案——配音、AI 连接中断——比通用兜底更可行动，
+ * 不能被状态码吞掉），5xx 只在没有文本特征时兜底成「服务暂时不可用」。
  */
 export function friendlyMessage(error: unknown): { message: string; detail: string } {
   const text = (typeof error === "string" ? error : describeError(error)).trim();
   const status = error instanceof ApiError ? error.status : 0;
-  const byStatus =
+  const patternHit = FRIENDLY_PATTERNS.find(([pattern]) => pattern.test(text))?.[1];
+  const hit =
     status === 429
       ? "AI 服务限流中，请稍等片刻再重试。"
-      : status >= 500
-        ? "后端服务暂时不可用，请稍后重试。"
-        : null;
-  const hit = byStatus ?? FRIENDLY_PATTERNS.find(([pattern]) => pattern.test(text))?.[1];
+      : patternHit ?? (status >= 500 ? "后端服务暂时不可用，请稍后重试。" : null);
   if (!hit) return { message: text, detail: "" };
   return { message: hit, detail: text };
 }

@@ -93,6 +93,13 @@ test("friendlyMessage 把底层异常换成一句话说明，原文进 detail", 
   // 带底层细节的 502 同样按状态命中，原文进 detail。
   const badGateway = friendlyMessage(parseApiError(502, "Bad Gateway", { detail: "upstream reset" }));
   assert.equal(badGateway.message, "后端服务暂时不可用，请稍后重试。");
+  // 5xx 只做兜底：文本特征命中时给具体文案，不被通用「服务暂时不可用」吞掉。
+  const ttsDown = friendlyMessage(parseApiError(502, "Bad Gateway", { detail: "配音失败：edge-tts 合成失败：TimeoutError:" }));
+  assert.equal(ttsDown.message, "配音服务暂时不可用（超时或网络中断），请稍后重试。");
+  const llmDown = friendlyMessage(
+    parseApiError(502, "Bad Gateway", { detail: "LLM 调用失败：LLM 请求失败：RemoteProtocolError: peer closed connection" }),
+  );
+  assert.equal(llmDown.message, "AI 服务连接中断，请稍后重试。");
   // 4xx 业务错误不走状态替换。
   assert.equal(friendlyMessage(parseApiError(404, "Not Found", { detail: "项目不存在" })).message, "项目不存在");
   // 业务文本里恰好含数字 429：不是状态码来源，不误判。
