@@ -607,6 +607,10 @@ class AiJobOut(BaseModel):
     progress: float
     done: int
     total: int
+    """done/total 是进度单元口径（首次生成含审核的 1 次，total=N+1），进度条用。"""
+    shots_ok: int
+    """shots[] 中 status=="ok" 的计数：镜头级「已完成 k 镜」，分母是 shots.length
+    （不是 total）。进行中是已落库快照的实时值，终态是最终值，review_blocked 时为 0。"""
     phase: str | None
     current_step: str | None
     shots: list[AiJobShotOut]

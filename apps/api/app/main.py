@@ -109,6 +109,7 @@ def create_app() -> FastAPI:
                     "code": exc.code,
                     "job_id": exc.job.id if exc.job is not None else None,
                     "kind": exc.job.kind if exc.job is not None else None,
+                    "message": exc.message,
                 }
             },
         )

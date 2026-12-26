@@ -308,7 +308,7 @@ class AiJob(Base):
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     """终态结构化结果，按 kind 不同；review_blocked 的问题清单在这里。"""
     error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # review_blocked | llm_error | tts_error | interrupted | NULL
+    # review_blocked | llm_error | tts_error | interrupted | internal_error | NULL
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     cancel_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

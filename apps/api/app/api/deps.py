@@ -20,7 +20,11 @@ async def ensure_project_idle(project_id: str, db: AsyncSession = Depends(get_db
     （守卫矩阵见设计文档 §5.2，与 kind 无关；导出任务不在此列，照旧放行）。"""
     job = await find_active_job(db, project_id)
     if job is not None:
-        raise JobConflictError(code="project_job_running", job=job)
+        raise JobConflictError(
+            code="project_job_running",
+            job=job,
+            message="任务进行中，暂不能修改分镜",
+        )
 
 
 async def ensure_shot_project_idle(shot_id: str, db: AsyncSession = Depends(get_db)) -> None:

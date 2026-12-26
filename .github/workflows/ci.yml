@@ -104,7 +104,15 @@ jobs:
   # 其他平台洗掉 baseline。
   visual-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 冷缓存时镜像构建（apt + pnpm + uv sync 装 torch）实测可达 44 分钟：与
+    # visual-regen-amd64 的 90 分钟对齐，并行触发还可能叠加排队等待。
+    timeout-minutes: 90
+    # 同一份 gha 镜像缓存的并行写会互相驱逐：push→main 与 PR 的本 job 并行时，
+    # 后启动的一方缓存 manifest 被抢先写入方覆盖，0 层命中、冷构建 44 分钟撞死
+    # 45 分钟超时（PR #10 CI 实证）。仓库内串行化，排队等前一个跑完再读缓存。
+    concurrency:
+      group: visual-check
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
 
@@ -140,8 +148,8 @@ jobs:
   visual-regen-amd64:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # 冷缓存时镜像构建（apt + pnpm + uv sync 装 torch）可能超过半小时：
-    # 与 PR 的 visual-check 并行触发还会互相抢 gha 缓存，给足余量。
+    # 冷缓存时镜像构建（apt + pnpm + uv sync 装 torch）可能超过半小时，给足余量；
+    # 缓存已用独立 scope，与 visual-check 并行不再互相驱逐（见下方 cache 配置）。
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -154,8 +162,10 @@ jobs:
           context: .
           load: true
           tags: videomaker-dev:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # 独立缓存 scope：维护 job 的全量重建（常冷启动）不驱逐 visual-check
+          # 与 main/PR 共用的默认 buildcache scope。
+          cache-from: type=gha,scope=visual-regen-amd64
+          cache-to: type=gha,mode=max,scope=visual-regen-amd64
 
       - name: 容器内重生成 linux-amd64 基线（visual:update）
         # baselines 目录必须 bind mount 进容器：visual:update 写在容器文件系统里，
