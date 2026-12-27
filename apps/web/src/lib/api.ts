@@ -17,6 +17,7 @@ import type {
   Shot,
   TemplateInfo,
 } from "./types";
+import type { AiJob, StartAiJobBody } from "./ai-job";
 import { networkError, parseApiError } from "./api-error";
 
 /** 保存分镜的请求体：可编辑字段 + 撤销 / 重做 / 跳转历史时附带的说明。 */
@@ -70,6 +71,7 @@ export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:800
 
 export { ApiError, describeError } from "./api-error";
 export { assetUsagesOf, friendlyMessage, reviewIssuesOf } from "./api-error";
+export type { AiJob, AiJobKind, StartAiJobBody } from "./ai-job";
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
@@ -203,11 +205,13 @@ export const api = {
       `/api/projects/${id}/review`,
       { method: "POST" },
     ),
-  generateStoryboard: (id: string, options: { regenerate?: boolean; confirmReviewErrors?: boolean } = {}) =>
-    request<ProjectDetail>(
-      `/api/projects/${id}/storyboard`,
-      json({ regenerate: options.regenerate ?? false, confirmReviewErrors: options.confirmReviewErrors ?? false }),
-    ),
+  // 生成分镜走后台任务（设计 §4）：202 返回任务状态，前端轮询；已有进行中任务时 409 job_already_running。
+  startAiJob: (id: string, body: StartAiJobBody) => request<AiJob>(`/api/projects/${id}/ai-jobs`, json(body)),
+  getAiJob: (jobId: string) => request<AiJob>(`/api/ai-jobs/${jobId}`),
+  // 进页面恢复进度：没有任务时后端返回 204（request 得到 undefined），归一成 null。
+  latestAiJob: async (id: string) => (await request<AiJob | undefined>(`/api/projects/${id}/ai-jobs/latest`)) ?? null,
+  // 取消（幂等）：打到已结束的任务原样返回，不报错。
+  cancelAiJob: (jobId: string) => request<AiJob>(`/api/ai-jobs/${jobId}/cancel`, { method: "POST" }),
   applyStyle: (id: string) => request<ProjectDetail>(`/api/projects/${id}/apply-style`, { method: "POST" }),
   /** 配音参数：都不传时各分镜沿用自己上次配音的取值。 */
   generateTTS: (id: string, options?: TTSOptions) =>

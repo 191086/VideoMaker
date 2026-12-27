@@ -42,6 +42,8 @@ interface TimelineProps {
   /** 音乐轨总长（全部分镜的时长）；没有时退回本镜时长。 */
   projectDuration?: number;
   onOpenMusic?: () => void;
+  /** AI 任务进行中（设计 §7，owner 决策⑤）：音乐轨入口停用。 */
+  musicLocked?: boolean;
 }
 
 interface BarProps {
@@ -94,7 +96,7 @@ function Empty({ children }: { children: ReactNode }) {
  * 动画条叠在上面，按下它不擦洗、点击选中元素。另有一个只给键盘与读屏用的透明滑块（方向键微调）。
  * 只读展示，不在这里编辑动画的起止时间。
  */
-export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElement, tracksOpen, music, projectDuration, onOpenMusic }: TimelineProps) {
+export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElement, tracksOpen, music, projectDuration, onOpenMusic, musicLocked = false }: TimelineProps) {
   const scene = shot.scene as Scene | null;
   const duration = scene?.duration ?? 0;
   const lanesRef = useRef<HTMLDivElement | null>(null);
@@ -232,21 +234,23 @@ export function Timeline({ shot, time, selectedElementId, onSeek, onSelectElemen
             {music && onOpenMusic ? (
               <button
                 type="button"
-                className="h-full w-full"
+                className="h-full w-full disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={onOpenMusic}
+                disabled={musicLocked}
                 // 容器的 onPointerDown 会擦洗并捕获指针：不拦住的话 click 会派发给容器，弹窗打不开（与动画条同理）。
                 onPointerDown={(event) => event.stopPropagation()}
-                title="点击编辑背景音乐"
+                title={musicLocked ? "任务生成中，背景音乐暂不可编辑" : "点击编辑背景音乐"}
               >
                 <Bar start={0} end={projectDuration || duration} duration={projectDuration || duration} label={`背景音乐（音量 ${(music.volume * 100).toFixed(0)}%）`} title="背景音乐：点击编辑" className="border-accent/50 bg-selected text-accent-ink" />
               </button>
             ) : (
               <button
                 type="button"
-                className="h-full w-full"
+                className="h-full w-full disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={onOpenMusic}
+                disabled={musicLocked}
                 onPointerDown={(event) => event.stopPropagation()}
-                title="点击设置背景音乐"
+                title={musicLocked ? "任务生成中，背景音乐暂不可设置" : "点击设置背景音乐"}
               >
                 <Empty>{onOpenMusic ? "暂无背景音乐，点击设置" : "暂无背景音乐"}</Empty>
               </button>

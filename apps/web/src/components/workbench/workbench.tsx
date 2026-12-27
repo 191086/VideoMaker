@@ -26,8 +26,21 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, assetUsagesOf, describeError, friendlyMessage, reviewIssuesOf, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, describeError, friendlyMessage, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import type { AiJob } from "@/lib/ai-job";
+import {
+  AI_JOB_CANCEL_LABELS,
+  AI_JOB_RUNNING_LABELS,
+  CONNECTION_LOST_NOTICE,
+  aiJobStepLabel,
+  formatElapsed,
+  isJobActive,
+  remainingStoryboardCount,
+  storyboardOutcome,
+  storyboardTerminalNotice,
+} from "@/lib/ai-job";
 import { renderStepLabel, ttsResumeNotice } from "@/lib/job-labels";
+import { useJobPolling } from "./use-job-polling";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
 import { LAYER_LABELS, reorderElement as reorder, type LayerAction } from "@/lib/elements";
@@ -123,6 +136,54 @@ function mergeSavedShot(local: Shot | undefined, saved: Shot, submitted: string)
   };
 }
 
+/**
+ * 顶栏的 AI 任务行（设计 §8，结构按 kind 泛化、本 PR storyboard 有真实数据）：
+ * Badge / 进度条 / 步骤文案 / 已耗时 / 取消。已耗时取轮询的 elapsed_seconds，
+ * 两次轮询之间本地每秒自增。
+ */
+function AiJobRow({
+  state,
+  cancelling,
+  connectionLost,
+  onCancel,
+}: {
+  state: { job: AiJob; anchor: number };
+  cancelling: boolean;
+  connectionLost: boolean;
+  onCancel: () => void;
+}) {
+  const { job, anchor } = state;
+  // 本地秒针：锚点是收到这次响应的时刻，之后每秒 +1，下一次轮询到达时重新对表。
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const elapsed = job.elapsed_seconds + Math.max(0, (now - anchor) / 1000);
+  const cancellingNow = cancelling || job.cancel_requested;
+  return (
+    <div className="flex flex-wrap items-center gap-3 px-4 pt-3 text-xs sm:px-7 xl:px-9">
+      <Badge status={job.status === "pending" ? "pending" : "running"} label={job.status === "pending" ? "排队中" : AI_JOB_RUNNING_LABELS[job.kind]} />
+      <ProgressBar value={job.progress} className="max-w-xs" />
+      <span className="font-mono text-muted">
+        {job.done}/{job.total}
+      </span>
+      <span className="text-muted">{aiJobStepLabel(job)}</span>
+      <span className="font-mono text-muted">已耗时 {formatElapsed(elapsed)}</span>
+      {connectionLost ? <span className="text-warning">{CONNECTION_LOST_NOTICE}</span> : null}
+      {cancellingNow ? (
+        <Button size="sm" disabled title="已请求取消，等任务结束">
+          正在取消…
+        </Button>
+      ) : (
+        <Button size="sm" onClick={onCancel}>
+          {AI_JOB_CANCEL_LABELS[job.kind]}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function Workbench({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -175,6 +236,33 @@ export function Workbench({ projectId }: { projectId: string }) {
   const shots = history.present;
   const synced = useRef(new Map<string, string>());
   const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; patch: ShotPatch; snapshot: string }>());
+  // AI 任务（长任务机制，设计 §4/§8）：anchor 是收到这次轮询响应的本机时间，已耗时在两次轮询之间本地自增。
+  const [aiJobState, setAiJobState] = useState<{ job: AiJob; anchor: number } | null>(null);
+  const aiJob = aiJobState?.job ?? null;
+  // 取消确认后到终态前：按钮停在「正在取消…」并禁用。
+  const [cancellingJob, setCancellingJob] = useState(false);
+  // 进页面时「没见过」的终态只提示一次：处理过的终态任务 id 记在这里（组件生命周期内）。
+  const seenTerminalJobs = useRef(new Set<string>());
+  const jobActive = isJobActive(aiJob);
+  // 同项目写操作的锁（设计 §7）：run()/busy 照旧管同步短操作，jobActive 把后台任务也算进来。
+  const lock = busy !== null || jobActive;
+  // 生成期间禁止撤销 / 重做（设计 §7）：任务手里的镜头快照会被历史跳转打乱。
+  // history 对象每渲染都是新的：走 ref 保持回调稳定，快捷键监听只订阅一次。
+  const historyRef = useRef(history);
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
+  const jobActiveRef = useRef(jobActive);
+  useEffect(() => {
+    jobActiveRef.current = jobActive;
+  }, [jobActive]);
+  const undoIfIdle = useCallback(() => {
+    if (!jobActiveRef.current) historyRef.current.undo();
+  }, []);
+  const redoIfIdle = useCallback(() => {
+    if (!jobActiveRef.current) historyRef.current.redo();
+  }, []);
+  useUndoShortcuts(undoIfIdle, redoIfIdle);
 
   /** 把后端返回的分镜视为已同步：之后的自动保存不会把它再原样提交一遍。 */
   const syncShot = useCallback((shot: Shot) => {
@@ -235,6 +323,42 @@ export function Workbench({ projectId }: { projectId: string }) {
   useEffect(() => {
     shotsRef.current = shots;
   }, [shots]);
+  const selectedShotIdRef = useRef(selectedShotId);
+  useEffect(() => {
+    selectedShotIdRef.current = selectedShotId;
+  }, [selectedShotId]);
+  // 保存失败时把错误抛给调用方：防抖路径在定时器里吞掉（只展示），flush 路径向上传播（阻止发起任务）。
+  const saveNow = useCallback(
+    (shotId: string, patch: ShotPatch, snapshot: string) =>
+      api
+        .updateShot(shotId, patch)
+        .then((saved) => {
+          const next = mergeSavedShot(shotsRef.current.find((item) => item.id === shotId), saved, snapshot);
+          replace((list) => list.map((item) => (item.id === shotId ? next : item)));
+          synced.current.set(shotId, JSON.stringify(next));
+          setSaveState("saved");
+        })
+        .catch((err: unknown) => {
+          setSaveState("error");
+          setError(err);
+          throw err;
+        }),
+    [replace],
+  );
+  /**
+   * 发起 AI 任务前把还在防抖窗口里的改动立刻落库：任务按开始时的文案快照生成，
+   * 必须等 PATCH 落库后再发起，否则 runner 读到的还是旧文案。返回 Promise.all，
+   * 任一保存失败即拒绝（调用方不发起）。
+   */
+  const flushPendingSaves = useCallback(() => {
+    const writes: Promise<unknown>[] = [];
+    pending.current.forEach((entry, shotId) => {
+      clearTimeout(entry.timer);
+      pending.current.delete(shotId);
+      writes.push(saveNow(shotId, entry.patch, entry.snapshot));
+    });
+    return Promise.all(writes);
+  }, [saveNow]);
   const scheduleSave = useCallback(
     (shotId: string, patch: ShotPatch, snapshot: string, delay = 600) => {
       const entry = pending.current.get(shotId);
@@ -245,26 +369,19 @@ export function Workbench({ projectId }: { projectId: string }) {
       const merged = { ...(entry?.patch ?? {}), ...patch };
       const timer = setTimeout(() => {
         pending.current.delete(shotId);
-        api
-          .updateShot(shotId, merged)
-          .then((saved) => {
-            const next = mergeSavedShot(shotsRef.current.find((item) => item.id === shotId), saved, snapshot);
-            replace((list) => list.map((item) => (item.id === shotId ? next : item)));
-            synced.current.set(shotId, JSON.stringify(next));
-            setSaveState("saved");
-          })
-          .catch((err: unknown) => {
-            setSaveState("error");
-            setError(err);
-          });
+        // 防抖路径的失败已经在 saveNow 里展示，这里不往上抛（没有调用方接）。
+        saveNow(shotId, merged, snapshot).catch(() => {});
       }, delay);
       pending.current.set(shotId, { timer, patch: merged, snapshot });
       setSaveState("saving");
     },
-    [replace],
+    [saveNow],
   );
 
   useEffect(() => {
+    // 生成期间检查器与画布只读、自动保存停用（设计 §7 新增禁用）：发起任务前已 flush 过，
+    // 之后不应再有本地改动触发保存。
+    if (jobActive) return;
     if (shots.length === 0) return;
     let navigation: HistoryNavigation | null = pendingNavigation;
     for (const shot of shots) {
@@ -275,7 +392,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       }
     }
     if (pendingNavigation) clearNavigation();
-  }, [shots, scheduleSave, pendingNavigation, clearNavigation]);
+  }, [shots, scheduleSave, pendingNavigation, clearNavigation, jobActive]);
 
   useEffect(() => {
     const map = pending.current;
@@ -300,7 +417,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     return () => clearInterval(timer);
   }, [job]);
 
-  useUndoShortcuts(history.undo, history.redo);
+
 
   const selectedShot = useMemo(() => shots.find((s) => s.id === selectedShotId) ?? shots[0] ?? null, [shots, selectedShotId]);
   // 项目的画布由输出比例决定（竖屏 1080×1920、横屏 1920×1080）：新场景、插入素材与预览占位都按它来。
@@ -740,6 +857,137 @@ export function Workbench({ projectId }: { projectId: string }) {
     [mergeProject, projectId],
   );
 
+  // ---------------------------------------------------------------------------
+  // AI 任务（长任务机制，设计 §4/§8）：发起 202 接管、取消、终态六分支、进页恢复。
+  // ---------------------------------------------------------------------------
+
+  const setAiJob = useCallback((job: AiJob) => setAiJobState({ job, anchor: Date.now() }), []);
+
+  /** 终态处理：都先重新拉取项目，再按六分支提示（设计 §8）。同一任务只处理一次。 */
+  const handleTerminalJob = useCallback(
+    (job: AiJob, source: "poll" | "recovery") => {
+      if (seenTerminalJobs.current.has(job.id)) return;
+      seenTerminalJobs.current.add(job.id);
+      setCancellingJob(false);
+      void api
+        .getProject(projectId)
+        .then((detail) => applyDetail(detail, selectedShotIdRef.current))
+        .catch(() => {
+          // 拉取失败不阻塞提示：提示文案里的计数取自任务本身。
+        });
+      const outcome = storyboardOutcome(job);
+      if (!outcome) return;
+      // recovery 只对没见过的中断 / 失败 / 取消提示一次（设计 §8）；成功类等用户在场时才提示。
+      if (source === "recovery" && (outcome.kind === "all_ok" || outcome.kind === "partial")) return;
+      if (outcome.kind === "review_blocked") {
+        setReviewIssues(outcome.issues);
+        return;
+      }
+      const notice = storyboardTerminalNotice(outcome);
+      if (notice) setNotice(notice.text, notice.tone, "storyboard-job");
+    },
+    [applyDetail, projectId, setNotice],
+  );
+
+  const handleJobUpdate = useCallback(
+    (job: AiJob) => {
+      setAiJob(job);
+      if (!isJobActive(job)) handleTerminalJob(job, "poll");
+    },
+    [handleTerminalJob, setAiJob],
+  );
+
+  const { connectionLost: aiJobConnectionLost } = useJobPolling({ jobId: jobActive && aiJob ? aiJob.id : null, onJob: handleJobUpdate });
+
+  // 进页恢复（设计 §8）：任务进行中恢复进度与禁用；没见过的中断 / 失败 / 取消提示一次。
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .latestAiJob(projectId)
+      .then((job) => {
+        if (cancelled || !job) return;
+        setAiJob(job);
+        if (!isJobActive(job)) handleTerminalJob(job, "recovery");
+      })
+      .catch(() => {
+        // 恢复失败不阻塞工作台：下次轮询 / 操作时自然重试。
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  /**
+   * 发起 storyboard 任务：先 flush 自动保存（任务按开始时的文案快照生成），202 接管显示；
+   * 已有进行中任务（409 job_already_running）时按返回的 job_id 接管，不改契约。
+   */
+  const startStoryboardJob = useCallback(
+    async (options: { regenerate?: boolean; confirmReviewErrors?: boolean } = {}) => {
+      // 等 PATCH 真正落库再发起：runner 开头就读 project.shots，不等的话会按旧文案快照生成。
+      // 保存失败（reject）直接向上抛给 run() 的错误横幅，不发起任务。
+      await flushPendingSaves();
+      try {
+        const job = await api.startAiJob(projectId, {
+          kind: "storyboard",
+          ...(options.regenerate ? { regenerate: true } : {}),
+          ...(options.confirmReviewErrors ? { confirm_review_errors: true } : {}),
+        });
+        setAiJob(job);
+        setReviewIssues(null);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && err.data.code === "job_already_running" && typeof err.data.job_id === "string") {
+          const job = await api.getAiJob(err.data.job_id);
+          setAiJob(job);
+          setReviewIssues(null);
+          // 接管到的可能已经结束（另一端刚跑完）：走终态分支刷新与提示，别停在空状态。
+          if (!isJobActive(job)) handleTerminalJob(job, "recovery");
+          return;
+        }
+        throw err;
+      }
+    },
+    [flushPendingSaves, handleTerminalJob, projectId, setAiJob],
+  );
+
+  /** 取消（设计 §8）：confirm 后按钮停在「正在取消…」直到轮询看到终态。 */
+  const cancelStoryboardJob = () => {
+    if (!aiJob) return;
+    if (!window.confirm("取消后已生成的镜头会保留，稍后可以继续生成剩余镜头。确定取消？")) return;
+    setCancellingJob(true);
+    api
+      .cancelAiJob(aiJob.id)
+      .then((job) => {
+        setAiJob(job);
+        if (!isJobActive(job)) handleTerminalJob(job, "poll");
+      })
+      .catch((err: unknown) => {
+        setCancellingJob(false);
+        setError(err);
+      });
+  };
+
+  const generateStoryboard = () =>
+    run("生成分镜场景", async () => {
+      const allOk = shots.length > 0 && shots.every((s) => s.dsl_status === "ok" && s.scene);
+      if (allOk && !window.confirm("所有分镜都已有场景，重新生成会覆盖现有场景，继续？")) return;
+      await startStoryboardJob({ regenerate: allOk });
+    });
+
+  const confirmReviewAndGenerate = () =>
+    run("生成分镜场景", async () => {
+      await startStoryboardJob({ confirmReviewErrors: true });
+    });
+
+  // 顶栏「生成分镜」按钮的文案（设计 §8）：进行中原地变「取消生成」，确认取消后停在
+  // 「正在取消…」直到终态，llm_error 后变「继续生成（剩余 N 镜）」，其余回到普通发起。
+  // 取消按钮在 jobActive 期间必须可点（lock 含 jobActive，对取消不适用），发起 / 继续才吃锁。
+  const storyboardCancelling = cancellingJob || (jobActive && aiJob?.cancel_requested === true);
+  const resumeRemaining =
+    !jobActive && aiJob?.status === "failed" && (aiJob.error_code === "llm_error" || aiJob.error_code === "internal_error")
+      ? remainingStoryboardCount(shots)
+      : 0;
+
   const generatePlan = () =>
     run("生成策划", async () => {
       mergeProject(await api.generatePlan(projectId));
@@ -762,35 +1010,10 @@ export function Workbench({ projectId }: { projectId: string }) {
       setSidebarTab("shots");
     });
 
-  const runStoryboard = async (options: { regenerate?: boolean; confirmReviewErrors?: boolean }) => {
-    applyDetail(await api.generateStoryboard(projectId, options));
-    setReviewIssues(null);
-    setSidebarTab("shots");
-  };
-
   // 手动审核（PRD §5.2.5）：生成分镜前主动看一遍技术问题；审核结果即时计算不落库。
   const reviewScript = () =>
     run("内容审核", async () => {
       setReviewIssues((await api.reviewProject(projectId)).issues);
-    });
-
-  const generateStoryboard = () =>
-    run("生成分镜场景", async () => {
-      const allOk = shots.length > 0 && shots.every((s) => s.dsl_status === "ok" && s.scene);
-      if (allOk && !window.confirm("所有分镜都已有场景，重新生成会覆盖现有场景，继续？")) return;
-      try {
-        await runStoryboard({ regenerate: allOk });
-      } catch (error) {
-        // 技术内容审核发现 error（409，PRD §5.2.5）：弹分级清单，用户修复或确认忽略。
-        const issues = reviewIssuesOf(error);
-        if (!issues) throw error;
-        setReviewIssues(issues);
-      }
-    });
-
-  const confirmReviewAndGenerate = () =>
-    run("生成分镜场景", async () => {
-      await runStoryboard({ confirmReviewErrors: true });
     });
 
   const generateTTS = () =>
@@ -900,10 +1123,10 @@ export function Workbench({ projectId }: { projectId: string }) {
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {saveState === "saving" ? <span className="text-xs text-muted">保存中…</span> : null}
           {saveState === "saved" ? <span className="text-xs text-success/80">已保存</span> : null}
-          <Button size="sm" variant="ghost" onClick={history.undo} disabled={!history.canUndo || !!busy} title="撤销 (⌘Z)" aria-label="撤销">
+          <Button size="sm" variant="ghost" onClick={history.undo} disabled={!history.canUndo || lock} title="撤销 (⌘Z)" aria-label="撤销">
             ↶
           </Button>
-          <Button size="sm" variant="ghost" onClick={history.redo} disabled={!history.canRedo || !!busy} title="重做 (⇧⌘Z)" aria-label="重做">
+          <Button size="sm" variant="ghost" onClick={history.redo} disabled={!history.canRedo || lock} title="重做 (⇧⌘Z)" aria-label="重做">
             ↷
           </Button>
           <span className="mx-1 h-5 w-px bg-line" />
@@ -913,14 +1136,14 @@ export function Workbench({ projectId }: { projectId: string }) {
           <Button size="sm" variant="ghost" onClick={() => setShowStyle((v) => !v)}>
             样式
           </Button>
-          <Button size="sm" onClick={generatePlan} loading={busy === "生成策划"} disabled={!!busy}>
+          <Button size="sm" onClick={generatePlan} loading={busy === "生成策划"} disabled={lock}>
             生成策划
           </Button>
-          <Button size="sm" onClick={generateScript} loading={busy === "生成脚本"} disabled={!!busy}>
+          <Button size="sm" onClick={generateScript} loading={busy === "生成脚本"} disabled={lock}>
             生成脚本
           </Button>
           {project.source_kind === "script" ? (
-            <Button size="sm" onClick={importScript} loading={busy === "导入分镜"} disabled={!!busy} title="按建项目时输入的脚本重新整理分镜">
+            <Button size="sm" onClick={importScript} loading={busy === "导入分镜"} disabled={lock} title="按建项目时输入的脚本重新整理分镜">
               导入分镜
             </Button>
           ) : null}
@@ -940,13 +1163,30 @@ export function Workbench({ projectId }: { projectId: string }) {
           >
             内容审核
           </Button>
-          <Button size="sm" onClick={generateStoryboard} loading={busy === "生成分镜场景"} disabled={!!busy || shots.length === 0}>
-            生成分镜
-          </Button>
-          <Button size="sm" onClick={generateTTS} loading={busy === "AI 配音"} disabled={!!busy || shots.length === 0}>
+          {jobActive && aiJob?.kind === "storyboard" ? (
+            storyboardCancelling ? (
+              <Button size="sm" disabled title="已请求取消，等任务结束">
+                正在取消…
+              </Button>
+            ) : (
+              <Button size="sm" onClick={cancelStoryboardJob}>
+                {AI_JOB_CANCEL_LABELS.storyboard}
+              </Button>
+            )
+          ) : (
+            <Button
+              size="sm"
+              onClick={generateStoryboard}
+              loading={busy === "生成分镜场景"}
+              disabled={lock || shots.length === 0}
+            >
+              {resumeRemaining > 0 ? `继续生成（剩余 ${resumeRemaining} 镜）` : "生成分镜"}
+            </Button>
+          )}
+          <Button size="sm" onClick={generateTTS} loading={busy === "AI 配音"} disabled={lock || shots.length === 0}>
             AI 配音
           </Button>
-          <Button size="sm" variant="primary" onClick={startExport} loading={busy === "导出前检查" || busy === "导出"} disabled={!!busy || shots.length === 0 || !!job}>
+          <Button size="sm" variant="primary" onClick={startExport} loading={busy === "导出前检查" || busy === "导出"} disabled={lock || shots.length === 0 || !!job}>
             <Icon name="upload" size={15} />
             导出 MP4
           </Button>
@@ -958,7 +1198,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       ) : null}
 
       {planOpen && project ? (
-        <PlanDialog project={project} busy={busy} close={() => setPlanOpen(false)} onProject={mergeProject} onSaveError={setError} />
+        <PlanDialog project={project} busy={busy} readOnly={jobActive} close={() => setPlanOpen(false)} onProject={mergeProject} onSaveError={setError} />
       ) : null}
 
       {checkState ? (
@@ -999,7 +1239,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         <MusicDialog
           project={project}
           assets={assets}
-          busy={Boolean(busy)}
+          busy={lock}
           initialKey={musicPreselect}
           close={() => {
             setMusicOpen(false);
@@ -1050,7 +1290,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           <Button
             size="sm"
             loading={busy === "应用样式"}
-            disabled={!!busy}
+            disabled={lock}
             onClick={() =>
               run("应用样式", async () => {
                 const detail = await api.applyStyle(projectId);
@@ -1137,6 +1377,11 @@ export function Workbench({ projectId }: { projectId: string }) {
         </div>
       ) : null}
 
+      {/* AI 任务行（设计 §8）：在导出任务行下面，两行可同时存在。终态交给六分支提示，行本身只在进行中显示。 */}
+      {aiJobState && jobActive ? (
+        <AiJobRow state={aiJobState} cancelling={cancellingJob} connectionLost={aiJobConnectionLost} onCancel={cancelStoryboardJob} />
+      ) : null}
+
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-4 xl:grid-cols-[280px_minmax(0,1fr)_360px]">
         <aside className="flex min-h-0 flex-col gap-3">
           <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -1178,7 +1423,7 @@ export function Workbench({ projectId }: { projectId: string }) {
                   onMove={moveShot}
                   onDelete={deleteShot}
                   onAdd={addShot}
-                  disabled={!!busy}
+                  disabled={lock}
                 />
               ) : sidebarTab === "assets" ? (
                 <div className="flex min-h-0 flex-col gap-2">
@@ -1225,11 +1470,12 @@ export function Workbench({ projectId }: { projectId: string }) {
                     setMusicOpen(true);
                   }}
                   onDelete={(asset) => void deleteAsset(asset)}
-                  disabled={!!busy}
+                  uploadDisabled={!!busy}
+                  editDisabled={lock}
                 />
                 </div>
               ) : sidebarTab === "publish" ? (
-                <PublishPanel project={project} onProject={mergeProject} onError={(message) => setError(String(message))} />
+                <PublishPanel project={project} onProject={mergeProject} onError={(message) => setError(String(message))} coverLocked={jobActive} />
               ) : (
                 <PlanSummary
                   project={project}
@@ -1251,12 +1497,14 @@ export function Workbench({ projectId }: { projectId: string }) {
             subtitleStyle={project?.subtitle_style ?? undefined}
             music={project?.music}
             projectDuration={project?.duration}
-            onOpenMusic={() => setMusicOpen(true)}
+            onOpenMusic={jobActive ? undefined : () => setMusicOpen(true)}
+            musicLocked={jobActive}
             selectedElementId={selectedElementId}
             onSelectElement={(id) => setSelectedElementId((prev) => (prev === id ? null : id))}
             onDragStartElement={setSelectedElementId}
             onDragElement={dragElement}
             onResizeElement={resizeElement}
+            editable={!jobActive}
           />
         </section>
 
@@ -1306,7 +1554,8 @@ export function Workbench({ projectId }: { projectId: string }) {
               });
               if (failure) throw failure;
             }}
-            busy={!!busy}
+            busy={lock}
+            readOnly={jobActive}
             shotActions={shotActions}
           />
         </aside>
