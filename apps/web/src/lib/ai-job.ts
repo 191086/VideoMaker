@@ -213,10 +213,13 @@ export function refineBestScore(steps: AiJobStepDetail[]): number | null {
   return best;
 }
 
+/** 校验重试上限（后端 llm_max_repair_attempts 的缺省值，文案分母用）。 */
+export const MAX_REPAIR_ATTEMPTS = 3;
+
 /**
  * ai_refine 进行中的阶段文案（不带标题前缀）：正在跑的一步；两步之间的空档落到最近
- * 一条已开始的步骤。steps 还没写出来时退回 current_step（去掉「AI 优化：」前缀避免与
- * 标题前缀重复）或通用文案。
+ * 一条**完成（ok）**的步骤——skipped / error 不是「当前阶段」，不回退到它们。steps 还
+ * 没写出来时退回 current_step（去掉「AI 优化：」前缀避免与标题前缀重复）或通用文案。
  */
 export function refinePhaseLabel(job: Pick<AiJob, "status" | "current_step" | "steps">): string {
   const steps = job.steps ?? [];
@@ -227,7 +230,7 @@ export function refinePhaseLabel(job: Pick<AiJob, "status" | "current_step" | "s
   let index = steps.findIndex((step) => step.status === "running");
   if (index < 0) {
     for (let i = steps.length - 1; i >= 0; i -= 1) {
-      if (steps[i].status !== "pending") {
+      if (steps[i].status === "ok") {
         index = i;
         break;
       }
@@ -238,7 +241,7 @@ export function refinePhaseLabel(job: Pick<AiJob, "status" | "current_step" | "s
   const phaseText =
     phase.kind === "initial" ? "初始评审" : phase.kind === "modify" ? `第 ${phase.round} 轮修改` : `第 ${phase.round} 轮复评`;
   const attempts = phase.kind === "modify" ? (steps[index]?.attempts ?? 0) : 0;
-  const attemptText = attempts > 0 ? `（第 ${attempts} 次校验重试）` : "";
+  const attemptText = attempts > 0 ? `（第 ${attempts}/${MAX_REPAIR_ATTEMPTS} 次校验重试）` : "";
   const best = refineBestScore(steps);
   const scoreText = best !== null ? ` · 当前最高 ${best} 分` : "";
   return `${phaseText}${attemptText}${scoreText}`;

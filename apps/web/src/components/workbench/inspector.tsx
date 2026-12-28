@@ -98,6 +98,10 @@ interface InspectorProps {
   refineJob?: AiJob | null;
   /** refineJob 目标镜头的标题（步骤文案里用；浏览其他分镜时也不张冠李戴）。 */
   refineTargetTitle?: string | null;
+  /** 该任务的结果经可撤销操作并入过（recovery / 兜底刷新显示不可撤销口径）。 */
+  refineUndoable?: boolean;
+  /** 取消请求已发出（页签按钮同步停在「正在取消…」，防重复 confirm 与重复请求）。 */
+  refineCancelling?: boolean;
   /** 发起当前分镜的 AI 优化任务（工作台先 flush 自动保存再 POST，失败走错误横幅）。 */
   onStartRefine?: () => void;
   /** 取消进行中的 AI 优化任务（工作台负责确认与请求）。 */
@@ -272,6 +276,8 @@ export function Inspector(props: InspectorProps) {
             onAiEdit={props.onAiEdit}
             refineJob={props.refineJob ?? null}
             refineTargetTitle={props.refineTargetTitle ?? null}
+            refineUndoable={props.refineUndoable ?? false}
+            refineCancelling={props.refineCancelling ?? false}
             onStartRefine={props.onStartRefine ?? (() => {})}
             onCancelRefine={props.onCancelRefine ?? (() => {})}
             busy={props.busy}
@@ -1272,6 +1278,8 @@ function AiTab({
   onAiEdit,
   refineJob,
   refineTargetTitle,
+  refineUndoable,
+  refineCancelling,
   onStartRefine,
   onCancelRefine,
   busy,
@@ -1281,6 +1289,8 @@ function AiTab({
   onAiEdit: (instruction: string) => Promise<void>;
   refineJob: AiJob | null;
   refineTargetTitle: string | null;
+  refineUndoable: boolean;
+  refineCancelling: boolean;
   onStartRefine: () => void;
   onCancelRefine: () => void;
   busy: boolean;
@@ -1333,14 +1343,20 @@ function AiTab({
             <p className="mt-1 text-muted/70">任务在后台进行，切走再切回状态不丢；完成后结果显示在这里。</p>
           </div>
         ) : null}
-        {refiningHere ? (
-          <Button variant="danger" className="mt-2 w-full" onClick={onCancelRefine}>
-            取消优化
-          </Button>
-        ) : refiningElsewhere ? (
-          <Button variant="primary" className="mt-2 w-full" disabled title="正在优化其他分镜；可在顶栏任务行取消那个任务">
-            取消优化
-          </Button>
+        {refiningHere || refiningElsewhere ? (
+          refineCancelling ? (
+            <Button variant="danger" className="mt-2 w-full" disabled title="已请求取消，等任务结束">
+              正在取消…
+            </Button>
+          ) : refiningHere ? (
+            <Button variant="danger" className="mt-2 w-full" onClick={onCancelRefine}>
+              取消优化
+            </Button>
+          ) : (
+            <Button variant="primary" className="mt-2 w-full" disabled title="正在优化其他分镜；可在顶栏任务行取消那个任务">
+              取消优化
+            </Button>
+          )
         ) : (
           <Button variant="primary" className="mt-2 w-full" loading={busy} disabled={busy || !shot.scene} onClick={onStartRefine}>
             开始优化
@@ -1351,7 +1367,9 @@ function AiTab({
             <Alert tone={banner.tone}>{banner.text}</Alert>
           </div>
         ) : null}
-        {summary ? <RefineSummary result={summary} /> : null}
+        {summary && outcome ? (
+          <RefineSummary result={summary} applied={outcome.kind !== "unchanged"} undoable={refineUndoable} />
+        ) : null}
       </div>
 
       <fieldset disabled={readOnly || undefined} className="m-0 space-y-4 border-0 p-0">
@@ -1391,10 +1409,12 @@ function IssueItem({ issue }: { issue: RefineIssueData }) {
   );
 }
 
-/** 评分变化、每轮针对的问题，以及最终版本仍可改进的地方。数据来自 ai_refine 任务终态的 result。 */
-function RefineSummary({ result }: { result: RefineResultData }) {
+/** 评分变化、每轮针对的问题，以及最终版本仍可改进的地方。数据来自 ai_refine 任务终态的 result。
+ * applied 决定「已应用 / 画面保持原样」一行（补写保留的 changed=false 也算已应用，否则会与
+ * 「已保留第 x 轮」横幅自相矛盾）；undoable=false（recovery / 兜底刷新）不承诺可撤销。 */
+function RefineSummary({ result, applied, undoable }: { result: RefineResultData; applied: boolean; undoable: boolean }) {
   const delta = result.final_score - result.initial_score;
-  const applied = result.rounds.filter((round) => round.applied).length;
+  const appliedRounds = result.rounds.filter((round) => round.applied).length;
   // 最后一轮没有修改时，它列出的问题与 remaining_issues 是同一批，不重复展示。
   const last = result.rounds.at(-1);
   const showRemaining = result.remaining_issues.length > 0 && !(last && last.issues.length > 0 && !last.applied);
@@ -1411,8 +1431,8 @@ function RefineSummary({ result }: { result: RefineResultData }) {
       </div>
       {result.verdict ? <p className="text-ink/80">{result.verdict}</p> : null}
       <p className="text-muted">
-        {result.changed
-          ? `已应用 ${applied} 轮修改${shotVersion !== null ? `，场景更新到 v${shotVersion}，可撤销。` : "，场景已更新，可撤销。"}`
+        {applied
+          ? `已应用 ${appliedRounds} 轮修改${shotVersion !== null ? `，场景更新到 v${shotVersion}` : ""}${undoable ? "，可撤销。" : "。"}`
           : "画面保持原样，原因见下方说明。"}
       </p>
 
@@ -1510,7 +1530,7 @@ function HistoryTab({
           <li>
             <button
               type="button"
-              disabled={position === 0}
+              disabled={position === 0 || busy}
               onClick={() => onJump(0)}
               className={cn("w-full rounded px-2 py-1 text-left text-xs", position === 0 ? "bg-selected text-ink" : "text-muted hover:bg-hover")}
             >

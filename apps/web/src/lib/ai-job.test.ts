@@ -155,7 +155,7 @@ test("remainingStoryboardCount 与后端同口径：dsl_status 不是 ok 或没�
   assert.equal(remainingStoryboardCount(shots), 3);
 });
 
-test("Badge 与取消按钮的文案按 kind 区分（结构泛化，本 PR 只用 storyboard）", () => {
+test("Badge 与取消按钮的文案按 kind 区分（任务行三 kind 通用）", () => {
   assert.equal(AI_JOB_RUNNING_LABELS.storyboard, "生成中");
   assert.equal(AI_JOB_RUNNING_LABELS.ai_refine, "优化中");
   assert.equal(AI_JOB_RUNNING_LABELS.tts, "配音中");
@@ -227,10 +227,10 @@ test("refinePhaseLabel：复评带当前最高分，修改步带校验重试，�
     refinePhaseLabel({ status: "running", current_step: null, steps: refineSteps(4, { 0: { score: 72 }, 2: { score: 80 } }) }),
     "第 2 轮复评 · 当前最高 80 分",
   );
-  // 修改步带校验重试
+  // 修改步带校验重试（分母为后端缺省的 3）
   assert.equal(
     refinePhaseLabel({ status: "running", current_step: null, steps: refineSteps(1, { 0: { score: 72 }, 1: { attempts: 2 } }) }),
-    "第 1 轮修改（第 2 次校验重试） · 当前最高 72 分",
+    "第 1 轮修改（第 2/3 次校验重试） · 当前最高 72 分",
   );
   // 初始评审还没有分数
   assert.equal(refinePhaseLabel({ status: "running", current_step: null, steps: refineSteps(0) }), "初始评审");
@@ -241,9 +241,18 @@ test("refinePhaseLabel：复评带当前最高分，修改步带校验重试，�
   );
   assert.equal(refinePhaseLabel({ status: "pending", current_step: null, steps: [] }), "排队中…");
   assert.equal(refinePhaseLabel({ status: "running", current_step: null, steps: [] }), "正在准备…");
-  // 两步之间的空档（没有 running 步）：落到最近一条已开始的步骤
+  // 两步之间的空档（没有 running 步）：落到最近一条完成（ok）的步骤
   const gapSteps = [0, 1, 2].map((i) => step("ok", i === 0 ? { score: 72 } : i === 2 ? { score: 76 } : {})).concat([step("pending"), step("pending")]);
   assert.equal(refinePhaseLabel({ status: "running", current_step: null, steps: gapSteps }), "第 1 轮复评 · 当前最高 76 分");
+  // R=3（7 步）：第 3 轮修改进行中
+  const seven = Array.from({ length: 7 }, (_, i) => (i < 5 ? step("ok", i % 2 === 1 ? {} : { score: [72, 76, 80][i / 2] ?? 80 }) : i === 5 ? step("running", { attempts: 1 }) : step("pending")));
+  assert.equal(refinePhaseLabel({ status: "running", current_step: null, steps: seven }), "第 3 轮修改（第 1/3 次校验重试） · 当前最高 80 分");
+  // skipped 不是「当前阶段」：空档回退只认 ok 步（第 3、4 步 skipped 时落在第 1 轮复评）
+  const skippedTail = [step("ok", { score: 72 }), step("ok"), step("ok", { score: 76 }), step("skipped"), step("pending")];
+  assert.equal(refinePhaseLabel({ status: "running", current_step: null, steps: skippedTail }), "第 1 轮复评 · 当前最高 76 分");
+  // 只有 skipped / pending 时回退到初始评审（index 0 兜底）
+  const onlySkipped = [step("skipped"), step("pending"), step("pending"), step("pending"), step("pending")];
+  assert.equal(refinePhaseLabel({ status: "running", current_step: null, steps: onlySkipped }), "初始评审");
 });
 
 test("aiJobRowStepLabel：ai_refine 带标题前缀（设计示例），其余 kind 走通用文案", () => {
@@ -263,6 +272,11 @@ test("refineOutcome：succeeded 按 changed 分两支", () => {
 test("refineOutcome：取消 / 失败且已有采纳轮 → partial_kept；无采纳轮 → cancelled / failed", () => {
   const partial = refineOutcome(job(refineJobOverrides([], { status: "cancelled", result: partialResult as unknown as Record<string, unknown> })));
   assert.equal(partial?.kind, "partial_kept");
+  // hasAdoptedRound 的 rounds.applied 分支：changed=false 但有已采纳轮（后端补写场景）同样算 partial_kept
+  const roundsOnly = refineOutcome(
+    job(refineJobOverrides([], { status: "cancelled", result: refineResult({ changed: false, rounds: [{ ...adoptedRound }] }) })),
+  );
+  assert.equal(roundsOnly?.kind, "partial_kept");
   const failedPartial = refineOutcome(
     job(refineJobOverrides([], { status: "failed", error_code: "llm_error", error: "上游断流", result: partialResult as unknown as Record<string, unknown> })),
   );

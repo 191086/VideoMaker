@@ -26,7 +26,7 @@ import {
   type StylePalette,
   type StylePreset,
 } from "@videomaker/scene-dsl";
-import { ApiError, api, assetUsagesOf, describeError, friendlyMessage, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type TTSOptions } from "@/lib/api";
+import { ApiError, api, assetUsagesOf, describeError, friendlyMessage, type ExportCheckIssue, type ReviewIssue, type ShotUpdateBody, type StartAiJobBody, type TTSOptions } from "@/lib/api";
 import type { AiJob } from "@/lib/ai-job";
 import {
   AI_JOB_CANCEL_LABELS,
@@ -35,8 +35,8 @@ import {
   aiJobRowStepLabel,
   formatElapsed,
   isJobActive,
-  refineKeptNotice,
   refineOutcome,
+  refineOutcomeBanner,
   remainingStoryboardCount,
   storyboardOutcome,
   storyboardTerminalNotice,
@@ -859,45 +859,98 @@ export function Workbench({ projectId }: { projectId: string }) {
 
   const setAiJob = useCallback((job: AiJob) => setAiJobState({ job, anchor: Date.now() }), []);
 
+  // 结果经 history.set 并入过的 ai_refine 任务（页签据此显示「可撤销」；recovery / 兜底
+  // 刷新走的不是可撤销路径，不在集合里）。state 而非 ref：渲染期要按它算 refineUndoable。
+  const [undoableRefineJobs, setUndoableRefineJobs] = useState<Set<string>>(() => new Set<string>());
+
+  /** 契约②兜底：取消 / 失败终态（含 recovery）按 target_shot_id 静默刷新一次目标镜头——
+   * 后端补写不一定随 result 下发，前端不能想当然「原场景未变」。replace 不记撤销历史。 */
+  const refreshRefineTargetShot = useCallback(
+    (job: AiJob) => {
+      const targetId = job.target_shot_id;
+      if (!targetId) return;
+      void api
+        .getProject(projectId)
+        .then((detail) => {
+          const server = detail.shots.find((s) => s.id === targetId);
+          if (!server) return;
+          historyRef.current.replace((list) => list.map((s) => (s.id === targetId ? { ...s, ...server } : s)));
+          synced.current.set(targetId, JSON.stringify(server));
+          if (selectedShotIdRef.current === targetId) setSceneIssues([]);
+        })
+        .catch(() => {});
+    },
+    [projectId],
+  );
+
   /**
-   * ai_refine 终态（Part B §6.2 四分支）：succeeded+changed 与「取消 / 失败但已有采纳轮」
-   * 把结果里的分镜并进来，记一条可撤销历史「AI 优化：72 → 80 分」；纯取消 / 失败只在
-   * AI 页签里提示（refineJob 已带终态）。poll 检出的并入分支再静默刷新项目级字段
-   * （总时长随场景变）。recovery 不重复并入：进页面时的项目快照已含补写结果，再并
-   * 会多出一条假历史。
+   * ai_refine 终态（Part B §6.2 四分支）：
+   * - poll 检出的 changed / partial_kept 把结果分镜并入，记一条可撤销历史「AI 优化：72 → 80 分」；
+   *   result.shot 缺失（契约缺口）时按 target_shot_id 从刷新后的项目取目标镜头并入，仍是
+   *   可撤销的一步（整体刷新会 reset 历史，让这条改动不可撤销）。
+   * - 取消 / 失败（含 recovery、含已有采纳轮）至少按 target_shot_id 刷新一次目标镜头。
+   * - 页签之外，取消 / 失败 / 中断 / 补写保留复用页签横幅文案在顶栏提示一次（任务进行中
+   *   切在别的镜头也能看到失败）；changed / unchanged 由页签摘要呈现，不叠加顶栏提示。
+   * recovery 不重复并入：进页面时的项目快照已含补写结果，再并会多出一条假历史。
    */
   const handleRefineTerminal = useCallback(
     (job: AiJob, source: "poll" | "recovery") => {
       const outcome = refineOutcome(job);
       if (!outcome) return;
+      if (outcome.kind !== "changed" && outcome.kind !== "unchanged") {
+        refreshRefineTargetShot(job);
+      }
       if (source === "poll" && (outcome.kind === "changed" || outcome.kind === "partial_kept")) {
+        const label = `AI 优化：${outcome.result.initial_score} → ${outcome.result.final_score} 分`;
         const raw = outcome.result.shot;
-        const shotId = typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "string" ? (raw as { id: string }).id : null;
-        if (shotId !== null) {
-          historyRef.current.set(
-            (list) => list.map((s) => (s.id === shotId ? { ...s, ...(raw as Shot) } : s)),
-            `AI 优化：${outcome.result.initial_score} → ${outcome.result.final_score} 分`,
-          );
-          synced.current.set(shotId, JSON.stringify(raw));
-          if (selectedShotIdRef.current === shotId) setSceneIssues([]);
-          // 项目级字段（总时长、状态）静默跟随，不动分镜历史与选中。
-          void api
-            .getProject(projectId)
-            .then((detail) => mergeProject(detail))
-            .catch(() => {});
+        const fromResult =
+          typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "string" ? (raw as { id: string }).id : null;
+        const targetId = fromResult ?? (job.target_shot_id || null);
+        if (targetId !== null) {
+          const applyMerged = (shot: unknown, id: string) => {
+            historyRef.current.set((list) => list.map((s) => (s.id === id ? { ...s, ...(shot as Shot) } : s)), label);
+            synced.current.set(id, JSON.stringify(shot));
+            if (selectedShotIdRef.current === id) setSceneIssues([]);
+            setUndoableRefineJobs((prev) => {
+              const next = new Set(prev);
+              next.add(job.id);
+              return next;
+            });
+          };
+          if (fromResult !== null) {
+            applyMerged(raw, fromResult);
+            // 项目级字段（总时长、状态）静默跟随，不动分镜历史与选中。
+            void api
+              .getProject(projectId)
+              .then((detail) => mergeProject(detail))
+              .catch(() => {});
+          } else {
+            void api
+              .getProject(projectId)
+              .then((detail) => {
+                const merged = detail.shots.find((s) => s.id === targetId);
+                if (!merged) {
+                  // 目标镜头不存在（被删）：只剩整体刷新一条路。
+                  applyDetail(detail, selectedShotIdRef.current);
+                  return;
+                }
+                applyMerged(merged, targetId);
+                mergeProject(detail);
+              })
+              .catch(() => {});
+          }
         } else {
-          // 契约缺口兜底：结果里没有可用分镜时整体刷新——数据正确，但这条改动不可撤销。
+          // 连 target_shot_id 都没有：整体刷新（数据正确，但这条改动不可撤销）。
           void api
             .getProject(projectId)
             .then((detail) => applyDetail(detail, selectedShotIdRef.current))
             .catch(() => {});
         }
       }
-      if (outcome.kind === "partial_kept") {
-        setNotice(refineKeptNotice(outcome.result), "warning", "ai-refine-job");
-      }
+      const banner = refineOutcomeBanner(outcome);
+      if (banner) setNotice(banner.text, "warning", "ai-refine-job");
     },
-    [applyDetail, mergeProject, projectId, setNotice],
+    [applyDetail, mergeProject, projectId, refreshRefineTargetShot, setNotice],
   );
 
   /** 终态处理：storyboard 先重新拉取项目再按六分支提示（设计 §8）；ai_refine 走自己的四分支。同一任务只处理一次。 */
@@ -978,54 +1031,60 @@ export function Workbench({ projectId }: { projectId: string }) {
     [handleTerminalJob, setAiJob, trackRefineJob],
   );
 
-  /** 发起 storyboard 任务：先 flush 自动保存（任务按开始时的文案快照生成），202 接管显示。 */
-  const startStoryboardJob = useCallback(
-    async (options: { regenerate?: boolean; confirmReviewErrors?: boolean } = {}) => {
-      // 等 PATCH 真正落库再发起：runner 开头就读 project.shots，不等的话会按旧文案快照生成。
+  /** 发起 AI 任务的公共路径：先 flush 自动保存（PATCH 先于 POST），202 接管显示；
+   * 409 job_already_running 时接管已有任务并返回 null（可能已结束，终态已处理）。 */
+  const startAiJob = useCallback(
+    async (body: StartAiJobBody): Promise<AiJob | null> => {
+      // 等 PATCH 真正落库再发起：runner 按开始时的内容快照工作，不等的话会按旧文案生成。
       // 保存失败（reject）直接向上抛给 run() 的错误横幅，不发起任务。
       await flushPendingSaves();
       try {
-        const job = await api.startAiJob(projectId, {
-          kind: "storyboard",
-          ...(options.regenerate ? { regenerate: true } : {}),
-          ...(options.confirmReviewErrors ? { confirm_review_errors: true } : {}),
-        });
+        const job = await api.startAiJob(projectId, body);
         setAiJob(job);
         trackRefineJob(job);
-        setReviewIssues(null);
+        return job;
       } catch (err) {
-        if (await adoptConflictingJob(err)) {
-          setReviewIssues(null);
-          return;
-        }
+        if (await adoptConflictingJob(err)) return null;
         throw err;
       }
     },
     [adoptConflictingJob, flushPendingSaves, projectId, setAiJob, trackRefineJob],
   );
 
+  /** 发起 storyboard 任务。 */
+  const startStoryboardJob = useCallback(
+    async (options: { regenerate?: boolean; confirmReviewErrors?: boolean } = {}) => {
+      await startAiJob({
+        kind: "storyboard",
+        ...(options.regenerate ? { regenerate: true } : {}),
+        ...(options.confirmReviewErrors ? { confirm_review_errors: true } : {}),
+      });
+      setReviewIssues(null);
+    },
+    [startAiJob],
+  );
+
   /**
-   * 发起 ai_refine 任务（Part B §2.3）：同样先 flush 自动保存（PATCH 先于 POST），
-   * 目标镜头是发起时的选中镜头。202 接管后顶栏任务行与 AI 页签同时显示。
+   * 发起 ai_refine 任务（Part B §2.3）：目标镜头是发起时的选中镜头。202 接管后
+   * 顶栏任务行与 AI 页签同时显示。
    */
   const startRefineJob = useCallback(async () => {
     const shotId = selectedShotIdRef.current;
     if (!shotId) throw new Error("请先选择一个分镜");
-    await flushPendingSaves();
-    try {
-      const job = await api.startAiJob(projectId, { kind: "ai_refine", shot_id: shotId });
-      // 上一单的「已保留第 x 轮优化」提示随新任务过时：只清自己来源的，不碰别处刚设的。
-      setNoticeState((current) => (current?.source === "ai-refine-job" ? null : current));
-      setAiJob(job);
-      trackRefineJob(job);
-    } catch (err) {
-      if (await adoptConflictingJob(err)) return;
-      throw err;
-    }
-  }, [adoptConflictingJob, flushPendingSaves, projectId, setAiJob, trackRefineJob]);
+    const job = await startAiJob({ kind: "ai_refine", shot_id: shotId });
+    // 上一单的「已保留第 x 轮优化」等提示随新任务过时：只清自己来源的，不碰别处刚设的。
+    setNoticeState((current) => (current?.source === "ai-refine-job" ? null : current));
+    return job;
+  }, [startAiJob]);
 
   /** AI 页签「开始优化」的入口：run 负责全局 busy 与错误提示。 */
-  const startRefine = useCallback(() => run("AI 优化", () => startRefineJob()), [run, startRefineJob]);
+  const startRefine = useCallback(
+    () =>
+      run("AI 优化", async () => {
+        await startRefineJob();
+      }),
+    [run, startRefineJob],
+  );
 
   /**
    * 取消当前任务（设计 §8 / Part B §6.2）：confirm 后按钮停在「正在取消…」直到轮询看到
@@ -1620,6 +1679,8 @@ export function Workbench({ projectId }: { projectId: string }) {
             onAiEdit={async (instruction) => run("AI 修改", () => aiEdit(instruction))}
             refineJob={refineJob}
             refineTargetTitle={refineTargetTitle}
+            refineUndoable={refineJob ? undoableRefineJobs.has(refineJob.id) : false}
+            refineCancelling={storyboardCancelling}
             onStartRefine={startRefine}
             onCancelRefine={cancelActiveJob}
             onTTS={async (options) => run("配音", () => ttsShot(options))}
