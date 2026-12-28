@@ -29,11 +29,22 @@ export interface AiJobShotDetail {
   attempts?: number;
 }
 
-/** POST /api/projects/{id}/ai-jobs 的请求体（Part B §2.3）；本 PR 只发起 storyboard。 */
+/** 任务明细里的一步（ai_refine）：固定次序 2R+1 步——初始评审 + 每轮修改、复评；修改步带 attempts，评审步带 score。 */
+export interface AiJobStepDetail {
+  status: AiJobItemStatus;
+  attempts?: number;
+  score?: number;
+}
+
+/** POST /api/projects/{id}/ai-jobs 的请求体（Part B §2.3），按 kind 取字段。 */
 export interface StartAiJobBody {
   kind: AiJobKind;
   confirm_review_errors?: boolean;
   regenerate?: boolean;
+  /** ai_refine：目标镜头（后端必填校验）。 */
+  shot_id?: string;
+  /** ai_refine：评审轮数上限（1~4，缺省 2）。 */
+  max_rounds?: number;
 }
 
 /** AiJobOut（设计 §4）：与 render-jobs 同构的任务状态。 */
@@ -48,8 +59,8 @@ export interface AiJob {
   phase: string | null;
   current_step: string | null;
   shots: AiJobShotDetail[];
-  /** ai_refine 的步骤明细（本 PR 不消费，字段按契约保留）。 */
-  steps: { status: AiJobItemStatus; attempts?: number; score?: number }[];
+  /** ai_refine 的步骤明细（2R+1 步；修改步带 attempts，评审步带 score）。 */
+  steps: AiJobStepDetail[];
   target_shot_id: string | null;
   /** 终态结构化结果：storyboard 的 review_blocked 放问题清单，其余 kind 各自同构。 */
   result: Record<string, unknown> | null;
@@ -177,4 +188,174 @@ export function storyboardTerminalNotice(outcome: StoryboardOutcome): { text: st
 /** 还没生成场景的镜头数（后端同口径：dsl_status 不是 ok 或没有场景），「继续生成（剩余 N 镜）」的 N。 */
 export function remainingStoryboardCount(shots: { dsl_status: string; scene: unknown }[]): number {
   return shots.filter((shot) => shot.dsl_status !== "ok" || !shot.scene).length;
+}
+
+// ---------------------------------------------------------------------------
+// ai_refine（Part B §2/§3/§6.2）：步骤文案、终态四分支与提示文案
+// ---------------------------------------------------------------------------
+
+/**
+ * 步骤序号 → 阶段。steps[] 是固定次序的 2R+1 步（契约里没有阶段字段，按位置推导）：
+ * 0 是初始评审，奇数位是第 (i+1)/2 轮修改，偶数位是第 i/2 轮复评。
+ */
+export function refineStepPhase(index: number): { round: number; kind: "initial" | "modify" | "review" } {
+  if (index <= 0) return { round: 0, kind: "initial" };
+  if (index % 2 === 1) return { round: (index + 1) / 2, kind: "modify" };
+  return { round: index / 2, kind: "review" };
+}
+
+/** 当前最高分：评审步里的最大 score（采纳要求严格提分，最大值即最近采纳值）。 */
+export function refineBestScore(steps: AiJobStepDetail[]): number | null {
+  let best: number | null = null;
+  for (const step of steps) {
+    if (typeof step.score === "number" && (best === null || step.score > best)) best = step.score;
+  }
+  return best;
+}
+
+/**
+ * ai_refine 进行中的阶段文案（不带标题前缀）：正在跑的一步；两步之间的空档落到最近
+ * 一条已开始的步骤。steps 还没写出来时退回 current_step（去掉「AI 优化：」前缀避免与
+ * 标题前缀重复）或通用文案。
+ */
+export function refinePhaseLabel(job: Pick<AiJob, "status" | "current_step" | "steps">): string {
+  const steps = job.steps ?? [];
+  if (steps.length === 0) {
+    if (job.current_step) return job.current_step.replace(/^AI 优化[：:]\s*/, "");
+    return job.status === "pending" ? "排队中…" : "正在准备…";
+  }
+  let index = steps.findIndex((step) => step.status === "running");
+  if (index < 0) {
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      if (steps[i].status !== "pending") {
+        index = i;
+        break;
+      }
+    }
+  }
+  if (index < 0) index = 0;
+  const phase = refineStepPhase(index);
+  const phaseText =
+    phase.kind === "initial" ? "初始评审" : phase.kind === "modify" ? `第 ${phase.round} 轮修改` : `第 ${phase.round} 轮复评`;
+  const attempts = phase.kind === "modify" ? (steps[index]?.attempts ?? 0) : 0;
+  const attemptText = attempts > 0 ? `（第 ${attempts} 次校验重试）` : "";
+  const best = refineBestScore(steps);
+  const scoreText = best !== null ? ` · 当前最高 ${best} 分` : "";
+  return `${phaseText}${attemptText}${scoreText}`;
+}
+
+/**
+ * 任务行的步骤文案（Part B §6.1）：ai_refine 带「AI 优化「标题」：」前缀（标题取自
+ * 目标镜头，工作台传入），其余 kind 走通用文案。
+ */
+export function aiJobRowStepLabel(job: AiJob, targetTitle: string | null): string {
+  if (job.kind !== "ai_refine") return aiJobStepLabel(job);
+  const title = targetTitle?.trim() || "当前分镜";
+  return `AI 优化「${title}」：${refinePhaseLabel(job)}`;
+}
+
+/**
+ * ai_refine 的终态结构化结果（与 RefineOut 同构，Part B §2.3）。shot 只在「并入 / 补写」
+ * 分支由工作台使用；与 lib/types 的 RefineResult 同形，这里单独声明以免纯模块依赖 React 侧类型。
+ */
+export interface RefineIssueData {
+  severity: "major" | "minor";
+  category: string;
+  element_id: string | null;
+  problem: string;
+  suggestion: string;
+}
+
+export interface RefineRoundData {
+  index: number;
+  score_before: number;
+  issues: RefineIssueData[];
+  applied: boolean;
+  note: string;
+}
+
+export interface RefineResultData {
+  changed: boolean;
+  initial_score: number;
+  final_score: number;
+  verdict: string;
+  rounds: RefineRoundData[];
+  remaining_issues: RefineIssueData[];
+  shot?: unknown;
+}
+
+function asRefineResult(value: unknown): RefineResultData | null {
+  if (value === null || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.changed !== "boolean" || typeof raw.initial_score !== "number" || typeof raw.final_score !== "number") {
+    return null;
+  }
+  return {
+    changed: raw.changed,
+    initial_score: raw.initial_score,
+    final_score: raw.final_score,
+    verdict: typeof raw.verdict === "string" ? raw.verdict : "",
+    rounds: Array.isArray(raw.rounds) ? (raw.rounds as RefineRoundData[]) : [],
+    remaining_issues: Array.isArray(raw.remaining_issues) ? (raw.remaining_issues as RefineIssueData[]) : [],
+    shot: raw.shot,
+  };
+}
+
+/** 取消 / 失败但已有采纳轮（补写）的判定：result.changed，或 rounds 里有 applied 的轮。 */
+function hasAdoptedRound(result: RefineResultData | null): boolean {
+  if (result === null) return false;
+  return result.changed || result.rounds.some((round) => round.applied === true);
+}
+
+/**
+ * ai_refine 的终态分支（Part B §6.2 表）。非终态返回 null。
+ * changed：succeeded 且采纳了修改；unchanged：succeeded 但画面保持原样（原因在 result）；
+ * partial_kept：取消 / 失败但已有采纳轮（后端已补写最高分版本）；其余按 cancelled / failed / interrupted。
+ */
+export type RefineOutcome =
+  | { kind: "changed"; result: RefineResultData }
+  | { kind: "unchanged"; result: RefineResultData }
+  | { kind: "partial_kept"; result: RefineResultData }
+  | { kind: "cancelled" }
+  | { kind: "failed"; message: string | null }
+  | { kind: "interrupted" };
+
+export function refineOutcome(job: AiJob): RefineOutcome | null {
+  if (isJobActive(job)) return null;
+  const result = asRefineResult(job.result);
+  if (job.status === "succeeded") {
+    if (result === null) return { kind: "failed", message: job.error ?? "任务完成但没有返回优化结果" };
+    return result.changed ? { kind: "changed", result } : { kind: "unchanged", result };
+  }
+  if (job.error_code === "interrupted") return { kind: "interrupted" };
+  if (hasAdoptedRound(result) && result !== null) return { kind: "partial_kept", result };
+  if (job.status === "cancelled") return { kind: "cancelled" };
+  return { kind: "failed", message: job.error };
+}
+
+/** 「已保留第 1 轮的优化：72 → 80 分」——取消 / 失败但有采纳轮时的提示（页签与顶栏共用）。 */
+export function refineKeptNotice(result: RefineResultData): string {
+  const first = result.rounds.find((round) => round.applied === true);
+  const roundText = first ? `第 ${first.index} 轮` : "部分";
+  return `已保留${roundText}的优化：${result.initial_score} → ${result.final_score} 分`;
+}
+
+/**
+ * ai_refine 终态在页签里的横幅文案。changed / unchanged 由评分摘要（RefineSummary）呈现，
+ * 不再叠横幅；partial_kept 的横幅同时用作顶栏提示。
+ */
+export function refineOutcomeBanner(outcome: RefineOutcome): { text: string; tone: "info" | "warning" | "error" } | null {
+  switch (outcome.kind) {
+    case "changed":
+    case "unchanged":
+      return null;
+    case "partial_kept":
+      return { text: refineKeptNotice(outcome.result), tone: "warning" };
+    case "cancelled":
+      return { text: "已取消，原场景未变", tone: "warning" };
+    case "failed":
+      return { text: `优化失败：${outcome.message ?? "AI 服务异常"}`, tone: "error" };
+    case "interrupted":
+      return { text: "服务重启导致优化中断，原场景未变；可重新发起，会从当前场景继续评审", tone: "warning" };
+  }
 }
