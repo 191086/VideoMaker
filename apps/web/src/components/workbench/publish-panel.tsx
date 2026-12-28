@@ -13,11 +13,14 @@ export function PublishPanel({
   project,
   onProject,
   onError,
+  coverLocked = false,
 }: {
   project: Project;
   /** 封面 / 文案保存成功后把服务端返回的项目合回宿主状态（避免整页刷新把页签重置掉）。 */
   onProject: (project: Project) => void;
   onError: (message: string) => void;
+  /** AI 任务进行中（owner 决策⑤）：从成片生成封面禁用；发布文案生成按设计继续放开。 */
+  coverLocked?: boolean;
 }) {
   const [coverTime, setCoverTime] = useState("0");
   const [coverTitle, setCoverTitle] = useState("");
@@ -123,7 +126,7 @@ export function PublishPanel({
             <Input value={coverTitle} placeholder="留空不加标题" onChange={(e) => setCoverTitle(e.target.value)} />
           </Field>
         </div>
-        <Button size="sm" onClick={setCover} loading={busyCover} disabled={project.status !== "exported"}>
+        <Button size="sm" onClick={setCover} loading={busyCover} disabled={coverLocked || project.status !== "exported"} title={coverLocked ? "任务生成中，封面暂不可生成" : undefined}>
           从成片生成封面
         </Button>
       </section>

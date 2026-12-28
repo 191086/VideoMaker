@@ -19,6 +19,8 @@ interface PlanDialogProps {
   project: ProjectDetail;
   /** 工作台里正在进行的操作（AI 重写策划不能与它同时跑）。 */
   busy: string | null;
+  /** AI 任务进行中（设计 §7）：策划编辑与分部重新生成保持禁用（界面简化，非数据竞态）。 */
+  readOnly?: boolean;
   close: () => void;
   /** 策划生成或保存之后：把服务端返回的项目合回工作台（分镜以工作台为准）。 */
   onProject: (project: Project) => void;
@@ -40,7 +42,7 @@ const REGEN_HINTS: Record<PlanSection, string> = {
  * 改动自动保存。顶部的「创作要求」（受众、时长、表达方式、内容重点）是策划与脚本的依据，
  * 和策划在同一个面板里编辑：受众与时长是项目 / 策划字段，表达方式与内容重点存进项目的 brief。
  */
-export function PlanDialog({ project, busy, close, onProject, onSaveError }: PlanDialogProps) {
+export function PlanDialog({ project, busy, readOnly = false, close, onProject, onSaveError }: PlanDialogProps) {
   const [draft, setDraft] = useState<Plan | null>(project.plan);
   const [saved, setSaved] = useState<Plan | null>(project.plan);
   const [audience, setAudience] = useState(project.audience ?? "");
@@ -150,14 +152,23 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
     close();
   };
 
-  const update = (patch: Partial<Plan>) => setDraft((current) => (current ? { ...current, ...patch } : current));
+  // 只读时所有编辑入口静默忽略：不产生 dirty，就不会触发关闭时的补存或自动保存。
+  const update = (patch: Partial<Plan>) => {
+    if (readOnly) return;
+    setDraft((current) => (current ? { ...current, ...patch } : current));
+  };
   // 改了创作要求里的某一项：值以用户为准，来源记为「你填写」（受众与时长只在这里改来源，值在各自的输入框里）。
-  const markGiven = (field: BriefField) => setBrief((current) => ({ ...current, origins: { ...current.origins, [field]: "explicit" } }));
+  const markGiven = (field: BriefField) => {
+    if (readOnly) return;
+    setBrief((current) => ({ ...current, origins: { ...current.origins, [field]: "explicit" } }));
+  };
   const editBrief = (patch: Partial<Pick<BriefDraft, "tone" | "focus_points">>) => {
+    if (readOnly) return;
     const field = Object.keys(patch)[0] as BriefField;
     setBrief((current) => ({ ...current, ...patch, origins: { ...current.origins, [field]: "explicit" } }));
   };
-  const lock = busy !== null || regenerating !== null;
+  // 只读（AI 任务进行中）时重生成按钮一并停用（设计 §7 界面简化）。
+  const lock = busy !== null || regenerating !== null || readOnly;
 
   return (
     <Modal title="策划" close={closeNow} size="wide">
@@ -173,6 +184,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
               <Input
                 value={audience}
                 placeholder="例如：机器学习初学者"
+                disabled={readOnly}
                 onChange={(event) => {
                   setAudience(event.target.value);
                   markGiven("audience");
@@ -186,7 +198,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
                 min={MIN_TARGET_DURATION}
                 max={MAX_TARGET_DURATION}
                 value={draft?.target_duration ?? 60}
-                disabled={!draft}
+                disabled={!draft || readOnly}
                 onChange={(event) => {
                   update({ target_duration: Number(event.target.value) });
                   markGiven("target_duration");
@@ -196,7 +208,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
             </label>
             <label className="text-sm text-muted">
               <BriefFieldLabel label="表达方式" origin={brief.origins.tone} />
-              <Select value={brief.tone} onChange={(event) => editBrief({ tone: event.target.value })}>
+              <Select value={brief.tone} disabled={readOnly} onChange={(event) => editBrief({ tone: event.target.value })}>
                 {TONES.map((tone) => (
                   <option key={tone} value={tone}>
                     {tone}
@@ -238,7 +250,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
         {draft ? (
           <>
             <Section title={PLAN_SECTION_LABELS.title} hint={REGEN_HINTS.title} busy={lock} regenerating={regenerating === "title"} onRegenerate={() => void regenerate("title")}>
-              <Input value={draft.title} aria-label={PLAN_SECTION_LABELS.title} onChange={(event) => update({ title: event.target.value })} />
+              <Input value={draft.title} aria-label={PLAN_SECTION_LABELS.title} disabled={readOnly} onChange={(event) => update({ title: event.target.value })} />
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.core_points} hint={REGEN_HINTS.core_points} busy={lock} regenerating={regenerating === "core_points"} onRegenerate={() => void regenerate("core_points")}>
@@ -246,7 +258,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.narrative_logic} hint={REGEN_HINTS.narrative_logic} busy={lock} regenerating={regenerating === "narrative_logic"} onRegenerate={() => void regenerate("narrative_logic")}>
-              <Textarea rows={4} aria-label={PLAN_SECTION_LABELS.narrative_logic} value={draft.narrative_logic} onChange={(event) => update({ narrative_logic: event.target.value })} />
+              <Textarea rows={4} aria-label={PLAN_SECTION_LABELS.narrative_logic} value={draft.narrative_logic} disabled={readOnly} onChange={(event) => update({ narrative_logic: event.target.value })} />
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.outline} hint={REGEN_HINTS.outline} busy={lock} regenerating={regenerating === "outline"} onRegenerate={() => void regenerate("outline")}>
@@ -258,7 +270,7 @@ export function PlanDialog({ project, busy, close, onProject, onSaveError }: Pla
             </Section>
 
             <Section title={PLAN_SECTION_LABELS.hook} hint={REGEN_HINTS.hook} busy={lock} regenerating={regenerating === "hook"} onRegenerate={() => void regenerate("hook")}>
-              <Textarea rows={3} aria-label={PLAN_SECTION_LABELS.hook} value={draft.hook} onChange={(event) => update({ hook: event.target.value })} />
+              <Textarea rows={3} aria-label={PLAN_SECTION_LABELS.hook} value={draft.hook} disabled={readOnly} onChange={(event) => update({ hook: event.target.value })} />
             </Section>
 
             <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
