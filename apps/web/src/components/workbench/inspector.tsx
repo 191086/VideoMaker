@@ -14,15 +14,16 @@ import {
   type SceneLayout,
 } from "@videomaker/scene-dsl";
 import { isMediaRef, type SubtitleCue } from "@videomaker/animation";
-import { Alert, Button, Field, Input, NumberField, Select, Textarea, TextField } from "@/components/ui";
+import { Alert, Button, Field, Input, NumberField, Select, Spinner, Textarea, TextField } from "@/components/ui";
 import type { TTSOptions } from "@/lib/api";
+import { aiJobRowStepLabel, isJobActive, refineOutcome, refineOutcomeBanner, type AiJob, type RefineIssueData, type RefineResultData } from "@/lib/ai-job";
 import type { SubtitleStyleData } from "@/lib/types";
 import { Icon } from "@/components/icon";
 import { api } from "@/lib/api";
 import { assetAspectRatio } from "@/lib/assets";
 import type { HistoryEntry } from "@/lib/history";
 import { cn, relativeTime } from "@/lib/utils";
-import type { Asset, RefineIssue, RefineResult, SceneVersionSummary, Shot } from "@/lib/types";
+import type { Asset, SceneVersionSummary, Shot } from "@/lib/types";
 import { AssetPicker } from "./assets-panel";
 import { canReorder, LAYER_LABELS, type LayerAction } from "@/lib/elements";
 import { ImageAnnotationFields, LineChartFields, TensorFields } from "./data-editors";
@@ -93,8 +94,18 @@ interface InspectorProps {
   onRenderShot?: () => void;
   shotClip?: { url: string; cached: boolean } | null;
   onAiEdit: (instruction: string) => Promise<void>;
-  /** 视觉自检回路：渲染静帧 → 评审 → 修改 → 复评。失败时抛错，由调用方提示。 */
-  onAiRefine: () => Promise<RefineResult | null>;
+  /** 本项目最近一条 ai_refine 任务（进行中或带终态结果，Part B §6.2）：AI 页签的状态与结果都从它读。 */
+  refineJob?: AiJob | null;
+  /** refineJob 目标镜头的标题（步骤文案里用；浏览其他分镜时也不张冠李戴）。 */
+  refineTargetTitle?: string | null;
+  /** 该任务的结果经可撤销操作并入过（recovery / 兜底刷新显示不可撤销口径）。 */
+  refineUndoable?: boolean;
+  /** 取消请求已发出（页签按钮同步停在「正在取消…」，防重复 confirm 与重复请求）。 */
+  refineCancelling?: boolean;
+  /** 发起当前分镜的 AI 优化任务（工作台先 flush 自动保存再 POST，失败走错误横幅）。 */
+  onStartRefine?: () => void;
+  /** 取消进行中的 AI 优化任务（工作台负责确认与请求）。 */
+  onCancelRefine?: () => void;
   onTTS: (options?: TTSOptions) => Promise<void>;
   /** 渲染场景里带 manim 的视频片段并回填 src（参数没变的片段直接命中缓存）。 */
   onRenderMedia?: () => Promise<void>;
@@ -107,6 +118,8 @@ interface InspectorProps {
   busy: boolean;
   /** AI 任务进行中（设计 §7）：检查器文案与画布只读，动作按钮随 busy（=工作台 lock）停用。 */
   readOnly?: boolean;
+  /** 只读时页签顶部的提示（工作台按任务 kind 写好取消按钮的名字）。 */
+  readOnlyNotice?: string | null;
   /** 「分镜」页签顶部的镜头操作（PRD §5.2.4），由工作台执行。 */
   shotActions: ShotActions;
 }
@@ -164,12 +177,11 @@ export function Inspector(props: InspectorProps) {
         ))}
       </div>
 
-      {/* fieldset disabled 一次性停用本页签全部表单控件：生成期间检查器只读（设计 §7 新增禁用）。 */}
-      <fieldset disabled={props.readOnly || undefined} className="m-0 flex min-h-0 flex-1 flex-col border-0 p-0">
+      {/* 任务只读（设计 §7）按页签套 fieldset disabled：AI 页签的优化面板在 fieldset 之外——
+          取消优化是任务进行中的三个取消入口之一（Part B §5.4），不能被只读停用。 */}
+      <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex-1 space-y-4 overflow-y-auto pr-1">
-        {props.readOnly ? (
-          <Alert tone="info">任务生成中，检查器暂时只读；想修改请先取消生成（已完成镜头会保留）。</Alert>
-        ) : null}
+        {props.readOnlyNotice ? <Alert tone="info">{props.readOnlyNotice}</Alert> : null}
         {props.sceneIssues.length > 0 && (tab === "element") ? (
           <Alert tone={props.sceneIssuesBlocking ? "error" : "warning"}>
             <div className="font-medium">
@@ -206,9 +218,13 @@ export function Inspector(props: InspectorProps) {
           </Alert>
         ) : null}
 
-        {tab === "shot" ? <ShotTab key={shot.id} {...props} shot={shot} /> : null}
+        {tab === "shot" ? (
+          <fieldset disabled={props.readOnly || undefined} className="m-0 space-y-4 border-0 p-0">
+            <ShotTab key={shot.id} {...props} shot={shot} />
+          </fieldset>
+        ) : null}
         {tab === "element" ? (
-          <>
+          <fieldset disabled={props.readOnly || undefined} className="m-0 space-y-4 border-0 p-0">
             <Field label="选择元素">
               <Select value={selectedElementId ?? ""} onChange={(e) => props.onSelectElement(e.target.value || null)}>
                 <option value="">— 在画布上点击或选择 —</option>
@@ -246,19 +262,37 @@ export function Inspector(props: InspectorProps) {
             ) : (
               <p className="text-xs text-muted/70">该分镜还没有场景：先用「生成分镜」或「重新生成场景」生成，再在这里编辑元素。</p>
             )}
-          </>
+          </fieldset>
         ) : null}
-        {tab === "layout" ? <LayoutTab key={shot.id} shot={shot} onApplyLayout={props.onApplyLayout} /> : null}
+        {tab === "layout" ? (
+          <fieldset disabled={props.readOnly || undefined} className="m-0 space-y-4 border-0 p-0">
+            <LayoutTab key={shot.id} shot={shot} onApplyLayout={props.onApplyLayout} />
+          </fieldset>
+        ) : null}
         {tab === "ai" ? (
-          <AiTab key={shot.id} shot={shot} onAiEdit={props.onAiEdit} onAiRefine={props.onAiRefine} busy={props.busy} />
+          <AiTab
+            key={shot.id}
+            shot={shot}
+            onAiEdit={props.onAiEdit}
+            refineJob={props.refineJob ?? null}
+            refineTargetTitle={props.refineTargetTitle ?? null}
+            refineUndoable={props.refineUndoable ?? false}
+            refineCancelling={props.refineCancelling ?? false}
+            onStartRefine={props.onStartRefine ?? (() => {})}
+            onCancelRefine={props.onCancelRefine ?? (() => {})}
+            busy={props.busy}
+            readOnly={props.readOnly ?? false}
+          />
         ) : null}
         {tab === "subtitles" ? (
-          <SubtitlesTab
-            shot={shot}
-            onChangeSubtitles={props.onChangeSubtitles}
-            style={props.subtitleStyle ?? null}
-            onChangeStyle={props.onChangeSubtitleStyle}
-          />
+          <fieldset disabled={props.readOnly || undefined} className="m-0 space-y-4 border-0 p-0">
+            <SubtitlesTab
+              shot={shot}
+              onChangeSubtitles={props.onChangeSubtitles}
+              style={props.subtitleStyle ?? null}
+              onChangeStyle={props.onChangeSubtitleStyle}
+            />
+          </fieldset>
         ) : null}
         {tab === "history" ? (
           <HistoryTab
@@ -271,7 +305,7 @@ export function Inspector(props: InspectorProps) {
           />
         ) : null}
       </div>
-      </fieldset>
+      </div>
     </div>
   );
 }
@@ -1242,18 +1276,29 @@ function ElementEditor({
 function AiTab({
   shot,
   onAiEdit,
-  onAiRefine,
+  refineJob,
+  refineTargetTitle,
+  refineUndoable,
+  refineCancelling,
+  onStartRefine,
+  onCancelRefine,
   busy,
+  readOnly,
 }: {
   shot: Shot;
   onAiEdit: (instruction: string) => Promise<void>;
-  onAiRefine: () => Promise<RefineResult | null>;
+  refineJob: AiJob | null;
+  refineTargetTitle: string | null;
+  refineUndoable: boolean;
+  refineCancelling: boolean;
+  onStartRefine: () => void;
+  onCancelRefine: () => void;
   busy: boolean;
+  /** 任务进行中：优化面板（含取消）保持可用，AI 修改区只读（Part B §5.4 / §6.2）。 */
+  readOnly: boolean;
 }) {
   const [instruction, setInstruction] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [refining, setRefining] = useState(false);
-  const [result, setResult] = useState<RefineResult | null>(null);
 
   const examples = ["把标题改成红色", "把损失曲线改成蓝色并更粗", "删掉矩阵，增加一段总结文字", "让点移动得慢一些"];
 
@@ -1268,15 +1313,14 @@ function AiTab({
     }
   };
 
-  const refine = async () => {
-    setRefining(true);
-    setResult(null);
-    try {
-      setResult(await onAiRefine());
-    } finally {
-      setRefining(false);
-    }
-  };
+  // 任务状态全部从 ai_refine 任务读（Part B §6.2）：不按 shot.id 键控，切走再切回仍在。
+  // 结果只在该任务的目标镜头页签里显示；取消入口按设计只在目标镜头的页签可用。
+  const refining = refineJob !== null && isJobActive(refineJob);
+  const refiningHere = refining && refineJob.target_shot_id === shot.id;
+  const refiningElsewhere = refining && refineJob.target_shot_id !== shot.id;
+  const outcome = refineJob !== null && !refining && refineJob.target_shot_id === shot.id ? refineOutcome(refineJob) : null;
+  const banner = outcome ? refineOutcomeBanner(outcome) : null;
+  const summary = outcome && (outcome.kind === "changed" || outcome.kind === "unchanged" || outcome.kind === "partial_kept") ? outcome.result : null;
 
   return (
     <>
@@ -1287,37 +1331,72 @@ function AiTab({
         </div>
         <p className="text-xs leading-relaxed text-muted">
           渲染当前分镜的几帧画面，由视觉模型按可读性、层级、构图与内容一致性评审，再自动修改并复评，直到达标或用完轮次。
-          只保留评分更高的版本。真实模型下需要几分钟到十几分钟，期间暂不能进行其他操作。
+          只保留评分更高的版本。真实模型下需要几分钟到十几分钟；优化在后台进行，期间可以切换镜头或浏览，同项目的
+          其他修改操作暂时停用，进度与取消见顶栏任务行。
         </p>
-        <Button variant="primary" className="mt-2 w-full" loading={refining} disabled={busy || !shot.scene} onClick={refine}>
-          {refining ? "评审与修改中…" : "开始优化"}
-        </Button>
-        {result ? <RefineSummary result={result} /> : null}
+        {refiningHere || refiningElsewhere ? (
+          <div className="mt-2 rounded-lg border border-line bg-panel px-2.5 py-2 text-xs">
+            <div className="flex items-center gap-1.5 font-medium text-ink/80">
+              <Spinner className="h-3.5 w-3.5 text-accent-ink" />
+              <span>{aiJobRowStepLabel(refineJob, refineTargetTitle ?? shot.title)}</span>
+            </div>
+            <p className="mt-1 text-muted/70">任务在后台进行，切走再切回状态不丢；完成后结果显示在这里。</p>
+          </div>
+        ) : null}
+        {refiningHere || refiningElsewhere ? (
+          refineCancelling ? (
+            <Button variant="danger" className="mt-2 w-full" disabled title="已请求取消，等任务结束">
+              正在取消…
+            </Button>
+          ) : refiningHere ? (
+            <Button variant="danger" className="mt-2 w-full" onClick={onCancelRefine}>
+              取消优化
+            </Button>
+          ) : (
+            <Button variant="primary" className="mt-2 w-full" disabled title="正在优化其他分镜；可在顶栏任务行取消那个任务">
+              取消优化
+            </Button>
+          )
+        ) : (
+          <Button variant="primary" className="mt-2 w-full" loading={busy} disabled={busy || !shot.scene} onClick={onStartRefine}>
+            开始优化
+          </Button>
+        )}
+        {banner ? (
+          <div className="mt-2">
+            <Alert tone={banner.tone}>{banner.text}</Alert>
+          </div>
+        ) : null}
+        {summary && outcome ? (
+          <RefineSummary result={summary} applied={outcome.kind !== "unchanged"} undoable={refineUndoable} />
+        ) : null}
       </div>
 
-      <p className="text-xs text-muted">用自然语言描述要修改的内容，AI 会在当前场景基础上修改并通过 Schema 校验；失败时保留原场景。</p>
-      <Textarea rows={5} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：把标题改成红色" />
-      <div className="flex flex-wrap gap-1">
-        {examples.map((example) => (
-          <button
-            key={example}
-            type="button"
-            onClick={() => setInstruction(example)}
-            className="rounded-full border border-line px-2 py-0.5 text-xs text-muted hover:bg-hover hover:text-ink"
-          >
-            {example}
-          </button>
-        ))}
-      </div>
-      {error ? <Alert tone="error">{error}</Alert> : null}
-      <Button variant="primary" onClick={submit} loading={busy && !refining} disabled={busy || !instruction.trim()}>
-        应用修改
-      </Button>
+      <fieldset disabled={readOnly || undefined} className="m-0 space-y-4 border-0 p-0">
+        <p className="text-xs text-muted">用自然语言描述要修改的内容，AI 会在当前场景基础上修改并通过 Schema 校验；失败时保留原场景。</p>
+        <Textarea rows={5} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：把标题改成红色" />
+        <div className="flex flex-wrap gap-1">
+          {examples.map((example) => (
+            <button
+              key={example}
+              type="button"
+              onClick={() => setInstruction(example)}
+              className="rounded-full border border-line px-2 py-0.5 text-xs text-muted hover:bg-hover hover:text-ink"
+            >
+              {example}
+            </button>
+          ))}
+        </div>
+        {error ? <Alert tone="error">{error}</Alert> : null}
+        <Button variant="primary" onClick={submit} loading={busy} disabled={busy || !instruction.trim()}>
+          应用修改
+        </Button>
+      </fieldset>
     </>
   );
 }
 
-function IssueItem({ issue }: { issue: RefineIssue }) {
+function IssueItem({ issue }: { issue: RefineIssueData }) {
   return (
     <li className="leading-relaxed">
       <span className={cn("mr-1.5 font-medium", issue.severity === "major" ? "text-warning" : "text-muted")}>
@@ -1330,13 +1409,16 @@ function IssueItem({ issue }: { issue: RefineIssue }) {
   );
 }
 
-/** 评分变化、每轮针对的问题，以及最终版本仍可改进的地方。 */
-function RefineSummary({ result }: { result: RefineResult }) {
+/** 评分变化、每轮针对的问题，以及最终版本仍可改进的地方。数据来自 ai_refine 任务终态的 result。
+ * applied 决定「已应用 / 画面保持原样」一行（补写保留的 changed=false 也算已应用，否则会与
+ * 「已保留第 x 轮」横幅自相矛盾）；undoable=false（recovery / 兜底刷新）不承诺可撤销。 */
+function RefineSummary({ result, applied, undoable }: { result: RefineResultData; applied: boolean; undoable: boolean }) {
   const delta = result.final_score - result.initial_score;
-  const applied = result.rounds.filter((round) => round.applied).length;
+  const appliedRounds = result.rounds.filter((round) => round.applied).length;
   // 最后一轮没有修改时，它列出的问题与 remaining_issues 是同一批，不重复展示。
   const last = result.rounds.at(-1);
   const showRemaining = result.remaining_issues.length > 0 && !(last && last.issues.length > 0 && !last.applied);
+  const shotVersion = typeof (result.shot as { scene_version?: unknown } | undefined)?.scene_version === "number" ? (result.shot as { scene_version: number }).scene_version : null;
 
   return (
     <div className="mt-3 space-y-3 rounded-lg border border-line bg-panel p-3 text-xs">
@@ -1349,8 +1431,8 @@ function RefineSummary({ result }: { result: RefineResult }) {
       </div>
       {result.verdict ? <p className="text-ink/80">{result.verdict}</p> : null}
       <p className="text-muted">
-        {result.changed
-          ? `已应用 ${applied} 轮修改，场景更新到 v${result.shot.scene_version}，可撤销。`
+        {applied
+          ? `已应用 ${appliedRounds} 轮修改${shotVersion !== null ? `，场景更新到 v${shotVersion}` : ""}${undoable ? "，可撤销。" : "。"}`
           : "画面保持原样，原因见下方说明。"}
       </p>
 
@@ -1448,7 +1530,7 @@ function HistoryTab({
           <li>
             <button
               type="button"
-              disabled={position === 0}
+              disabled={position === 0 || busy}
               onClick={() => onJump(0)}
               className={cn("w-full rounded px-2 py-1 text-left text-xs", position === 0 ? "bg-selected text-ink" : "text-muted hover:bg-hover")}
             >
