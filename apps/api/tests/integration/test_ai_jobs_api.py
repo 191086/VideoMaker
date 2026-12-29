@@ -169,6 +169,7 @@ async def test_create_job_returns_202_with_contract_shape(
     assert body["status"] == "pending"
     assert body["progress"] == 0.0
     assert body["done"] == 0 and body["total"] == 0
+    assert body["shots_ok"] == 0
     assert body["shots"] == [] and body["steps"] == []
     assert body["phase"] is None and body["current_step"] is None
     assert body["target_shot_id"] is None and body["result"] is None
@@ -194,6 +195,7 @@ async def test_duplicate_job_returns_409_with_running_job(
     assert detail["code"] == "job_already_running"
     assert detail["job_id"] == first["id"]
     assert detail["kind"] == "storyboard"
+    assert detail["message"] == "已有任务进行中，可取消后再试"
 
 
 async def test_unimplemented_kinds_are_rejected_for_now(
@@ -319,6 +321,7 @@ async def test_guards_block_writes_while_job_running(
         assert payload_["code"] == "project_job_running"
         assert payload_["job_id"] == job.id
         assert payload_["kind"] == "storyboard"
+        assert payload_["message"] == "任务进行中，暂不能修改分镜"
 
     # 守卫只认 AI 任务；写项目级字段、只读与渲染接口不受影响。
     unaffected = [
@@ -383,6 +386,7 @@ async def test_storyboard_job_runs_to_success(
     assert body["error_code"] is None and body["error"] is None
     assert body["cancel_requested"] is False
     assert [shot["status"] for shot in body["shots"]] == ["ok"] * 6
+    assert body["shots_ok"] == 6
     assert all(shot["attempts"] == 1 for shot in body["shots"])
     assert body["elapsed_seconds"] >= 0
 
@@ -423,6 +427,10 @@ async def test_review_blocked_blocks_and_confirm_resubmit_succeeds(
     assert body["error"] and "审核" in body["error"]
     assert body["result"]["issues"][0]["code"] == "unsupported_claim"
     assert body["done"] == 0 and body["total"] == 7
+    assert body["shots_ok"] == 0
+    # P3-3：失败路径明细与终态一致，不留 6×pending 与步骤文案残影。
+    assert [shot["status"] for shot in body["shots"]] == ["skipped"] * 6
+    assert body["current_step"] is None
     detail = (await client.get(f"/api/projects/{project['id']}")).json()
     assert all(shot["dsl_status"] == "none" for shot in detail["shots"])
 
@@ -477,6 +485,7 @@ async def test_cancel_midway_interrupts_llm_and_keeps_completed_shots(
         "cancelled",
     ]
     assert body["done"] == 2  # 审核 + 已落库的第 1 镜
+    assert body["shots_ok"] == 1
 
     detail = (await client.get(f"/api/projects/{project['id']}")).json()
     first, *rest = detail["shots"]
@@ -495,6 +504,7 @@ async def test_cancel_midway_interrupts_llm_and_keeps_completed_shots(
     body = await _job_by_id(client, resumed["id"])
     assert body["status"] == "succeeded"
     assert (body["done"], body["total"]) == (6, 6)  # 审核 1 次 + 补 5 镜
+    assert body["shots_ok"] == 5
     assert [shot["status"] for shot in body["shots"]] == ["ok"] * 5
 
     detail = (await client.get(f"/api/projects/{project['id']}")).json()
@@ -516,6 +526,7 @@ async def test_llm_error_aborts_job_and_keeps_persisted_shots(
     assert body["status"] == "failed"
     assert body["error_code"] == "llm_error"
     assert "连接被重置" in body["error"]
+    assert body["shots_ok"] == 1
     assert [shot["status"] for shot in body["shots"]] == [
         "ok",
         "error",
@@ -648,6 +659,7 @@ async def test_invalid_animation_end_repairs_then_shot_errors(
     assert body["status"] == "succeeded"
     assert body["shots"][0]["status"] == "error"
     assert body["shots"][0]["attempts"] == 3
+    assert body["shots_ok"] == 5
     assert [shot["status"] for shot in body["shots"][1:]] == ["ok"] * 5
     detail = (await client.get(f"/api/projects/{project['id']}")).json()
     first, *rest = detail["shots"]
@@ -674,6 +686,9 @@ async def test_scheduler_crash_marks_job_failed_and_drains_workers(
     assert body["status"] == "failed"
     assert body["error_code"] == "internal_error"
     assert "内部异常" in body["error"]
+    # P3-3：明细与终态一致——没有 pending/running 残影，current_step 已清。
+    assert all(shot["status"] in ("ok", "error", "skipped") for shot in body["shots"])
+    assert body["current_step"] is None
 
 
 class _SessionWithBrokenGet:
@@ -727,3 +742,51 @@ async def test_transient_failure_before_claim_marks_pending_job_failed(
         f"/api/projects/{project['id']}/ai-jobs", json={"kind": "storyboard"}
     )
     assert resumed.status_code == 202
+
+
+async def test_run_job_uses_handle_passed_by_spawn_not_registry(
+    client: AsyncClient, db: AsyncSession, project: dict, job_runner: None, fake_llm: FakeLLM
+) -> None:
+    """P2 回归（shutdown 句柄竞态）：shutdown_jobs 先清注册表再发优雅取消，尚未首次
+    执行的调度协程必须用 _spawn 显式传入的句柄（cancel_event 已置位），而不是回查
+    注册表拿到全新句柄导致优雅取消信号丢失——旧实现下审核会照常停闸直到硬取消。"""
+    await _scripted_project(client, project)
+    fake_llm.hold_review = True
+    job = AiJob(
+        project_id=project["id"], kind="storyboard", status="pending", detail={"request": {}}
+    )
+    db.add(job)
+    await db.flush()
+
+    handle = ai_jobs_service._JobHandle()
+    handle.cancel_event.set()  # 模拟 shutdown 已在旧句柄上发出优雅取消（注册表已清空）
+    await asyncio.wait_for(ai_jobs_service._run_job(job.id, handle), timeout=10)
+
+    await db.refresh(job)
+    assert job.status == "cancelled"
+    assert fake_llm.review_entered.is_set() is False  # 审核 LLM 单元根本没启动
+
+
+async def test_latest_job_tie_breaks_deterministically(
+    client: AsyncClient, db: AsyncSession, project: dict, paused_jobs: None
+) -> None:
+    """m4 固化：created_at 打平（测试夹具同一事务里 now() 相同）时按 id 次级排序，
+    latest 结果稳定，不随实现细节漂移。"""
+    await _scripted_project(client, project)
+    first = AiJob(project_id=project["id"], kind="storyboard", status="succeeded")
+    second = AiJob(project_id=project["id"], kind="storyboard", status="cancelled")
+    db.add_all([first, second])
+    await db.flush()
+
+    latest = await ai_jobs_service.get_latest_job(db, project["id"])
+
+    assert latest is not None
+    assert latest.id == max(first.id, second.id)  # id desc 的稳定 tie-breaker
+
+
+async def test_latest_endpoint_declares_204_in_openapi(client: AsyncClient) -> None:
+    """m10 固化：latest 的 204 语义在 OpenAPI 里可见，前端与文档不再靠猜。"""
+    spec = (await client.get("/openapi.json")).json()
+
+    responses = spec["paths"]["/api/projects/{project_id}/ai-jobs/latest"]["get"]["responses"]
+    assert "204" in responses

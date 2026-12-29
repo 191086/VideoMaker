@@ -158,13 +158,21 @@ def scene_canvas(canvas: dict | None) -> dict:
 
 
 def _animation_end(value: object) -> float:
-    """动画 end 的容错换算。真实 LLM 会输出 "5s" / null 这类非法值，这里不抛——
-    非法值原样留在场景里，由 validate_scene 报类型错走修复重试（PRD §9.4），
-    而不是让整个生成流程带着一个绕过校验链的异常崩掉。"""
+    """动画 end 的容错换算。真实 LLM 会输出 "5s" / null / "nan" / "inf" 这类非法值，
+    这里不抛——非法值原样留在场景里，由 validate_scene 报类型错走修复重试
+    （PRD §9.4），而不是让整个生成流程带着一个绕过校验链的异常崩掉。
+    非有限值（nan / inf）按 0 计：float("nan") 不抛异常，但会在 duration 换算的
+    ceil / 乘法里炸出 ValueError / OverflowError。"""
     try:
-        return float(value)
+        result = float(value)
     except (TypeError, ValueError):
         return 0.0
+    return result if math.isfinite(result) else 0.0
+
+
+# 时长换算的上限钳制：1e308 这类合法但荒谬的数值在 *10 时溢出成 inf，ceil(inf) 抛
+# OverflowError。百万秒（约 11.6 天）远超任何视频时长，只做防炸兜底，不影响正常场景。
+_MAX_ANIMATION_END = 1e6
 
 
 def _normalize_scene(
@@ -185,15 +193,18 @@ def _normalize_scene(
     scene["title"] = str(scene.get("title") or shot_title)
     scene["canvas"] = scene_canvas(canvas)
 
+    # animations 为 null / 非 list 时不在这里崩：换算按空处理，原值留给 validate_scene
+    # 报 validation issue，走校验修复重试。
+    animations = scene.get("animations")
     max_end = max(
         (
             _animation_end(a.get("end", 0))
-            for a in scene.get("animations", [])
+            for a in (animations if isinstance(animations, list) else [])
             if isinstance(a, dict)
         ),
         default=0,
     )
-    scene["duration"] = max(float(duration), math.ceil(max_end * 10) / 10)
+    scene["duration"] = max(float(duration), math.ceil(min(max_end, _MAX_ANIMATION_END) * 10) / 10)
     return scene
 
 

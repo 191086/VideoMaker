@@ -1,5 +1,6 @@
 """AI 任务纯逻辑的单测：进度换算、步骤文案、契约展开与取消/冲突原语（不依赖数据库）。"""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -68,6 +69,7 @@ def test_ai_job_out_expands_detail_into_contract() -> None:
     assert out.current_step == "生成分镜 3/8：核心原理"
     assert [shot.status for shot in out.shots] == ["ok", "running"]
     assert out.shots[1].attempts == 2
+    assert out.shots_ok == 1  # 镜头级「已完成 k 镜」：只数 ok（契约对齐，分母 shots.length）
     assert out.steps == []
     assert out.target_shot_id is None
     assert out.result is None
@@ -163,3 +165,47 @@ def test_to_request_keeps_only_explicit_fields() -> None:
     assert AiJobCreate(kind="storyboard").to_request() == {}
     explicit = AiJobCreate(kind="storyboard", regenerate=True, confirm_review_errors=True)
     assert explicit.to_request() == {"regenerate": True, "confirm_review_errors": True}
+
+
+# ---------------------------------------------------------------------------
+# 关闭路径的优雅 / 硬取消（m6 固化；无 DB：会话工厂由 autouse 夹具替换为抛错，
+# shutdown_jobs 对置终态失败本就宽容）
+# ---------------------------------------------------------------------------
+
+
+async def test_shutdown_requests_graceful_cancel_before_hard_cancel() -> None:
+    """m6 优雅路径：shutdown 先 request_cancel——响应取消信号的调度协程正常收尾，
+    不走硬取消（task 不带 cancelled 标记）。"""
+    handle = ai_jobs_service._JobHandle()
+
+    async def cooperates() -> None:
+        await handle.cancel_event.wait()  # 优雅信号一到立刻收尾
+
+    handle.task = asyncio.ensure_future(cooperates())
+    ai_jobs_service._handles["job-ok"] = handle
+
+    await asyncio.wait_for(ai_jobs_service.shutdown_jobs(), timeout=5)
+
+    assert handle.task.done()
+    assert not handle.task.cancelled()
+
+
+async def test_shutdown_hard_cancels_after_grace(monkeypatch) -> None:
+    """m6 硬取消路径：在途单元吞掉优雅取消（模拟不可中断调用）时，宽限超时后
+    task.cancel() 收场，注册表清空。"""
+    monkeypatch.setattr(ai_jobs_service, "_SHUTDOWN_GRACE_SECONDS", 0.05)
+    released = asyncio.Event()
+
+    async def stubborn() -> None:
+        try:
+            await asyncio.shield(released.wait())  # 吞掉单元级取消
+        except asyncio.CancelledError:
+            return  # 任务级硬取消才停得住
+
+    handle = ai_jobs_service._JobHandle(task=asyncio.ensure_future(stubborn()))
+    ai_jobs_service._handles["job-stubborn"] = handle
+
+    await asyncio.wait_for(ai_jobs_service.shutdown_jobs(), timeout=5)
+
+    assert handle.task.done()
+    assert ai_jobs_service._handles == {}

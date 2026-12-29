@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from app.schemas.scene import validate_scene
@@ -295,3 +297,53 @@ def test_animation_end_tolerates_real_llm_output() -> None:
     validation = validate_scene(scene)
     assert not validation.success
     assert any("number" in issue.message for issue in validation.issues)
+
+
+def test_animation_end_non_finite_values_go_through_validation() -> None:
+    """P2-M3 回归：end:"nan"/"inf" 时 float() 不抛但结果非有限——ceil(nan)/ceil(inf)
+    会在 duration 换算里炸 ValueError/OverflowError，绕过校验重试链直接 internal_error。
+    换算按 0 计、非法原值留给 validate_scene 报类型错；极端有限值（1e308）由上限钳制
+    防溢出。三种都必须走校验重试而不是异常。"""
+    scene = _normalize_scene(
+        {
+            "elements": [{"id": "a", "type": "text", "props": {"x": 0, "y": 0, "text": "hi"}}],
+            "animations": [{"target": "a", "type": "move", "at": 0, "duration": 1, "end": "nan"}],
+        },
+        shot_id="shot_1",
+        shot_title="标题",
+        duration=8.0,
+    )
+    assert scene["duration"] == 8.0
+    assert not validate_scene(scene).success
+
+    for junk in ("inf", "-inf", 1e308, None):
+        scene = _normalize_scene(
+            {
+                "elements": [{"id": "a", "type": "text", "props": {"x": 0, "y": 0, "text": "hi"}}],
+                "animations": [
+                    {"target": "a", "type": "move", "at": 0, "duration": 1, "end": junk}
+                ],
+            },
+            shot_id="shot_1",
+            shot_title="标题",
+            duration=8.0,
+        )
+        assert math.isfinite(scene["duration"])  # 不抛 OverflowError，时长保持有限
+        assert not validate_scene(scene).success
+
+
+def test_animations_null_or_non_list_go_through_validation() -> None:
+    """P2-M3 回归：animations 为 null / 非 list 时规范化不再抛 TypeError——按空换算，
+    原值留给 validate_scene 报 validation issue 走修复重试。"""
+    for junk in (None, "nope", 5, {"target": "a"}):
+        scene = _normalize_scene(
+            {
+                "elements": [{"id": "a", "type": "text", "props": {"x": 0, "y": 0, "text": "hi"}}],
+                "animations": junk,
+            },
+            shot_id="shot_1",
+            shot_title="标题",
+            duration=8.0,
+        )
+        assert scene["duration"] == 8.0
+        assert not validate_scene(scene).success
