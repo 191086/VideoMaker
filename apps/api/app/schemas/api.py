@@ -558,8 +558,7 @@ class RenderJobOut(_ORM):
 class AiJobCreate(BaseModel):
     """发起 AI 任务。请求体按 kind 区分（设计文档 Part B §2.3）。
 
-    首期只实现 storyboard 的真实执行；ai_refine / tts 的 runner 在后续 PR 接入，
-    提前发起会得到 400。
+    storyboard 与 tts 的 runner 已接入；ai_refine 在后端二的 PR 接入，提前发起会得到 400。
     """
 
     kind: Literal["storyboard", "ai_refine", "tts"]
@@ -594,6 +593,8 @@ class AiJobShotOut(BaseModel):
     title: str
     status: str  # pending | running | ok | error | skipped | cancelled
     attempts: int = 0
+    step: str | None = None
+    """配音任务的一镜内部步骤（合成 / 探测 / 补留白 / 上传）；storyboard 恒为空。"""
 
 
 class AiJobOut(BaseModel):

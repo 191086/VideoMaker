@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models import AiJob
 from app.schemas.api import AiJobCreate
 from app.services import ai_jobs as ai_jobs_service
-from app.services.ai_jobs import ai_job_out, progress_ratio, shot_step_label
+from app.services.ai_jobs import ai_job_out, progress_ratio, shot_step_label, tts_step_label
 
 
 def test_progress_ratio_counts_completed_over_total() -> None:
@@ -30,6 +30,12 @@ def test_shot_step_label_shows_shot_and_title() -> None:
 def test_shot_step_label_appends_validation_retry() -> None:
     label = shot_step_label(4, 8, "核心原理", attempt=2, max_attempts=3)
     assert label == "生成分镜 4/8：核心原理 · 第 2/3 次校验重试"
+
+
+def test_tts_step_label_shows_step_in_parentheses() -> None:
+    """配音的步骤文案（设计 Part B §4）：配音 x/N：标题（补留白）。"""
+    assert tts_step_label(3, 8, "产品亮相") == "配音 3/8：产品亮相"
+    assert tts_step_label(3, 8, "产品亮相", "补留白") == "配音 3/8：产品亮相（补留白）"
 
 
 def _job(**overrides) -> AiJob:
@@ -104,6 +110,29 @@ def test_ai_job_out_reports_review_blocked_result() -> None:
     assert out.status == "failed"
     assert out.error_code == "review_blocked"
     assert out.result is not None and out.result["issues"][0]["level"] == "error"
+
+
+def test_ai_job_out_exposes_tts_step() -> None:
+    """配音任务的明细带一镜内部步骤（合成/探测/补留白/上传）；storyboard 条目没有 step。"""
+    job = _job(
+        kind="tts",
+        detail={
+            "phase": "tts",
+            "done": 1,
+            "total": 2,
+            "shots": [
+                {"shot_id": "s1", "title": "开场", "status": "ok", "step": "上传"},
+                {"shot_id": "s2", "title": "原理", "status": "running", "step": "补留白"},
+            ],
+            "steps": [],
+        },
+    )
+    out = ai_job_out(job)
+
+    assert out.shots[0].step == "上传"
+    assert out.shots[1].step == "补留白"
+    # storyboard 明细没有 step 字段：契约上恒为空。
+    assert ai_job_out(_job()).shots[0].step is None
 
 
 def test_ai_job_out_without_started_at_reports_zero_elapsed() -> None:

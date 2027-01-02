@@ -201,20 +201,25 @@ def fake_paper_parse(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def fake_silence_pad(monkeypatch):
-    """叙事留白的补静默不真跑 FFmpeg：假实现按节拍直接报告加长后的时长。
-
-    真实的滤镜链（adelay + apad）与补完后的探测由人工验收覆盖；时长数学（audio +
-    lead + tail、词级时间戳平移）在 synthesize_shot 里，仍然被测试覆盖。
+def fake_audio_pipeline(monkeypatch):
+    """配音的外部环节不真跑 FFmpeg / ffprobe：补静默按节拍直接报告加长后的时长，
+    探测返回固定时长。两者现在是 async（asyncio 子进程 / wait_for），假实现同样
+    awaitable。真实的滤镜链（adelay + apad）、补完后的探测与超时 kill 由人工验收与
+    tests/unit/test_tts_subprocess.py（桩二进制）覆盖；时长数学（audio + lead + tail、
+    词级时间戳平移）在 synthesize_shot_audio 里，仍然被测试覆盖。
     """
     from app.services import tts as tts_service
 
-    def fake_apply(path, lead, tail, source_duration):
+    async def fake_apply(path, lead, tail, source_duration):
         if lead <= 0 and tail <= 0:
             return source_duration
         return source_duration + lead + tail
 
+    async def fake_probe(path):
+        return 4.2
+
     monkeypatch.setattr(tts_service, "apply_silence", fake_apply)
+    monkeypatch.setattr(tts_service, "probe_duration", fake_probe)
 
 
 @pytest.fixture(autouse=True)

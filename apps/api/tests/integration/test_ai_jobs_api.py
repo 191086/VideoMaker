@@ -208,12 +208,13 @@ async def test_unimplemented_kinds_are_rejected_for_now(
     )
     assert missing.status_code == 422  # ai_refine 必须带 shot_id
 
-    for kind in ("ai_refine", "tts"):  # runner 在后续 PR 接入
-        response = await client.post(
-            f"/api/projects/{project['id']}/ai-jobs", json={"kind": kind, "shot_id": "s"}
-        )
-        assert response.status_code == 400, response.text
-        assert "暂未支持" in response.json()["detail"]
+    # ai_refine 的 runner 在后端二的 PR 接入；tts 已接入（tests/integration/test_ai_jobs_tts.py）。
+    refine = await client.post(
+        f"/api/projects/{project['id']}/ai-jobs", json={"kind": "ai_refine", "shot_id": "s"}
+    )
+    assert refine.status_code == 400, refine.text
+    assert "暂未支持" in refine.json()["detail"]
+    assert "storyboard" in refine.json()["detail"]
 
     bogus = await client.post(f"/api/projects/{project['id']}/ai-jobs", json={"kind": "nope"})
     assert bogus.status_code == 422

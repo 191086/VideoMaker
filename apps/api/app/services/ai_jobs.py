@@ -24,13 +24,16 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.core.review import has_errors
+from app.core.templates import silence_for_shot
 from app.db.session import SessionLocal
 from app.models import AiJob, Project
 from app.schemas.api import AiJobCreate, AiJobOut, AiJobShotOut
 from app.services import metrics as metrics_service
 from app.services import projects as projects_service
+from app.services import tts as tts_service
 from app.services.director import Director, SceneGenResult
 from app.services.llm import LLMError, get_llm
+from app.services.tts import TTSError
 
 # 内部约定：projects_service 的 _review_shots / _scene_payload / _store_generated_scene
 # 是 projects 与 ai_jobs 共用的分镜管线实现（任务与同步路径必须同口径），改名需两处同步。
@@ -38,6 +41,7 @@ from app.services.llm import LLMError, get_llm
 logger = logging.getLogger(__name__)
 
 KIND_STORYBOARD = "storyboard"
+KIND_TTS = "tts"
 
 STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
@@ -104,6 +108,21 @@ def shot_step_label(
     return label
 
 
+# 配音一镜内部的四个步骤（设计 Part B §4）：shots[] 明细的 step 与 current_step 括号里的词。
+TTS_STEP_SYNTHESIZE = "合成"
+TTS_STEP_PROBE = "探测"
+TTS_STEP_PAD = "补留白"
+TTS_STEP_UPLOAD = "上传"
+
+
+def tts_step_label(ordinal: int, total: int, title: str, step: str | None = None) -> str:
+    """进行中镜头的配音步骤文案：配音 x/N：标题（补留白）。"""
+    label = f"配音 {ordinal}/{total}：{title}"
+    if step:
+        label += f"（{step}）"
+    return label
+
+
 def ai_job_out(job: AiJob, *, now: datetime | None = None) -> AiJobOut:
     """把任务行展开成接口契约：明细从 detail JSON 取出，耗时按 started_at 即时算。"""
     detail = job.detail if isinstance(job.detail, dict) else {}
@@ -113,6 +132,7 @@ def ai_job_out(job: AiJob, *, now: datetime | None = None) -> AiJobOut:
             title=str(item.get("title") or ""),
             status=str(item.get("status") or "pending"),
             attempts=int(item.get("attempts") or 0),
+            step=item.get("step"),
         )
         for item in detail.get("shots") or []
         if isinstance(item, dict)
@@ -173,16 +193,18 @@ class _JobHandle:
         for unit in self.units:
             unit.cancel()
 
-    async def run_unit(self, coro) -> object:
-        """跑一个可取消工作单元（LLM 调用）。被取消时返回哨兵而不抛异常：
-        工作协程不受取消影响，数据库写入永远只发生在调度循环里。"""
-        if self.cancel_event.is_set():
-            # 取消可能在「上一次落库提交」期间到达（此时 units 为空，request_cancel
-            # 遍历不到任何单元）：入口再查一次，不再启动新的 LLM 调用。
-            coro.close()
-            return _CANCELLED
+    def start_unit(self, coro) -> asyncio.Future:
+        """启动一个可取消工作单元（LLM 调用 / 配音 I/O），登记进 units 供 request_cancel
+        触达，返回 future。需要在等待期间泵进度落库的 runner（tts）用它；一次等完的
+        runner 用 run_unit。入口不查 cancel_event——调用方在启动前自查（逐单元循环的
+        边界检查）。"""
         unit = asyncio.ensure_future(coro)
         self.units.add(unit)
+        return unit
+
+    async def unit_result(self, unit: asyncio.Future) -> object:
+        """取工作单元结果。被取消时返回哨兵而不抛异常：工作协程不受取消影响，
+        数据库写入永远只发生在调度循环里。"""
         try:
             return await unit
         except asyncio.CancelledError:
@@ -191,6 +213,15 @@ class _JobHandle:
             raise  # 外层（进程关闭）的取消不属于这个单元，继续往上抛
         finally:
             self.units.discard(unit)
+
+    async def run_unit(self, coro) -> object:
+        """跑一个可取消工作单元并等它完成。取消可能在「上一次落库提交」期间到达
+        （此时 units 为空，request_cancel 遍历不到任何单元）：入口再查一次，
+        不再启动新的调用。"""
+        if self.cancel_event.is_set():
+            coro.close()
+            return _CANCELLED
+        return await self.unit_result(self.start_unit(coro))
 
 
 # 进程内注册表：单进程语义（设计 §3.2）。多 worker 部署时它只覆盖本进程的任务，
@@ -260,11 +291,23 @@ def _is_active_index_violation(error: IntegrityError) -> bool:
 async def start_ai_job(db, project_id: str, payload: AiJobCreate) -> AiJob:
     """发起任务：短事务插入 pending，登记调度协程后立即返回（202）。"""
     if payload.kind not in RUNNERS:
-        raise ValueError(f"AI 任务类型 {payload.kind} 暂未支持，目前只支持 {KIND_STORYBOARD}")
+        raise ValueError(
+            f"AI 任务类型 {payload.kind} 暂未支持，目前支持：{', '.join(sorted(RUNNERS))}"
+        )
     if payload.kind == KIND_STORYBOARD:
         project = await projects_service.get_project(db, project_id, with_shots=True)
         if not project.shots:
             raise ValueError("还没有分镜脚本，请先生成脚本")
+    elif payload.kind == KIND_TTS:
+        project = await projects_service.get_project(db, project_id, with_shots=True)
+        # 用户输入错误在发起时就报 400，不留到任务里失败：发声参数按无存储值解析即可校验
+        # 风格 / 语速 / 音色的合法性（各镜真实解析在 I/O 单元里带各自的存储值）。
+        tts_service.resolve_speech(payload.voice, payload.style, payload.rate)
+        if payload.shot_ids:
+            known = {shot.id for shot in project.shots}
+            unknown = [sid for sid in payload.shot_ids if sid not in known]
+            if unknown:
+                raise ValueError(f"分镜不存在：{', '.join(unknown)}")
     active = await find_active_job(db, project_id)
     if active is not None:
         raise JobConflictError(
@@ -808,4 +851,178 @@ async def _abort_cancelled(session: AsyncSession, job: AiJob, live: _Live) -> No
     await _finish(session, job.id, STATUS_CANCELLED)
 
 
-RUNNERS = {KIND_STORYBOARD: _run_storyboard}
+# ---------------------------------------------------------------------------
+# tts runner：逐镜 配音 I/O（合成/探测/补留白/上传）→ 写库 → finalize
+# ---------------------------------------------------------------------------
+
+
+async def _run_tts(session: AsyncSession, job: AiJob, handle: _JobHandle) -> None:
+    """批量配音任务（设计 Part B §4）。默认 mode="missing" 只配有旁白但未配音的镜头，
+    all 是整批重配；shot_ids 可选缩小范围。任何一镜失败即中止（不自动重试，靠续跑）；
+    取消中断当前镜头的 I/O 单元，该镜不写库，已提交镜头保留，重新发起即续跑。
+    终态一律重算项目时长并记指标（失败与取消也不例外——已提交的配音是真实数据）。"""
+    request = dict((job.detail or {}).get("request") or {})
+    mode = request.get("mode") or "missing"
+    voice = request.get("voice")
+    style = request.get("style")
+    rate = request.get("rate")
+    shot_ids = request.get("shot_ids")
+
+    project = (
+        await session.execute(
+            select(Project).where(Project.id == job.project_id).options(selectinload(Project.shots))
+        )
+    ).scalar_one_or_none()
+    if project is None:  # 防御：删除项目被守卫挡住，正常到不了这里
+        raise _TaskFailure(code=None, message="项目不存在，任务中止")
+
+    ordered = sorted(project.shots, key=lambda item: item.order_index)
+    targets = list(enumerate(ordered))
+    if shot_ids:
+        wanted = set(shot_ids)
+        targets = [(index, shot) for index, shot in targets if shot.id in wanted]
+    if mode != "all":
+        targets = [(index, shot) for index, shot in targets if not shot.audio_key]
+    targets = [(index, shot) for index, shot in targets if shot.narration.strip()]
+
+    beats = projects_service._project_beats(project)
+    total = len(targets)
+    live = _Live(
+        phase="tts",
+        total=total,
+        request=request,
+        shots=[
+            {"shot_id": shot.id, "title": shot.title, "status": "pending", "step": None}
+            for _, shot in targets
+        ],
+    )
+    states = {item["shot_id"]: item for item in live.shots}
+
+    async def persist() -> None:
+        job.progress = progress_ratio(live.done, live.total)
+        job.current_step = live.current_step
+        job.detail = live.detail()
+        await session.commit()
+
+    async def _abort_tts(active_to: str) -> None:
+        """非成功终态的明细与项目收尾：明细与终态一致 + 时长/指标照算（已提交的配音
+        是真实数据）。任务行的终态置写由调用方（或 _TaskFailure）负责，只置一次。"""
+        await _settle_detail(session, job, live, active_to=active_to)
+        await _finalize_tts(session, project, voiced=live.done)
+
+    unit: asyncio.Future | None = None
+    failure: TTSError | None = None
+    failed_ordinal = 0
+    try:
+        for ordinal, (index, shot) in enumerate(targets, start=1):
+            # 镜头边界兜底：注册表事件覆盖不到的取消（落库提交期间到达 / 多进程的未来）。
+            if handle.cancel_event.is_set() or await _cancel_requested(session, job.id):
+                await _abort_tts("cancelled")
+                await _finish(session, job.id, STATUS_CANCELLED)
+                return
+            lead, tail = silence_for_shot(beats, index, len(ordered))
+            state = states[shot.id]
+            state["status"] = "running"
+            state["step"] = TTS_STEP_SYNTHESIZE
+            live.current_step = tts_step_label(ordinal, total, shot.title, TTS_STEP_SYNTHESIZE)
+            await persist()
+
+            def on_step(step: str, state=state, ordinal=ordinal, title=shot.title) -> None:
+                state["step"] = step
+                live.current_step = tts_step_label(ordinal, total, title, step)
+                handle.wake.set()
+
+            # 合成/探测/补留白/上传分多次落库：等待期间泵 wake，前端轮询能看到当前步骤。
+            unit = handle.start_unit(
+                projects_service.synthesize_shot_audio(
+                    shot,
+                    voice=voice,
+                    style=style,
+                    rate=rate,
+                    beats=(lead, tail),
+                    word_offset=lead,
+                    on_step=on_step,
+                )
+            )
+            while not unit.done():
+                waiter = asyncio.ensure_future(handle.wake.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {unit, waiter}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    waiter.cancel()
+                if handle.wake.is_set():
+                    handle.wake.clear()
+                    await persist()
+                if unit in done:
+                    break
+            try:
+                artifact = await handle.unit_result(unit)
+            except TTSError as error:
+                state["status"] = "error"  # step 保留：明细记录卡在哪一步
+                failure = error
+                failed_ordinal = ordinal
+                break
+            unit = None
+            if artifact is _CANCELLED:
+                # 该镜不写库：原配音不变；其余镜头标 cancelled，已提交镜头保留。
+                await _abort_tts("cancelled")
+                await _finish(session, job.id, STATUS_CANCELLED)
+                return
+            # 写库只在调度循环里（设计 §4）：先提交产物，再标 ok / done 加一。
+            projects_service.apply_tts_artifact(shot, artifact)
+            await session.commit()
+            state["status"] = "ok"
+            live.done += 1
+            await persist()
+    except Exception:
+        # 调度器自身异常退出（bug、落库失败）：取消在途 I/O 单元（ffmpeg/ffprobe 被
+        # kill、edge-tts 连接断开）不留孤儿，明细尽力收成与终态一致，随后按错误码置终态。
+        logger.exception("AI 任务 %s 配音调度异常退出，取消在途单元并收尾明细", job.id)
+        handle.request_cancel()
+        if unit is not None:
+            try:
+                await handle.unit_result(unit)
+            except Exception:  # noqa: BLE001 - 排空在途单元，异常不掩盖调度器自身的失败
+                pass
+        try:
+            await _settle_detail(session, job, live)
+        except Exception:
+            logger.warning("AI 任务 %s 明细收尾失败，由终态置写与启动扫描兜底", job.id)
+        raise
+
+    if failure is not None:
+        # 失败语义不变：任何一镜失败即中止，其余镜头 skipped；错误写明第几镜，靠续跑补齐。
+        # 终态置写走 _TaskFailure（_run_job_session 统一处理），result 带结构化结果。
+        await _abort_tts("skipped")
+        raise _TaskFailure(
+            code="tts_error",
+            message=f"第 {failed_ordinal} 镜配音失败：{failure}",
+            result={"voiced": live.done, "total": total, "failed_shot": failed_ordinal},
+        )
+
+    # ---- finalize：全部完成，重算项目时长（配音会拉长分镜）并记指标 ----
+    live.phase = "finalize"
+    live.current_step = None
+    await persist()
+    await _finalize_tts(session, project, voiced=live.done)
+    await _finish(
+        session,
+        job.id,
+        STATUS_SUCCEEDED,
+        result={"voiced": live.done, "total": total, "failed_shot": None},
+    )
+
+
+async def _finalize_tts(session: AsyncSession, project: Project, *, voiced: int) -> None:
+    """配音任务终态收尾（成功 / 失败 / 取消一致）：记指标 + 重算项目时长。
+    此前同步路径失败时这两步被跳过，已提交的配音不会反映进项目总时长。"""
+    await metrics_service.record(
+        session, project_id=project.id, kind="tts_generated", value=float(voiced)
+    )
+    await projects_service.refresh_project_duration(session, project.id)
+    await session.commit()
+
+
+RUNNERS = {KIND_STORYBOARD: _run_storyboard, KIND_TTS: _run_tts}
