@@ -14,6 +14,8 @@ const TRANSITION_LABELS: Record<Exclude<TransitionType, "none">, string> = {
 interface ShotListProps {
   shots: Shot[];
   selectedId: string | null;
+  /** 配音任务正在配的这一镜：卡片状态显示「配音中…」（Part B §6.3）。 */
+  voicingShotId?: string | null;
   onSelect: (id: string) => void;
   onMove: (id: string, direction: -1 | 1) => void;
   onDelete: (id: string) => void;
@@ -21,7 +23,7 @@ interface ShotListProps {
   disabled?: boolean;
 }
 
-export function ShotList({ shots, selectedId, onSelect, onMove, onDelete, onAdd, disabled }: ShotListProps) {
+export function ShotList({ shots, selectedId, voicingShotId, onSelect, onMove, onDelete, onAdd, disabled }: ShotListProps) {
   return (
     <div className="flex h-full flex-col rounded-xl border border-line bg-panel p-3">
       <div className="mb-2 flex items-center justify-between px-1">
@@ -55,7 +57,9 @@ export function ShotList({ shots, selectedId, onSelect, onMove, onDelete, onAdd,
               <span className="shrink-0">{shot.duration.toFixed(1)}s</span>
             </button>
             <div className="mt-1 flex items-center gap-1 pl-2 text-xs text-muted">
-              <span>{shot.has_audio ? "已配音" : "未配音"}</span>
+              <span className={voicingShotId === shot.id ? "text-accent-ink" : undefined}>
+                {voicingShotId === shot.id ? "配音中…" : shot.has_audio ? "已配音" : "未配音"}
+              </span>
               <span className="ml-auto flex gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
                 <button
                   type="button"

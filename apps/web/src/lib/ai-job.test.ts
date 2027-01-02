@@ -19,11 +19,15 @@ import {
   remainingStoryboardCount,
   storyboardOutcome,
   storyboardTerminalNotice,
+  ttsOutcome,
+  ttsPhaseLabel,
+  ttsTerminalNotice,
   type AiJob,
   type AiJobShotDetail,
   type AiJobStepDetail,
   type RefineResultData,
 } from "./ai-job.ts";
+import { ttsResumeNotice } from "./job-labels.ts";
 
 function job(overrides: Partial<AiJob> = {}): AiJob {
   return {
@@ -307,4 +311,90 @@ test("refineKeptNotice 与 refineOutcomeBanner：四分支文案", () => {
   assert.deepEqual(refineOutcomeBanner({ kind: "cancelled" }), { text: "已取消，原场景未变", tone: "warning" });
   assert.deepEqual(refineOutcomeBanner({ kind: "failed", message: "上游断流" }), { text: "优化失败：上游断流", tone: "error" });
   assert.equal(refineOutcomeBanner({ kind: "interrupted" })?.text.includes("可重新发起"), true);
+});
+
+// ---------------------------------------------------------------------------
+// tts（前端三）：步骤文案、终态分支与提示
+// ---------------------------------------------------------------------------
+
+const ttsShot = (status: AiJobShotDetail["status"], extra: Partial<AiJobShotDetail> = {}): AiJobShotDetail => ({
+  shot_id: `tts-${Math.random().toString(36).slice(2, 7)}`,
+  title: "分镜",
+  status,
+  ...extra,
+});
+
+function ttsJobOverrides(shots: AiJobShotDetail[], overrides: Partial<AiJob> = {}): Partial<AiJob> {
+  return { kind: "tts", shots, ...overrides };
+}
+
+function ttsResult(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return { voiced: 3, total: 6, failed_shot: null, ...overrides };
+}
+
+test("ttsPhaseLabel：running 镜带步骤后缀，空档回退最近完成镜，无 shots 退通用文案", () => {
+  // 设计示例「配音 3/8：标题（补留白）」
+  const running = [ttsShot("ok"), ttsShot("ok"), ttsShot("running", { title: "产品亮相", step: "补留白" }), ttsShot("pending")];
+  assert.equal(ttsPhaseLabel({ status: "running", current_step: null, shots: running }), "配音 3/4：产品亮相（补留白）");
+  // 合成中（无后缀）
+  assert.equal(
+    ttsPhaseLabel({ status: "running", current_step: null, shots: [ttsShot("running", { title: "核心", step: "合成" })] }),
+    "配音 1/1：核心（合成）",
+  );
+  // 空档：running 缺位落到最近 ok；skipped 不算当前镜
+  const gap = [ttsShot("ok", { title: "甲" }), ttsShot("skipped"), ttsShot("pending")];
+  assert.equal(ttsPhaseLabel({ status: "running", current_step: null, shots: gap }), "配音 1/3：甲");
+  // shots 未写出：退 current_step（去前缀）或通用文案
+  assert.equal(ttsPhaseLabel({ status: "running", current_step: "配音：第 2 镜", shots: [] }), "第 2 镜");
+  assert.equal(ttsPhaseLabel({ status: "pending", current_step: null, shots: [] }), "排队中…");
+  assert.equal(ttsPhaseLabel({ status: "running", current_step: null, shots: [] }), "正在准备…");
+});
+
+test("aiJobRowStepLabel 的 tts 分支走配音文案", () => {
+  const shots = [ttsShot("ok"), ttsShot("running", { title: "产品亮相", step: "探测" })];
+  assert.equal(aiJobRowStepLabel(job(ttsJobOverrides(shots)), null), "配音 2/2：产品亮相（探测）");
+  assert.equal(aiJobRowStepLabel(job({ kind: "tts", current_step: null, status: "pending", shots: [] }), null), "排队中…");
+});
+
+test("ttsOutcome：成功（有新配音）/ 无待配 / 取消 / 失败 / 中断 / 非终态 null", () => {
+  assert.deepEqual(ttsOutcome(job(ttsJobOverrides([], { status: "succeeded", result: ttsResult() }))), { kind: "voiced", voiced: 3 });
+  assert.deepEqual(ttsOutcome(job(ttsJobOverrides([], { status: "succeeded", result: ttsResult({ voiced: 0, total: 0 }) }))), { kind: "all_already" });
+  // succeeded 但 total>0 且 voiced=0：防御性按失败处理
+  assert.equal(ttsOutcome(job(ttsJobOverrides([], { status: "succeeded", result: ttsResult({ voiced: 0, total: 6 }) })))?.kind, "failed");
+  // 部分成功：取消 / 失败 / 中断但 voiced>0 都算 partial
+  assert.deepEqual(ttsOutcome(job(ttsJobOverrides([], { status: "cancelled", result: ttsResult({ voiced: 2 }) }))), { kind: "partial", voiced: 2 });
+  assert.deepEqual(
+    ttsOutcome(job(ttsJobOverrides([], { status: "failed", error_code: "tts_error", error: "第 3 镜配音失败：合成超时", result: ttsResult({ voiced: 2 }) }))),
+    { kind: "partial", voiced: 2 },
+  );
+  assert.deepEqual(ttsOutcome(job(ttsJobOverrides([], { status: "failed", error_code: "interrupted", result: ttsResult({ voiced: 1 }) }))), { kind: "partial", voiced: 1 });
+  // 无新配音：cancelled / failed / interrupted 各自成立；interrupted 优先于 partial 判定
+  assert.deepEqual(ttsOutcome(job(ttsJobOverrides([], { status: "cancelled", result: null }))), { kind: "cancelled" });
+  assert.deepEqual(ttsOutcome(job(ttsJobOverrides([], { status: "failed", error_code: "tts_error", error: "第 1 镜配音失败：合成超时" }))), {
+    kind: "failed",
+    message: "第 1 镜配音失败：合成超时",
+  });
+  assert.deepEqual(ttsOutcome(job(ttsJobOverrides([], { status: "failed", error_code: "interrupted" }))), { kind: "interrupted" });
+  assert.equal(ttsOutcome(job(ttsJobOverrides([], { status: "running" }))), null);
+});
+
+test("ttsTerminalNotice：续跑提示、失败原因、全已配、完成提示", () => {
+  assert.deepEqual(ttsTerminalNotice({ kind: "voiced", voiced: 3 }, 6, 6), { text: "配音完成，本次新配好 3 镜。", tone: "success" });
+  assert.deepEqual(ttsTerminalNotice({ kind: "all_already" }, 6, 6), { text: "所有分镜都已有配音", tone: "success" });
+  // 部分成功：复用 ttsResumeNotice（fresh=2, after=5, total=6）
+  assert.deepEqual(ttsTerminalNotice({ kind: "partial", voiced: 2 }, 5, 6), {
+    text: ttsResumeNotice(2, 5, 6),
+    tone: "warning",
+  });
+  assert.equal(
+    ttsTerminalNotice({ kind: "partial", voiced: 2 }, 5, 6)?.text,
+    "配音中断：本次新配好 2 镜，当前共 5/6 镜有配音；可再点「AI 配音」续跑（已完成的走缓存）。",
+  );
+  // 失败且无新配音：只显示原因（含第几镜）
+  assert.deepEqual(ttsTerminalNotice({ kind: "failed", message: "第 3 镜配音失败：合成超时" }, 0, 6), {
+    text: "配音失败：第 3 镜配音失败：合成超时。当前共 0/6 镜有配音。",
+    tone: "warning",
+  });
+  assert.deepEqual(ttsTerminalNotice({ kind: "cancelled" }, 4, 6), { text: "已取消，本次没有新配音。当前共 4/6 镜有配音。", tone: "warning" });
+  assert.equal(ttsTerminalNotice({ kind: "interrupted" }, 2, 6)?.text.includes("续跑"), true);
 });
