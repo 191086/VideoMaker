@@ -103,7 +103,7 @@ def resolve_speech(
     这次显式选了风格：整套预设生效（音色 / 语速 / 音量 / 音调），显式的音色 / 语速可以单独覆盖它，
     分镜上次配音的取值不再参与。没选风格：沿用分镜上次配音实际发出的音色与语速（重新配音保持一致），
     音量 / 音调仍来自上次的风格；什么都没存过才是系统缺省（音色取 TTS_VOICE 设置，语速正常）。
-    不认识的风格抛 ValueError（用户输入错误 → 400）。
+    不认识的风格或音色抛 ValueError（用户输入错误 → 400）。
     """
     style_key = style if style is not None else stored_style
     preset = VOICE_STYLES.get(style_key) if style_key else None
@@ -152,6 +152,11 @@ class SpeechResult:
 
 
 def resolve_voice(name: str | None) -> str:
+    """VOICES 的 key 或 zh-CN- 开头的完整音色 id；缺省取 TTS_VOICE 设置。
+
+    不认识的名字抛 ValueError（用户输入错误 → 400，与风格 / 语速同一口径）；
+    TTSError 留给合成本身的失败（→ 502）。
+    """
     settings = get_settings()
     voice = (name or settings.tts_voice or "").strip()
     if not voice:
@@ -160,7 +165,7 @@ def resolve_voice(name: str | None) -> str:
         return VOICES[voice]
     if voice.startswith("zh-CN-"):
         return voice
-    raise TTSError(f"不支持的音色：{voice}，可用：{', '.join(VOICES)}")
+    raise ValueError(f"不支持的音色：{voice}，可用：{', '.join(VOICES)}")
 
 
 async def synthesize_speech(

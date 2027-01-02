@@ -568,7 +568,7 @@ class AiJobCreate(BaseModel):
     # ai_refine：单镜任务，target_shot_id 记在这里。
     shot_id: str | None = Field(default=None, max_length=36)
     max_rounds: int | None = Field(default=None, ge=1, le=4)
-    # tts：默认只配未配音镜头（mode="missing"），all 是整批重配。
+    # tts：默认只配未配音镜头（mode="missing"），all 是整批重配；shot_ids 可选缩小范围。
     mode: Literal["missing", "all"] = "missing"
     shot_ids: list[str] | None = None
     voice: str | None = Field(default=None, max_length=64)
@@ -579,6 +579,10 @@ class AiJobCreate(BaseModel):
     def _check_kind_fields(self) -> AiJobCreate:
         if self.kind == "ai_refine" and not self.shot_id:
             raise ValueError("发起 AI 优化必须指定 shot_id")
+        if self.kind == "tts" and self.shot_ids is not None and not self.shot_ids:
+            # 空数组没有意义（多半是调用方的选择逻辑出了 bug）：拒绝而不是当「不收窄」，
+            # 避免 bug 静默放大成整批重配。
+            raise ValueError("shot_ids 不能是空数组：要配全部镜头请省略该字段")
         return self
 
     def to_request(self) -> dict:

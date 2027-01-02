@@ -16,11 +16,13 @@ import asyncio
 
 import pytest
 from httpx import AsyncClient
+from minio.error import S3Error
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AiJob, MetricEvent, Project, Shot
 from app.services import ai_jobs as ai_jobs_service
+from app.services import projects as projects_service
 from app.services import tts as tts_service
 from app.services.tts import TTSError
 
@@ -151,6 +153,18 @@ async def test_start_rejects_unknown_shot_ids_and_bad_style(client: AsyncClient,
     assert bad_style.status_code == 400
     assert "不支持的配音风格" in bad_style.json()["detail"]
 
+    bad_voice = await client.post(
+        f"/api/projects/{project['id']}/ai-jobs", json={"kind": "tts", "voice": "旁白之声"}
+    )
+    assert bad_voice.status_code == 400
+    assert "不支持的音色" in bad_voice.json()["detail"]
+
+    # 空数组是请求形状问题（要配全部请省略字段），与 ai_refine 缺 shot_id 同层拒绝。
+    empty_ids = await client.post(
+        f"/api/projects/{project['id']}/ai-jobs", json={"kind": "tts", "shot_ids": []}
+    )
+    assert empty_ids.status_code == 422
+
     missing = await client.post("/api/projects/missing/ai-jobs", json={"kind": "tts"})
     assert missing.status_code == 404
 
@@ -272,6 +286,32 @@ async def test_shot_ids_narrow_the_scope(
     assert fake_synth.calls == ["第一镜的旁白。", "第二镜的旁白。"]
     rows = {row.id: row for row in await _shots(db)}
     assert rows[first["id"]].audio_key and rows[second["id"]].audio_key
+
+
+async def test_mode_all_with_shot_ids_revoices_only_listed_shots(
+    client: AsyncClient, db: AsyncSession, project: dict, job_runner: None, fake_synth: FakeSynth
+) -> None:
+    """组合回归：shot_ids 先收窄范围，mode 只在范围内生效——all 也不会碰列表之外的
+    已配音镜头。"""
+    first = await _add_shot(client, project["id"], narration="第一镜的旁白。")
+    second = await _add_shot(client, project["id"], narration="第二镜的旁白。")
+    third = await _add_shot(client, project["id"], narration="第三镜的旁白。")
+    await _give_audio(db, first["id"])
+    await _give_audio(db, second["id"], key="tts/second-old.mp3")
+
+    job = await _start_tts(client, project["id"], mode="all", shot_ids=[second["id"]])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "succeeded"
+    assert body["result"] == {"voiced": 1, "total": 1, "failed_shot": None}
+    assert [shot["shot_id"] for shot in body["shots"]] == [second["id"]]
+    assert fake_synth.calls == ["第二镜的旁白。"]
+    db.expire_all()
+    rows = {row.id: row for row in await _shots(db)}
+    assert rows[first["id"]].audio_key == "tts/preexisting.mp3"  # 列表之外：all 也不碰
+    assert rows[second["id"]].audio_key != "tts/second-old.mp3"  # 范围之内：整批重配
+    assert rows[third["id"]].audio_key is None
 
 
 # ---------------------------------------------------------------------------
@@ -473,6 +513,159 @@ async def test_failure_aborts_task_and_resume_continues(
         "第三镜的旁白。",  # 续跑重试
         "第四镜的旁白。",
     ]
+
+
+# ---------------------------------------------------------------------------
+# 存储失败：上传（MinIO）失败也是配音的 I/O 失败——按 tts_error 中止，不走 internal_error
+# ---------------------------------------------------------------------------
+
+
+async def test_storage_upload_failure_aborts_task_as_tts_error(
+    client: AsyncClient,
+    db: AsyncSession,
+    project: dict,
+    job_runner: None,
+    fake_synth: FakeSynth,
+    monkeypatch,
+) -> None:
+    """M1 回归：put_file 的 S3Error 在上传边界包成 TTSError，任务按 tts_error 中止
+    （报第几镜 + result），而不是走调度异常路径置 internal_error；明细记录卡在上传。
+    已提交镜头保留，终态照算时长与指标；存储恢复后续跑补齐。"""
+    first = await _add_shot(client, project["id"], narration="第一镜的旁白。", duration=3)
+    second = await _add_shot(client, project["id"], narration="第二镜的旁白。", duration=3)
+
+    real_storage = projects_service.get_storage()
+
+    class FlakyUpload:
+        """put_file 从第 fail_from 次（1-based）调用起必败的存储桩：模拟 MinIO 侧上传
+        失败；None 是不再失败；其余方法透传真存储。"""
+
+        calls = 0
+        fail_from: int | None = 2
+
+        def put_file(self, key, path, content_type="application/octet-stream"):
+            self.calls += 1
+            if self.fail_from is not None and self.calls >= self.fail_from:
+                raise S3Error(
+                    None, "InternalError", "We encountered an internal error.", key, "", ""
+                )
+            return real_storage.put_file(key, path, content_type)
+
+        def __getattr__(self, name):
+            return getattr(real_storage, name)
+
+    upload = FlakyUpload()
+    monkeypatch.setattr(projects_service, "get_storage", lambda: upload)
+
+    job = await _start_tts(client, project["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "failed"
+    assert body["error_code"] == "tts_error"
+    assert body["error"].startswith("第 2 镜配音失败：配音文件上传失败")
+    assert body["result"] == {"voiced": 1, "total": 2, "failed_shot": 2}
+    assert [shot["status"] for shot in body["shots"]] == ["ok", "error"]
+    assert body["shots"][1]["step"] == "上传"
+
+    db.expire_all()
+    rows = {row.id: row for row in await _shots(db)}
+    assert rows[first["id"]].audio_key.startswith("tts/")  # 已提交镜头保留
+    assert rows[second["id"]].audio_key is None
+    # 终态收尾照算：已提交一镜的时长进项目总时长，指标按 done 记录。
+    detail = (await client.get(f"/api/projects/{project['id']}")).json()
+    assert detail["duration"] == sum(shot["duration"] for shot in detail["shots"])
+    event = (
+        await db.execute(select(MetricEvent).where(MetricEvent.kind == "tts_generated").limit(1))
+    ).scalar_one()
+    assert event.value == 1.0
+
+    # 存储恢复后续跑（missing 口径）：只补上传失败的第二镜。
+    upload.fail_from = None
+    resumed = await _start_tts(client, project["id"])
+    await _await_job(resumed["id"])
+
+    body = await _job_by_id(client, resumed["id"])
+    assert body["status"] == "succeeded"
+    assert body["result"] == {"voiced": 1, "total": 1, "failed_shot": None}
+    assert fake_synth.calls == ["第一镜的旁白。", "第二镜的旁白。", "第二镜的旁白。"]
+    db.expire_all()
+    rows = {row.id: row for row in await _shots(db)}
+    assert rows[second["id"]].audio_key.startswith("tts/")
+
+
+# ---------------------------------------------------------------------------
+# 进程硬重启：stale TTS 任务的终态收尾与正常终态同一口径（时长重算 + 指标）
+# ---------------------------------------------------------------------------
+
+
+async def test_startup_scan_settles_stale_tts_job(db: AsyncSession) -> None:
+    """M2 回归：进程硬重启后 interrupt_stale_jobs 不只置 failed + interrupted——
+    已提交镜头的配音反映进项目时长（重启前的旧 duration 被重算纠正），指标按持久化
+    的 done 尽力记录；明细剩余镜标 skipped，与终态一致。"""
+    project_row = Project(name="重启", topic="重启")
+    db.add(project_row)
+    await db.flush()
+    voiced_one = Shot(
+        project_id=project_row.id,
+        order_index=0,
+        title="第一镜",
+        narration="第一镜的旁白。",
+        duration=5,
+        audio_key="tts/a.mp3",
+        audio_duration=4.2,
+    )
+    voiced_two = Shot(
+        project_id=project_row.id,
+        order_index=1,
+        title="第二镜",
+        narration="第二镜的旁白。",
+        duration=5,
+        audio_key="tts/b.mp3",
+        audio_duration=4.2,
+    )
+    pending = Shot(
+        project_id=project_row.id,
+        order_index=2,
+        title="第三镜",
+        narration="第三镜的旁白。",
+        duration=3,
+    )
+    db.add_all([voiced_one, voiced_two, pending])
+    await db.flush()
+    project_row.duration = 1.0  # 重启前没有重算的旧值
+    job = AiJob(
+        project_id=project_row.id,
+        kind="tts",
+        status="running",
+        detail={
+            "phase": "tts",
+            "done": 2,
+            "total": 3,
+            "request": {"mode": "missing"},
+            "shots": [
+                {"shot_id": voiced_one.id, "title": "第一镜", "status": "ok", "step": "上传"},
+                {"shot_id": voiced_two.id, "title": "第二镜", "status": "ok", "step": "上传"},
+                {"shot_id": pending.id, "title": "第三镜", "status": "running", "step": "合成"},
+            ],
+        },
+    )
+    db.add(job)
+    await db.flush()
+
+    count = await ai_jobs_service.interrupt_stale_jobs(db)
+
+    assert count == 1
+    await db.refresh(job)
+    assert job.status == "failed"
+    assert job.error_code == "interrupted"
+    assert [shot["status"] for shot in job.detail["shots"]] == ["ok", "ok", "skipped"]
+    # 终态收尾：项目时长重算回分镜之和（含已提交两镜配音拉长到 5 秒），指标按 done=2 记录。
+    assert project_row.duration == 13
+    event = (
+        await db.execute(select(MetricEvent).where(MetricEvent.kind == "tts_generated").limit(1))
+    ).scalar_one()
+    assert event.value == 2.0
 
 
 # ---------------------------------------------------------------------------

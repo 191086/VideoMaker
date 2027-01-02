@@ -1873,7 +1873,14 @@ async def synthesize_shot_audio(
     digest = hashlib.sha1(digest_source.encode()).hexdigest()[:12]
     key = f"tts/{shot.id}/{digest}.mp3"
     report("上传")
-    await asyncio.to_thread(get_storage().put_file, key, local, "audio/mpeg")
+    try:
+        await asyncio.to_thread(get_storage().put_file, key, local, "audio/mpeg")
+    except Exception as error:  # noqa: BLE001 - MinIO SDK 与文件系统的异常类型不稳定
+        # 存储失败也是配音的 I/O 失败，与其他环节同一出口（长任务按 tts_error 中止、
+        # 同步路径 502），不走调度异常路径置 internal_error；取消不是 Exception，不受影响。
+        raise tts_service.TTSError(
+            f"配音文件上传失败：{error.__class__.__name__}: {error}"
+        ) from error
 
     # 词级时间戳按前置留白平移：动画的 at:"word:…" 锚点仍指向真实语音时刻。
     shifted = [word.offset(word_offset) for word in speech.words]

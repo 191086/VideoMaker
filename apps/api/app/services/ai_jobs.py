@@ -379,7 +379,8 @@ async def cancel_job(db, job_id: str) -> AiJob:
 async def interrupt_stale_jobs(db) -> int:
     """把残留的 pending / running 任务置终态：已请求取消的置 cancelled（明细剩余镜
     标 cancelled），其余 failed + interrupted（剩余镜标 skipped）——明细与终态一致，
-    前端照实显示「中断前完成了哪些镜」。部分唯一索引只约束进行中的行，置完终态即释放。"""
+    前端照实显示「中断前完成了哪些镜」。部分唯一索引只约束进行中的行，置完终态即释放。
+    tts 任务随终态补收尾（重算项目时长、记指标），与正常终态同一口径。"""
     stale = (await db.execute(select(AiJob).where(AiJob.status.in_(ACTIVE_STATUSES)))).scalars()
     jobs = list(stale)
     for job in jobs:
@@ -401,6 +402,17 @@ async def interrupt_stale_jobs(db) -> int:
                     for item in shots
                 ],
             }
+        if job.kind == KIND_TTS:
+            # 配音任务的终态收尾与正常终态一致（_finalize_tts 的口径）：重算项目时长、
+            # 记指标。done 按持久化的明细取——崩溃窗口内最后一镜可能已提交但 done 尚未
+            # 落库，尽力而为；storyboard 不记（与它的失败路径同一口径，失败不记指标）。
+            await metrics_service.record(
+                db,
+                project_id=job.project_id,
+                kind="tts_generated",
+                value=float(int(detail.get("done") or 0)),
+            )
+            await projects_service.refresh_project_duration(db, job.project_id)
     await db.commit()
     return len(jobs)
 
