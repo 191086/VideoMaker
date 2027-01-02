@@ -2,6 +2,7 @@
  * AI 任务（长任务机制，设计文档 §4/§8 与 Part B §2.3）的纯逻辑：
  * 类型契约、轮询退避、终态分支判定与文案。不依赖 React / fetch。
  */
+import { ttsResumeNotice } from "./job-labels.ts";
 
 /** 技术内容审核（PRD §5.2.5）的一条结果；与 lib/api 的 ReviewIssue 同构（避免循环依赖这里单独声明）。 */
 export interface AiReviewIssue {
@@ -17,7 +18,7 @@ export type AiJobKind = "storyboard" | "ai_refine" | "tts";
 export type AiJobStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 export type AiJobErrorCode = "review_blocked" | "llm_error" | "tts_error" | "interrupted" | "internal_error" | null;
 
-/** 任务明细里单个镜头（storyboard）的状态。 */
+/** 任务明细里单个镜头（storyboard / tts）的状态。 */
 export type AiJobItemStatus = "pending" | "running" | "ok" | "error" | "skipped" | "cancelled";
 
 export interface AiJobShotDetail {
@@ -27,6 +28,8 @@ export interface AiJobShotDetail {
   status: AiJobItemStatus;
   /** 校验重试次数（第 k/3 次）。 */
   attempts?: number;
+  /** tts：该镜进行到哪一步（合成 / 探测 / 补留白 / 上传），任务行步骤后缀。 */
+  step?: string;
 }
 
 /** 任务明细里的一步（ai_refine）：固定次序 2R+1 步——初始评审 + 每轮修改、复评；修改步带 attempts，评审步带 score。 */
@@ -45,6 +48,13 @@ export interface StartAiJobBody {
   shot_id?: string;
   /** ai_refine：评审轮数上限（1~4，缺省 2）。 */
   max_rounds?: number;
+  /** tts：missing 只配未配音镜头（缺省），all 整批重配。 */
+  mode?: "missing" | "all";
+  /** tts：指定镜头列表；voice / style / rate 沿用现有 TTSRequest 语义。 */
+  shot_ids?: string[];
+  voice?: string;
+  style?: string;
+  rate?: number;
 }
 
 /** AiJobOut（设计 §4）：与 render-jobs 同构的任务状态。 */
@@ -248,13 +258,17 @@ export function refinePhaseLabel(job: Pick<AiJob, "status" | "current_step" | "s
 }
 
 /**
- * 任务行的步骤文案（Part B §6.1）：ai_refine 带「AI 优化「标题」：」前缀（标题取自
- * 目标镜头，工作台传入），其余 kind 走通用文案。
+ * 任务行的步骤文案（Part B §6.1 / §6.3）：ai_refine 带「AI 优化「标题」：」前缀（标题
+ * 取自目标镜头，工作台传入）；tts 按 shots[] 组装「配音 k/M：标题（步骤）」；其余 kind
+ * 走通用文案。
  */
 export function aiJobRowStepLabel(job: AiJob, targetTitle: string | null): string {
-  if (job.kind !== "ai_refine") return aiJobStepLabel(job);
-  const title = targetTitle?.trim() || "当前分镜";
-  return `AI 优化「${title}」：${refinePhaseLabel(job)}`;
+  if (job.kind === "ai_refine") {
+    const title = targetTitle?.trim() || "当前分镜";
+    return `AI 优化「${title}」：${refinePhaseLabel(job)}`;
+  }
+  if (job.kind === "tts") return ttsPhaseLabel(job);
+  return aiJobStepLabel(job);
 }
 
 /**
@@ -360,5 +374,108 @@ export function refineOutcomeBanner(outcome: RefineOutcome): { text: string; ton
       return { text: `优化失败：${outcome.message ?? "AI 服务异常"}`, tone: "error" };
     case "interrupted":
       return { text: "服务重启导致优化中断，原场景未变；可重新发起，会从当前场景继续评审", tone: "warning" };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// tts（Part B §2/§4/§6.3）：步骤文案、终态分支与提示文案
+// ---------------------------------------------------------------------------
+
+/** tts 终态结构化结果（Part B §2.3）：本次新配好 voiced 镜；total 是镜头口径；failed_shot 标记失败镜。 */
+export interface TtsJobResult {
+  voiced: number;
+  total: number;
+  failed_shot: string | number | null;
+}
+
+function asTtsResult(value: unknown): TtsJobResult | null {
+  if (value === null || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.voiced !== "number" || typeof raw.total !== "number") return null;
+  return {
+    voiced: raw.voiced,
+    total: raw.total,
+    failed_shot: typeof raw.failed_shot === "string" || typeof raw.failed_shot === "number" ? raw.failed_shot : null,
+  };
+}
+
+/**
+ * tts 的终态分支（Part B §6.3）。非终态返回 null。
+ * voiced：正常完成且有新配音；all_already：没有待配镜头（mode=missing 下全部已配）；
+ * partial：取消 / 失败 / 中断但本次已有新配音（续跑提示）；其余按 cancelled / failed / interrupted。
+ */
+export type TtsOutcome =
+  | { kind: "voiced"; voiced: number }
+  | { kind: "all_already" }
+  | { kind: "partial"; voiced: number }
+  | { kind: "cancelled" }
+  | { kind: "failed"; message: string | null }
+  | { kind: "interrupted" };
+
+export function ttsOutcome(job: AiJob): TtsOutcome | null {
+  if (isJobActive(job)) return null;
+  const result = asTtsResult(job.result);
+  const voiced = result?.voiced ?? 0;
+  const total = result?.total ?? 0;
+  if (job.status === "succeeded") {
+    if (total === 0) return { kind: "all_already" };
+    return voiced > 0 ? { kind: "voiced", voiced } : { kind: "failed", message: job.error ?? "任务完成但没有新配音" };
+  }
+  if (job.error_code === "interrupted") return voiced > 0 ? { kind: "partial", voiced } : { kind: "interrupted" };
+  if (voiced > 0) return { kind: "partial", voiced };
+  if (job.status === "cancelled") return { kind: "cancelled" };
+  return { kind: "failed", message: job.error };
+}
+
+/**
+ * tts 任务行的阶段文案（不带标题前缀，设计示例「配音 5/6：产品亮相（补留白）」）：
+ * 正在跑的镜头带步骤后缀；两步之间的空档落到最近一条完成（ok）的镜头（skipped / error
+ * 不是当前镜头）。shots 还没写出来时退回 current_step（去「配音：」前缀避免与整体文案
+ * 重复）或通用文案。
+ */
+export function ttsPhaseLabel(job: Pick<AiJob, "status" | "current_step" | "shots">): string {
+  const shots = job.shots ?? [];
+  if (shots.length === 0) {
+    if (job.current_step) return job.current_step.replace(/^配音[：:]\s*/, "");
+    return job.status === "pending" ? "排队中…" : "正在准备…";
+  }
+  let index = shots.findIndex((shot) => shot.status === "running");
+  if (index < 0) {
+    for (let i = shots.length - 1; i >= 0; i -= 1) {
+      if (shots[i].status === "ok") {
+        index = i;
+        break;
+      }
+    }
+  }
+  if (index < 0) index = 0;
+  const shot = shots[index];
+  const stepText = shot?.step ? `（${shot.step}）` : "";
+  return `配音 ${index + 1}/${shots.length}：${shot?.title?.trim() || "分镜"}${stepText}`;
+}
+
+/**
+ * tts 终态提示（Part B §6.3）：部分成功用续跑警示条（不弹错误横幅）；失败且无新配音
+ * 只显示错误原因（后端写明第几镜）；没有待配镜头提示已全配。after 是刷新后的当前已配
+ * 数，totalShots 是项目镜头总数（供续跑文案的覆盖口径）。
+ */
+export function ttsTerminalNotice(
+  outcome: TtsOutcome,
+  after: number,
+  totalShots: number,
+): { text: string; tone: "success" | "warning" } | null {
+  switch (outcome.kind) {
+    case "voiced":
+      return { text: `配音完成，本次新配好 ${outcome.voiced} 镜。`, tone: "success" };
+    case "all_already":
+      return { text: "所有分镜都已有配音", tone: "success" };
+    case "partial":
+      return { text: ttsResumeNotice(outcome.voiced, after, totalShots), tone: "warning" };
+    case "failed":
+      return { text: `配音失败：${outcome.message ?? "AI 服务异常"}。当前共 ${after}/${totalShots} 镜有配音。`, tone: "warning" };
+    case "cancelled":
+      return { text: `已取消，本次没有新配音。当前共 ${after}/${totalShots} 镜有配音。`, tone: "warning" };
+    case "interrupted":
+      return { text: "服务重启导致配音中断；已配好的镜头保留，可再点「AI 配音」续跑剩余镜头。", tone: "warning" };
   }
 }

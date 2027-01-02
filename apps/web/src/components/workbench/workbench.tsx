@@ -40,8 +40,10 @@ import {
   remainingStoryboardCount,
   storyboardOutcome,
   storyboardTerminalNotice,
+  ttsOutcome,
+  ttsTerminalNotice,
 } from "@/lib/ai-job";
-import { renderStepLabel, ttsResumeNotice } from "@/lib/job-labels";
+import { renderStepLabel } from "@/lib/job-labels";
 import { useJobPolling } from "./use-job-polling";
 import { assetElement, type ElementBox } from "@/lib/assets";
 import { splitSentences } from "@/lib/shots";
@@ -195,11 +197,11 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   // 存原始错误对象：friendlyMessage 按 ApiError 的状态码命中（429 / 5xx），先 descried 成字符串就丢了状态。
   const [error, setError] = useState<unknown>(null);
-  // 中性提示（如「已另存为模板」）与部分成功的警示提示共用一个槽位：与错误分开，tone 决定配色。
-  // source 标记提示的来源（如 "tts"）：后续同类操作成功时只清自己的提示，不碰别处刚设的。
-  const [notice, setNoticeState] = useState<{ text: string; tone: "success" | "warning"; source?: string } | null>(null);
+  // 中性提示（如「已另存为模板」）、部分成功的警示与失败原因共用一个槽位：与错误横幅分开，tone 决定配色。
+  // source 标记提示的来源（如 "tts-job"）：后续同类操作成功时只清自己的提示，不碰别处刚设的。
+  const [notice, setNoticeState] = useState<{ text: string; tone: "success" | "warning" | "error"; source?: string } | null>(null);
   const setNotice = useCallback(
-    (text: string, tone: "success" | "warning" = "success", source?: string) => setNoticeState({ text, tone, source }),
+    (text: string, tone: "success" | "warning" | "error" = "success", source?: string) => setNoticeState({ text, tone, source }),
     [],
   );
   const [componentOpen, setComponentOpen] = useState(false);
@@ -863,8 +865,17 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 刷新走的不是可撤销路径，不在集合里）。state 而非 ref：渲染期要按它算 refineUndoable。
   const [undoableRefineJobs, setUndoableRefineJobs] = useState<Set<string>>(() => new Set<string>());
 
+  /** 本地镜头自上次同步后没被改过（与 synced 快照一致）：异步刷新落地的瞬间若用户已开始
+   * 新编辑（终态释放锁之后的一瞬），跳过覆盖，让自动保存走它自己的路（P3-b）。 */
+  const shotUnchangedSinceSync = useCallback((id: string): boolean => {
+    const local = shotsRef.current.find((s) => s.id === id);
+    const snapshot = synced.current.get(id);
+    return local !== undefined && snapshot !== undefined && JSON.stringify(local) === snapshot;
+  }, []);
+
   /** 契约②兜底：取消 / 失败终态（含 recovery）按 target_shot_id 静默刷新一次目标镜头——
-   * 后端补写不一定随 result 下发，前端不能想当然「原场景未变」。replace 不记撤销历史。 */
+   * 后端补写不一定随 result 下发，前端不能想当然「原场景未变」。replace 不记撤销历史；
+   * 本地已开始新编辑时跳过覆盖。 */
   const refreshRefineTargetShot = useCallback(
     (job: AiJob) => {
       const targetId = job.target_shot_id;
@@ -872,6 +883,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       void api
         .getProject(projectId)
         .then((detail) => {
+          if (!shotUnchangedSinceSync(targetId)) return;
           const server = detail.shots.find((s) => s.id === targetId);
           if (!server) return;
           historyRef.current.replace((list) => list.map((s) => (s.id === targetId ? { ...s, ...server } : s)));
@@ -880,7 +892,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         })
         .catch(() => {});
     },
-    [projectId],
+    [projectId, shotUnchangedSinceSync],
   );
 
   /**
@@ -908,6 +920,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         const targetId = fromResult ?? (job.target_shot_id || null);
         if (targetId !== null) {
           const applyMerged = (shot: unknown, id: string) => {
+            if (!shotUnchangedSinceSync(id)) return; // 异步返回前用户已编辑该镜（P3-b）：跳过覆盖
             historyRef.current.set((list) => list.map((s) => (s.id === id ? { ...s, ...(shot as Shot) } : s)), label);
             synced.current.set(id, JSON.stringify(shot));
             if (selectedShotIdRef.current === id) setSceneIssues([]);
@@ -948,12 +961,47 @@ export function Workbench({ projectId }: { projectId: string }) {
         }
       }
       const banner = refineOutcomeBanner(outcome);
-      if (banner) setNotice(banner.text, "warning", "ai-refine-job");
+      if (banner) setNotice(banner.text, banner.tone === "error" ? "error" : "warning", "ai-refine-job");
     },
-    [applyDetail, mergeProject, projectId, refreshRefineTargetShot, setNotice],
+    [applyDetail, mergeProject, projectId, refreshRefineTargetShot, setNotice, shotUnchangedSinceSync],
   );
 
-  /** 终态处理：storyboard 先重新拉取项目再按六分支提示（设计 §8）；ai_refine 走自己的四分支。同一任务只处理一次。 */
+  /**
+   * tts 终态（Part B §6.3）：重新拉取项目，按镜并入——本地自上次同步后被改过的镜头不覆盖
+   * （异步窗口保护），其余用 history.replace + markSynced（与现批量路径一致，不动撤销历史
+   * 与选中）。提示：部分成功走续跑警示条（不再同时弹错误横幅）；失败只显示原因（含第几镜）；
+   * 无待配镜头提示已全配；完成提示本次新配好几镜。recovery 的成功类不提示（用户在场才提示）。
+   */
+  const handleTtsTerminal = useCallback(
+    (job: AiJob, source: "poll" | "recovery") => {
+      const outcome = ttsOutcome(job);
+      void api
+        .getProject(projectId)
+        .then((detail) => {
+          const localById = new Map(shotsRef.current.map((shot) => [shot.id, shot]));
+          const merged = detail.shots.map((server) => {
+            const local = localById.get(server.id);
+            const snapshot = synced.current.get(server.id);
+            return local && snapshot !== undefined && JSON.stringify(local) !== snapshot ? local : server;
+          });
+          setProject((prev) => (prev ? { ...prev, ...detail, shots: merged } : { ...detail, shots: merged }));
+          historyRef.current.replace(merged);
+          markSynced(merged);
+          if (!outcome) return;
+          const after = merged.filter((shot) => shot.has_audio).length;
+          // recovery：成功 / 全已配不提示（与 storyboard 同口径），其余提示一次。
+          if (source === "recovery" && (outcome.kind === "voiced" || outcome.kind === "all_already")) return;
+          const notice = ttsTerminalNotice(outcome, after, merged.length);
+          if (notice) setNotice(notice.text, notice.tone, "tts-job");
+        })
+        .catch(() => {
+          // 刷新失败只静默：下一轮操作会重新拉项目，别在终态上叠错误横幅。
+        });
+    },
+    [markSynced, projectId, setNotice],
+  );
+
+  /** 终态处理：storyboard 先重新拉取项目再按六分支提示（设计 §8）；ai_refine 走自己的四分支；tts 走续跑/原因提示。同一任务只处理一次。 */
   const handleTerminalJob = useCallback(
     (job: AiJob, source: "poll" | "recovery") => {
       if (seenTerminalJobs.current.has(job.id)) return;
@@ -961,6 +1009,10 @@ export function Workbench({ projectId }: { projectId: string }) {
       setCancellingJob(false);
       if (job.kind === "ai_refine") {
         handleRefineTerminal(job, source);
+        return;
+      }
+      if (job.kind === "tts") {
+        handleTtsTerminal(job, source);
         return;
       }
       void api
@@ -980,7 +1032,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       const notice = storyboardTerminalNotice(outcome);
       if (notice) setNotice(notice.text, notice.tone, "storyboard-job");
     },
-    [applyDetail, handleRefineTerminal, projectId, setNotice],
+    [applyDetail, handleRefineTerminal, handleTtsTerminal, projectId, setNotice],
   );
 
   const handleJobUpdate = useCallback(
@@ -1073,7 +1125,8 @@ export function Workbench({ projectId }: { projectId: string }) {
     if (!shotId) throw new Error("请先选择一个分镜");
     const job = await startAiJob({ kind: "ai_refine", shot_id: shotId });
     // 上一单的「已保留第 x 轮优化」等提示随新任务过时：只清自己来源的，不碰别处刚设的。
-    setNoticeState((current) => (current?.source === "ai-refine-job" ? null : current));
+    // 409 接管（job 为 null）时不清理：接管路径可能刚发了同源的终态提示，清掉就丢了。
+    if (job) setNoticeState((current) => (current?.source === "ai-refine-job" ? null : current));
     return job;
   }, [startAiJob]);
 
@@ -1095,7 +1148,9 @@ export function Workbench({ projectId }: { projectId: string }) {
     const message =
       aiJob.kind === "ai_refine"
         ? "取消后已采纳的优化轮仍会保留（评分最高的版本会写回场景）。确定取消？"
-        : "取消后已生成的镜头会保留，稍后可以继续生成剩余镜头。确定取消？";
+        : aiJob.kind === "tts"
+          ? "取消后已配好的镜头会保留，正在配的这一镜丢弃；可再点「AI 配音」续跑剩余镜头。确定取消？"
+          : "取消后已生成的镜头会保留，稍后可以继续生成剩余镜头。确定取消？";
     if (!window.confirm(message)) return;
     setCancellingJob(true);
     api
@@ -1129,6 +1184,8 @@ export function Workbench({ projectId }: { projectId: string }) {
   const storyboardCancelling = cancellingJob || (jobActive && aiJob?.cancel_requested === true);
   // ai_refine 的步骤文案要带目标镜头标题（Part B §6.1）：从分镜列表按 target_shot_id 取。
   const refineTargetTitle = aiJob?.target_shot_id ? (shots.find((s) => s.id === aiJob.target_shot_id)?.title ?? null) : null;
+  // 配音任务进行中正在配的那一镜（Part B §6.3 镜头卡片「配音中」，设计标注可后置、成本低就做）。
+  const voicingShotId = jobActive && aiJob?.kind === "tts" ? (aiJob.shots.find((shot) => shot.status === "running")?.shot_id ?? null) : null;
   // 检查器只读提示按任务 kind 给对取消按钮的名字（旧文案写死「取消生成」，配音 / 优化期间是错位引导）。
   const inspectorReadOnlyNotice =
     jobActive && aiJob ? `AI 任务进行中，检查器暂时只读；想修改请先点顶栏的「${AI_JOB_CANCEL_LABELS[aiJob.kind]}」。` : null;
@@ -1165,31 +1222,13 @@ export function Workbench({ projectId }: { projectId: string }) {
       setReviewIssues((await api.reviewProject(projectId)).issues);
     });
 
+  /** 发起配音任务（Part B §6.3）：默认 mode=missing 只配未配音镜头；终态由 handleTtsTerminal
+   * 统一刷新与提示。上一单的续跑 / 失败提示随新任务过时：只清配音来源的。 */
   const generateTTS = () =>
     run("AI 配音", async () => {
-      // 基线在请求前取：放 catch 里的话，请求期间已完成的配音会算不进「本次新配好」。
-      const before = shotsRef.current.filter((shot) => shot.has_audio).length;
-      try {
-        const detail = await api.generateTTS(projectId);
-        setProject((prev) => (prev ? { ...prev, ...detail } : detail));
-        history.replace(detail.shots);
-        markSynced(detail.shots);
-        // 成功只清配音自己留下的警示提示：别处刚设的提示（组件导入、模板保存）不受影响。
-        setNoticeState((current) => (current?.source === "tts" ? null : current));
-      } catch (error) {
-        // 批量配音可能部分成功（例如第 1 镜成功、第 2 镜超时失败）：
-        // 先刷新拿到已完成的部分，让镜头卡片的「已配音」标记如实反映，再抛错提示。
-        try {
-          const detail = await api.getProject(projectId);
-          setProject((prev) => (prev ? { ...prev, ...detail } : detail));
-          history.replace(detail.shots);
-          markSynced(detail.shots);
-          const after = detail.shots.filter((shot) => shot.has_audio).length;
-          setNotice(ttsResumeNotice(after - before, after, detail.shots.length), "warning", "tts");
-        } catch {
-          // 刷新失败就只报原错误，不叠加第二个错误。
-        }
-        throw error;
+      const job = await startAiJob({ kind: "tts" });
+      if (job) {
+        setNoticeState((current) => (current?.source === "tts-job" || current?.source === "tts" ? null : current));
       }
     });
 
@@ -1332,9 +1371,21 @@ export function Workbench({ projectId }: { projectId: string }) {
               {resumeRemaining > 0 ? `继续生成（剩余 ${resumeRemaining} 镜）` : "生成分镜"}
             </Button>
           )}
-          <Button size="sm" onClick={generateTTS} loading={busy === "AI 配音"} disabled={lock || shots.length === 0}>
-            AI 配音
-          </Button>
+          {jobActive && aiJob?.kind === "tts" ? (
+            storyboardCancelling ? (
+              <Button size="sm" disabled title="已请求取消，等任务结束">
+                正在取消…
+              </Button>
+            ) : (
+              <Button size="sm" onClick={cancelActiveJob}>
+                {AI_JOB_CANCEL_LABELS.tts}
+              </Button>
+            )
+          ) : (
+            <Button size="sm" onClick={generateTTS} loading={busy === "AI 配音"} disabled={lock || shots.length === 0}>
+              AI 配音
+            </Button>
+          )}
           <Button size="sm" variant="primary" onClick={startExport} loading={busy === "导出前检查" || busy === "导出"} disabled={lock || shots.length === 0 || !!job}>
             <Icon name="upload" size={15} />
             导出 MP4
@@ -1472,7 +1523,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       ) : null}
       {notice ? (
         <div className="px-4 pt-3 sm:px-7 xl:px-9">
-          <div className={cn("rounded-lg border px-3 py-2 text-sm", notice.tone === "warning" ? "border-warning/40 bg-warning-panel text-warning" : "border-success/40 bg-success-panel text-success")}>
+          <div className={cn("rounded-lg border px-3 py-2 text-sm", notice.tone === "error" ? "border-danger/40 bg-danger/10 text-danger" : notice.tone === "warning" ? "border-warning/40 bg-warning-panel text-warning" : "border-success/40 bg-success-panel text-success")}>
             <span>{notice.text}</span>
             <button type="button" className="ml-3 text-xs underline" onClick={() => setNoticeState(null)}>
               知道了
@@ -1564,6 +1615,7 @@ export function Workbench({ projectId }: { projectId: string }) {
                 <ShotList
                   shots={shots}
                   selectedId={selectedShot?.id ?? null}
+                  voicingShotId={voicingShotId}
                   onSelect={(id) => {
                     setSelectedShotId(id);
                     setSelectedElementId(null);
