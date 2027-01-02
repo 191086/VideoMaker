@@ -48,8 +48,10 @@ class Settings(BaseSettings):
     refine_score_threshold: int = 90
     refine_still_scale: float = 0.5
 
-    # TTS（edge-tts）
+    # TTS（edge-tts）。tts_timeout 是单镜合成的上限（秒）：edge-tts 是异步流但可能
+    # 挂死，超时按 TTSError 处理（长任务里中止任务，单镜配音返回 502）。
     tts_voice: str = "zh-CN-XiaoxiaoNeural"
+    tts_timeout: float = 60.0
 
     # 渲染
     render_app_dir: str = str(_REPO_ROOT / "apps" / "render")

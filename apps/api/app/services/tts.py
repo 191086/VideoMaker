@@ -1,9 +1,14 @@
-"""配音（edge-tts）与字幕切分。"""
+"""配音（edge-tts）与字幕切分。
+
+外部环节不阻塞事件循环：edge-tts 合成带超时（asyncio.wait_for），ffprobe 探测与
+ffmpeg 补留白是 asyncio 子进程（超时或取消直接 kill）——重活在外部进程里，Python
+只是等，不需要进程池，取消拿得到子进程句柄（长任务的取消语义依赖这一点）。
+"""
 
 from __future__ import annotations
 
+import asyncio
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,7 +103,7 @@ def resolve_speech(
     这次显式选了风格：整套预设生效（音色 / 语速 / 音量 / 音调），显式的音色 / 语速可以单独覆盖它，
     分镜上次配音的取值不再参与。没选风格：沿用分镜上次配音实际发出的音色与语速（重新配音保持一致），
     音量 / 音调仍来自上次的风格；什么都没存过才是系统缺省（音色取 TTS_VOICE 设置，语速正常）。
-    不认识的风格抛 ValueError（用户输入错误 → 400）。
+    不认识的风格或音色抛 ValueError（用户输入错误 → 400）。
     """
     style_key = style if style is not None else stored_style
     preset = VOICE_STYLES.get(style_key) if style_key else None
@@ -141,11 +146,17 @@ class WordCue:
 
 @dataclass
 class SpeechResult:
-    duration: float
+    """edge-tts 的合成产物：词级时间戳。音频已写到 out_path，时长用 probe_duration 探测。"""
+
     words: list[WordCue]
 
 
 def resolve_voice(name: str | None) -> str:
+    """VOICES 的 key 或 zh-CN- 开头的完整音色 id；缺省取 TTS_VOICE 设置。
+
+    不认识的名字抛 ValueError（用户输入错误 → 400，与风格 / 语速同一口径）；
+    TTSError 留给合成本身的失败（→ 502）。
+    """
     settings = get_settings()
     voice = (name or settings.tts_voice or "").strip()
     if not voice:
@@ -154,7 +165,7 @@ def resolve_voice(name: str | None) -> str:
         return VOICES[voice]
     if voice.startswith("zh-CN-"):
         return voice
-    raise TTSError(f"不支持的音色：{voice}，可用：{', '.join(VOICES)}")
+    raise ValueError(f"不支持的音色：{voice}，可用：{', '.join(VOICES)}")
 
 
 async def synthesize_speech(
@@ -166,20 +177,22 @@ async def synthesize_speech(
     volume: str = "+0%",
     pitch: str = "+0Hz",
 ) -> SpeechResult:
-    """合成语音到 out_path（mp3），返回音频时长与词级时间戳。
+    """合成语音到 out_path（mp3），返回词级时间戳。
 
     rate / volume / pitch 是 edge-tts 的格式（如 "+10%"、"-2Hz"），由 resolve_speech 归一化。
+    合成带 tts_timeout 上限：edge-tts 是异步流但可能挂死，超时按 TTSError 处理。
     """
     text = text.strip()
     if not text:
         raise TTSError("旁白为空，无法配音")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    communicate = edge_tts.Communicate(
-        text, voice, rate=rate, volume=volume, pitch=pitch, boundary="WordBoundary"
-    )
-    audio = bytearray()
-    words: list[WordCue] = []
-    try:
+
+    async def stream() -> SpeechResult:
+        communicate = edge_tts.Communicate(
+            text, voice, rate=rate, volume=volume, pitch=pitch, boundary="WordBoundary"
+        )
+        audio = bytearray()
+        words: list[WordCue] = []
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 audio.extend(chunk["data"])
@@ -187,39 +200,69 @@ async def synthesize_speech(
                 start = chunk["offset"] / 10_000_000
                 end = start + chunk["duration"] / 10_000_000
                 words.append(WordCue(start=start, end=end, text=chunk["text"]))
+        if not audio:
+            raise TTSError("edge-tts 未返回音频数据")
+        out_path.write_bytes(bytes(audio))
+        return SpeechResult(words=words)
+
+    timeout = get_settings().tts_timeout
+    try:
+        return await asyncio.wait_for(stream(), timeout=timeout)
+    except TimeoutError as error:
+        raise TTSError(f"edge-tts 合成超时（{timeout:.0f} 秒），已中断") from error
+    except TTSError:
+        raise
     except Exception as error:  # noqa: BLE001 - edge-tts 的异常类型不稳定
         raise TTSError(f"edge-tts 合成失败：{error.__class__.__name__}: {error}") from error
-    if not audio:
-        raise TTSError("edge-tts 未返回音频数据")
-    out_path.write_bytes(bytes(audio))
-    return SpeechResult(duration=probe_duration(out_path), words=words)
 
 
-def probe_duration(path: Path) -> float:
-    ffprobe = get_settings().ffprobe_bin
+async def _run_process(args: list[str], *, timeout: float, what: str) -> str:
+    """跑一个外部命令（asyncio 子进程），返回 stdout。超时或取消直接 kill 后再收尸。
+
+    超时按 TTSError 处理（取消则原样上抛 CancelledError，让长任务的取消语义接管）。
+    """
     try:
-        result = subprocess.run(
-            [
-                ffprobe,
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "csv=p=0",
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
-        raise TTSError(f"无法读取音频时长：{error}") from error
+    except FileNotFoundError as error:
+        raise TTSError(f"{what}不可用（{args[0]}）：{error}") from error
     try:
-        return float(result.stdout.strip())
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError as error:
+        proc.kill()
+        await proc.wait()
+        raise TTSError(f"{what}超时（{timeout:.0f} 秒），已终止") from error
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
+        raise
+    if proc.returncode != 0:
+        detail = stderr.decode(errors="replace").strip() or f"退出码 {proc.returncode}"
+        raise TTSError(f"{what}失败：{detail}")
+    return stdout.decode()
+
+
+async def probe_duration(path: Path) -> float:
+    """ffprobe 探测音频时长（秒）。上限 30 秒，超时 kill。"""
+    result = await _run_process(
+        [
+            get_settings().ffprobe_bin,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ],
+        timeout=30.0,
+        what="读取音频时长",
+    )
+    try:
+        return float(result.strip())
     except ValueError as error:
-        raise TTSError(f"ffprobe 返回了无法解析的时长：{result.stdout!r}") from error
+        raise TTSError(f"ffprobe 返回了无法解析的时长：{result!r}") from error
 
 
 def split_cues(text: str, max_chars: int = 22) -> list[str]:
@@ -313,39 +356,38 @@ def build_cues(
     return result
 
 
-async def synthesize(text: str, voice: str, out_path: Path, **options) -> tuple[float, list[dict]]:
-    """合成语音并生成字幕，返回 (音频时长, 字幕条目)。"""
-    result = await synthesize_speech(text, voice, out_path, **options)
-    return result.duration, build_cues(text, result.duration, words=result.words)
-
-
-def apply_silence(path: Path, lead: float, tail: float, source_duration: float) -> float:
+async def apply_silence(path: Path, lead: float, tail: float, source_duration: float) -> float:
     """给音频首尾补静默（叙事留白，PRD §5.7.4），返回补完后的时长。
 
     lead 是第一镜旁白前的留白（画面先建立），tail 是末镜的收束静默；滤镜链是
     adelay（前置，毫秒、按声道重复）+ apad（尾部补齐）。lead/tail 都为 0 时原样返回。
+    补完后再探测一次得到真实时长。上限 60 秒，超时 kill。
     """
     if lead <= 0 and tail <= 0:
         return source_duration
-    ffmpeg = get_settings().ffmpeg_bin
     filters = []
     if lead > 0:
         filters.append(f"adelay={int(lead * 1000)}")
     if tail > 0:
         filters.append(f"apad=pad_dur={tail:.3f}")
     padded = path.with_suffix(".padded.mp3")
-    try:
-        subprocess.run(
-            [ffmpeg, "-y", "-v", "error", "-i", str(path), "-af", ",".join(filters), str(padded)],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=60,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
-        raise TTSError(f"补叙事留白失败：{error.__class__.__name__}: {error}") from error
+    await _run_process(
+        [
+            get_settings().ffmpeg_bin,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-af",
+            ",".join(filters),
+            str(padded),
+        ],
+        timeout=60.0,
+        what="补叙事留白",
+    )
     padded.replace(path)
-    return probe_duration(path)
+    return await probe_duration(path)
 
 
 __all__ = [
@@ -363,6 +405,5 @@ __all__ = [
     "probe_duration",
     "resolve_voice",
     "split_cues",
-    "synthesize",
     "synthesize_speech",
 ]

@@ -70,10 +70,12 @@ def test_resolution_prefers_explicit_over_style_over_stored() -> None:
     # 显式参数完全覆盖存储值。
     fresh = resolve_speech(style="energetic", stored_style="natural", stored_rate="+0%")
     assert fresh.style == "energetic" and fresh.rate == VOICE_STYLES["energetic"].rate
-    # 不认识的风格报 ValueError（用户输入错误 → 400；TTSError 是合成失败 → 502）。
+    # 不认识的风格或音色报 ValueError（用户输入错误 → 400；TTSError 是合成失败 → 502）。
     with pytest.raises(ValueError):
         resolve_speech(style="whisper")
     with pytest.raises(ValueError):
         normalize_rate("快一点")
+    with pytest.raises(ValueError):
+        resolve_voice("旁白之声")
     # 缺省音色来自设置（TTS_VOICE）。
     assert fallback.voice == get_settings().tts_voice

@@ -11,6 +11,7 @@ import math
 import re
 import shutil
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import func, select, text
@@ -1798,7 +1799,22 @@ async def ai_refine_shot(
 # ---------------------------------------------------------------------------
 
 
-async def synthesize_shot(
+@dataclass
+class TtsArtifact:
+    """一镜配音的可取消工作单元产物（I/O 全部完成后的结果）。落库由调用方执行：
+    长任务的写库只发生在调度循环里，不被取消打断（设计 §4）。"""
+
+    key: str
+    audio_duration: float
+    voice: str
+    style: str | None
+    rate: str
+    subtitles: list[dict]
+    narration_cues: list[dict]
+    duration_needed: float
+
+
+async def synthesize_shot_audio(
     shot: Shot,
     *,
     voice: str | None = None,
@@ -1806,13 +1822,16 @@ async def synthesize_shot(
     rate: int | None = None,
     beats: tuple[float, float] | None = None,
     word_offset: float = 0.0,
-) -> Shot:
-    """合成分镜旁白：生成音频、上传 MinIO、生成字幕，并按音频长度调整时长。
+    on_step=None,
+) -> TtsArtifact:
+    """合成分镜旁白的纯 I/O 段：合成（edge-tts）、探测（ffprobe）、补留白（ffmpeg）、
+    上传（MinIO）。不碰数据库；产物由 apply_tts_artifact 写到分镜上。
 
     发声参数按「显式 > 风格预设 > 分镜上次配音 > 系统缺省」解析；音频缓存键包含全部
     发声参数：旁白、音色、语速或风格任一不同都是不同的音频。beats 是叙事留白节拍
     （PRD §5.7.4，来自内容模板声明）：lead/tail 以 ffmpeg 补进音频，词级时间戳整体
-    平移 lead——动画的 word 锚点仍对得上真实语音。
+    平移 lead——动画的 word 锚点仍对得上真实语音。on_step(step) 在四个步骤边界被
+    调用（合成 / 探测 / 补留白 / 上传），长任务用它维护明细里的当前步骤。
     """
     options = tts_service.resolve_speech(
         voice,
@@ -1825,9 +1844,14 @@ async def synthesize_shot(
     if not shot.narration.strip():
         raise ValueError("旁白为空，无法配音")
 
+    def report(step: str) -> None:
+        if on_step is not None:
+            on_step(step)
+
     tmp_dir = render_service.renders_root() / "tmp" / "tts"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     local = tmp_dir / f"{shot.id}.mp3"
+    report("合成")
     speech = await tts_service.synthesize_speech(
         shot.narration,
         options.voice,
@@ -1837,30 +1861,73 @@ async def synthesize_shot(
         pitch=options.pitch,
     )
     lead, tail = beats or (0.0, 0.0)
-    audio_duration = tts_service.apply_silence(local, lead, tail, speech.duration)
-
+    report("探测")
+    audio_duration = await tts_service.probe_duration(local)
+    if lead > 0 or tail > 0:
+        report("补留白")
+        audio_duration = await tts_service.apply_silence(local, lead, tail, audio_duration)
     digest_source = (
         f"{shot.narration}|{options.voice}|{options.rate}|{options.volume}|{options.pitch}"
         f"|silence={lead:.2f},{tail:.2f}"
     )
     digest = hashlib.sha1(digest_source.encode()).hexdigest()[:12]
     key = f"tts/{shot.id}/{digest}.mp3"
-    get_storage().put_file(key, local, content_type="audio/mpeg")
+    report("上传")
+    try:
+        await asyncio.to_thread(get_storage().put_file, key, local, "audio/mpeg")
+    except Exception as error:  # noqa: BLE001 - MinIO SDK 与文件系统的异常类型不稳定
+        # 存储失败也是配音的 I/O 失败，与其他环节同一出口（长任务按 tts_error 中止、
+        # 同步路径 502），不走调度异常路径置 internal_error；取消不是 Exception，不受影响。
+        raise tts_service.TTSError(
+            f"配音文件上传失败：{error.__class__.__name__}: {error}"
+        ) from error
 
-    shot.audio_key = key
-    shot.audio_duration = round(audio_duration, 3)
-    shot.voice = options.voice
-    shot.voice_style = options.style
-    shot.voice_rate = options.rate
     # 词级时间戳按前置留白平移：动画的 at:"word:…" 锚点仍指向真实语音时刻。
     shifted = [word.offset(word_offset) for word in speech.words]
-    shot.subtitles = tts_service.build_cues(shot.narration, audio_duration, words=shifted)
-    shot.narration_cues = [word.as_dict() for word in shifted]
+    return TtsArtifact(
+        key=key,
+        audio_duration=round(audio_duration, 3),
+        voice=options.voice,
+        style=options.style,
+        rate=options.rate,
+        subtitles=tts_service.build_cues(shot.narration, audio_duration, words=shifted),
+        narration_cues=[word.as_dict() for word in shifted],
+        duration_needed=math.ceil(audio_duration + 0.6),
+    )
 
-    needed = math.ceil(audio_duration + 0.6)
-    if needed > shot.duration:
-        shot.duration = float(needed)
+
+def apply_tts_artifact(shot: Shot, artifact: TtsArtifact) -> None:
+    """把配音产物写到分镜上（纯内存写，含按音频长度调整时长）。调用方负责提交。"""
+    shot.audio_key = artifact.key
+    shot.audio_duration = artifact.audio_duration
+    shot.voice = artifact.voice
+    shot.voice_style = artifact.style
+    shot.voice_rate = artifact.rate
+    shot.subtitles = artifact.subtitles
+    shot.narration_cues = artifact.narration_cues
+    if artifact.duration_needed > shot.duration:
+        shot.duration = float(artifact.duration_needed)
     _sync_scene_duration(shot)
+
+
+async def synthesize_shot(
+    shot: Shot,
+    *,
+    voice: str | None = None,
+    style: str | None = None,
+    rate: int | None = None,
+    beats: tuple[float, float] | None = None,
+    word_offset: float = 0.0,
+) -> Shot:
+    """合成分镜旁白并写回：I/O 段（synthesize_shot_audio）+ 落库段（apply_tts_artifact）。
+
+    同步配音路径（单镜配音与旧批量接口）用；长任务 runner 分开调用两段，保证取消
+    不会打断写库。
+    """
+    artifact = await synthesize_shot_audio(
+        shot, voice=voice, style=style, rate=rate, beats=beats, word_offset=word_offset
+    )
+    apply_tts_artifact(shot, artifact)
     return shot
 
 

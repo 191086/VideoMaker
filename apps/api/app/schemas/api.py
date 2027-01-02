@@ -558,8 +558,7 @@ class RenderJobOut(_ORM):
 class AiJobCreate(BaseModel):
     """发起 AI 任务。请求体按 kind 区分（设计文档 Part B §2.3）。
 
-    首期只实现 storyboard 的真实执行；ai_refine / tts 的 runner 在后续 PR 接入，
-    提前发起会得到 400。
+    storyboard 与 tts 的 runner 已接入；ai_refine 在后端二的 PR 接入，提前发起会得到 400。
     """
 
     kind: Literal["storyboard", "ai_refine", "tts"]
@@ -569,7 +568,7 @@ class AiJobCreate(BaseModel):
     # ai_refine：单镜任务，target_shot_id 记在这里。
     shot_id: str | None = Field(default=None, max_length=36)
     max_rounds: int | None = Field(default=None, ge=1, le=4)
-    # tts：默认只配未配音镜头（mode="missing"），all 是整批重配。
+    # tts：默认只配未配音镜头（mode="missing"），all 是整批重配；shot_ids 可选缩小范围。
     mode: Literal["missing", "all"] = "missing"
     shot_ids: list[str] | None = None
     voice: str | None = Field(default=None, max_length=64)
@@ -580,6 +579,10 @@ class AiJobCreate(BaseModel):
     def _check_kind_fields(self) -> AiJobCreate:
         if self.kind == "ai_refine" and not self.shot_id:
             raise ValueError("发起 AI 优化必须指定 shot_id")
+        if self.kind == "tts" and self.shot_ids is not None and not self.shot_ids:
+            # 空数组没有意义（多半是调用方的选择逻辑出了 bug）：拒绝而不是当「不收窄」，
+            # 避免 bug 静默放大成整批重配。
+            raise ValueError("shot_ids 不能是空数组：要配全部镜头请省略该字段")
         return self
 
     def to_request(self) -> dict:
@@ -594,6 +597,8 @@ class AiJobShotOut(BaseModel):
     title: str
     status: str  # pending | running | ok | error | skipped | cancelled
     attempts: int = 0
+    step: str | None = None
+    """配音任务的一镜内部步骤（合成 / 探测 / 补留白 / 上传）；storyboard 恒为空。"""
 
 
 class AiJobOut(BaseModel):

@@ -56,7 +56,7 @@ async def _audio_key(db: AsyncSession, shot_id: str) -> str | None:
     return shot.audio_key
 
 
-# 假的 edge-tts：记录每次合成用的发声参数，返回固定的时长与词级时间戳。
+# 假的 edge-tts：记录每次合成用的发声参数，返回词级时间戳（时长来自 conftest 的探测假实现）。
 @pytest.fixture
 def fake_speech(monkeypatch):
     from app.services import tts as tts_service
@@ -67,7 +67,6 @@ def fake_speech(monkeypatch):
         calls.append({"text": text, "voice": voice, "rate": rate, "volume": volume, "pitch": pitch})
         out_path.write_bytes(b"ID3fake-audio")
         return tts_service.SpeechResult(
-            duration=4.2,
             words=[tts_service.WordCue(start=0.2, end=1.0, text="旁白")],
         )
 
