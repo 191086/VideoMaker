@@ -55,11 +55,13 @@ from app.services import metrics as metrics_service
 from app.services import render as render_service
 from app.services import tts as tts_service
 from app.services.director import (
+    _MAX_ANIMATION_END,
     CRITIQUE_FRAME_RATIOS,
     CRITIQUE_PAIR_OFFSET,
     Director,
     RefineResult,
     StillFrame,
+    _round_record,
     scene_canvas,
 )
 from app.services.layouts import materialize_layout
@@ -121,18 +123,32 @@ def _sync_scene_duration(shot: Shot) -> None:
     """让 Scene 的 duration 覆盖所有动画且不短于分镜时长。
 
     SQLAlchemy 的 JSON 列不跟踪原地修改，必须整体重新赋值才能持久化。
+    动画 end 与 _normalize_scene 同一钳制（_MAX_ANIMATION_END）：合法但荒谬的数值
+    （如 1e308）在这里 1e308 * 10 会溢出成 inf、ceil 抛 OverflowError；钳掉原值让
+    保存后的场景保持自洽（end ≤ duration），而不是存下一个下次校验必挂的场景。
     """
     if not shot.scene:
         return
-    max_end = max(
-        (float(a.get("end", 0)) for a in shot.scene.get("animations", []) if isinstance(a, dict)),
-        default=0,
-    )
+    animations = shot.scene.get("animations", [])
+    max_end = 0.0
+    clamped = False
+    for animation in animations:
+        if not isinstance(animation, dict):
+            continue
+        try:
+            end = float(animation.get("end", 0))
+        except (TypeError, ValueError):
+            continue
+        if end > _MAX_ANIMATION_END:
+            animation["end"] = float(_MAX_ANIMATION_END)
+            clamped = True
+            end = float(_MAX_ANIMATION_END)
+        max_end = max(max_end, end)
     duration = max(float(shot.duration), math.ceil(max_end * 10) / 10)
     # 同步后分镜时长与场景时长恒相等：导出按场景时长渲染，检查器按分镜时长展示。
     if float(shot.duration) != duration:
         shot.duration = duration
-    if shot.scene.get("duration") != duration:
+    if clamped or shot.scene.get("duration") != duration:
         shot.scene = {**shot.scene, "duration": duration}
 
 
@@ -1723,24 +1739,32 @@ async def _render_critique_frames(scene: dict, base_props: dict, tmp_dir: Path) 
 
 def _refine_trace(result: RefineResult) -> list[dict]:
     """把评审回路的过程写进版本记录，便于追溯 AI 改了什么、为什么改。"""
-    rounds = [
-        {
-            "round": item.index,
-            "score_before": item.score_before,
-            "applied": item.applied,
-            "note": item.note,
-            "issues": item.issues,
-        }
-        for item in result.rounds
-    ]
     return [
-        *rounds,
+        *[_round_record(item) for item in result.rounds],
         {
             "final_score": result.final_score,
             "verdict": result.verdict,
             "issues": result.remaining_issues,
         },
     ]
+
+
+async def _apply_refine_result(
+    db, shot: Shot, *, scene: dict, layout: dict | None, trace: list[dict]
+) -> None:
+    """把一次 AI 优化的结果写回分镜并记一条 ai_refine 版本（同步接口与任务 runner 共用）。
+
+    带 manim 的 video 元素在这里渲染并回填 src。同步路径与任务的正常结束 / 补写是同一
+    个写库口径：场景、布局、dsl 状态与版本轨迹一次落库。
+    """
+    scene, media_warnings = await manim_service.prepare_scene_media(scene)
+    shot.scene = scene
+    shot.layout = layout or shot.layout
+    shot.dsl_status = "ok"
+    shot.dsl_errors = media_warnings or None
+    record_scene_version(db, shot, source="ai_refine", issues=trace)
+    await db.commit()
+    await db.refresh(shot)
 
 
 async def ai_refine_shot(
@@ -1782,13 +1806,11 @@ async def ai_refine_shot(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     if result.changed:
-        scene, media_warnings = await manim_service.prepare_scene_media(result.scene)
-        shot.scene = scene
-        shot.layout = result.layout or shot.layout
-        shot.dsl_status = "ok"
-        shot.dsl_errors = media_warnings or None
-        record_scene_version(db, shot, source="ai_refine", issues=_refine_trace(result))
-    await db.commit()
+        await _apply_refine_result(
+            db, shot, scene=result.scene, layout=result.layout, trace=_refine_trace(result)
+        )
+    else:
+        await db.commit()
     await db.refresh(shot)
     return shot, result
 

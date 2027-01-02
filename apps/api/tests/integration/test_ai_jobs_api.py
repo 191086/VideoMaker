@@ -95,6 +95,68 @@ def fake_llm(monkeypatch) -> FakeLLM:
     return llm
 
 
+class RefineFakeLLM(FakeLLM):
+    """ai_refine 的可控假 LLM：critique 按脚本出分（可停闸 / 可在 N 次后抛网络错误），
+    edit 默认走 Mock 导演（可停闸 / 可抛错 / 可输出不合法场景）。停闸回调（on_*_park）
+    跑在调度协程内，测试用它从任务内部触发取消等操作。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.critiques: list[dict] = []  # 按次出分；耗尽后走 Mock（首轮 64、之后 91）
+        self.invalid_edits = 0  # 前 N 次 edit 输出不合法场景（触发校验修复重试）
+        self.hold_critique_after = 10**9  # 第 N 次 critique 之后停闸（等待中可被取消）
+        self.critique_error_after = 10**9  # 第 N 次 critique 之后抛网络错误
+        self.critique_error: Exception | None = None
+        self.on_critique_park = None
+        self.critique_calls = 0
+        self.edit_calls = 0
+
+    async def complete_json(self, *, task, system, payload, temperature=0.4, images=None):
+        if task == "critique":
+            self.critique_calls += 1
+            if self.critique_calls > self.critique_error_after:
+                raise (
+                    self.critique_error
+                    if self.critique_error is not None
+                    else LLMError("评审连接被重置")
+                )
+            if self.critique_calls > self.hold_critique_after:
+                if self.on_critique_park is not None:
+                    await self.on_critique_park()
+                await self.gate.wait()  # 停闸：等待期间可被取消打断
+            if self.critiques:
+                return self.critiques.pop(0)
+        if task == "edit":
+            self.edit_calls += 1
+            if self.invalid_edits > 0:
+                self.invalid_edits -= 1
+                return {}  # 缺 elements：修改过不了校验，走修复重试
+        return await self._mock.complete_json(
+            task=task, system=system, payload=payload, temperature=temperature, images=images
+        )
+
+
+@pytest.fixture
+def refine_llm(monkeypatch) -> RefineFakeLLM:
+    llm = RefineFakeLLM()
+    monkeypatch.setattr(ai_jobs_service, "get_llm", lambda: llm)
+    return llm
+
+
+@pytest.fixture
+def fake_still_renderer(monkeypatch):
+    """评审静帧不真跑 Remotion CLI（回路与落库仍走真实代码）。真实渲染由人工验收覆盖。"""
+    from pathlib import Path
+
+    from app.services import render as render_service
+
+    def fake_render_still(props: dict, out_path: Path, frame: int) -> None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"png")
+
+    monkeypatch.setattr(render_service, "render_still", fake_render_still)
+
+
 @pytest.fixture
 def job_runner(db_connection, monkeypatch) -> None:
     """调度循环的会话绑定到测试事务所在的连接。调度循环在每次等待（LLM 在途）之前
@@ -208,12 +270,11 @@ async def test_unimplemented_kinds_are_rejected_for_now(
     )
     assert missing.status_code == 422  # ai_refine 必须带 shot_id
 
-    for kind in ("ai_refine", "tts"):  # runner 在后续 PR 接入
-        response = await client.post(
-            f"/api/projects/{project['id']}/ai-jobs", json={"kind": kind, "shot_id": "s"}
-        )
-        assert response.status_code == 400, response.text
-        assert "暂未支持" in response.json()["detail"]
+    response = await client.post(
+        f"/api/projects/{project['id']}/ai-jobs", json={"kind": "tts", "shot_id": "s"}
+    )
+    assert response.status_code == 400, response.text  # tts runner 在后续 PR 接入
+    assert "暂未支持" in response.json()["detail"]
 
     bogus = await client.post(f"/api/projects/{project['id']}/ai-jobs", json={"kind": "nope"})
     assert bogus.status_code == 422
@@ -570,6 +631,7 @@ async def test_startup_scan_marks_stale_jobs(db: AsyncSession) -> None:
         project_id=first.id,
         kind="storyboard",
         status="running",
+        current_step="生成分镜 2/3：原理",
         detail={
             "phase": "shots",
             "done": 1,
@@ -607,6 +669,7 @@ async def test_startup_scan_marks_stale_jobs(db: AsyncSession) -> None:
     assert running.status == "failed"
     assert running.error_code == "interrupted"
     assert running.finished_at is not None
+    assert running.current_step is None  # 残留的步骤文案清掉，不留「审核中」残影
     assert cancelling.status == "cancelled"
     assert cancelling.error_code is None
     # 明细与终态一致：已落库的镜保持 ok，其余按中断类型标 skipped / cancelled（m3）。
@@ -614,6 +677,47 @@ async def test_startup_scan_marks_stale_jobs(db: AsyncSession) -> None:
     assert [shot["status"] for shot in cancelling.detail["shots"]] == ["cancelled", "cancelled"]
     # 置完终态后部分唯一索引释放：同一项目可以重新发起（无 active 冲突）。
     assert await ai_jobs_service.find_active_job(db, first.id) is None
+
+
+async def test_startup_scan_settles_refine_steps_and_clears_current_step(db: AsyncSession) -> None:
+    """复审遗留：中断扫描对 steps 明细同样收尾（running → skipped/cancelled），
+    并清 current_step；补写候选在内存里已随进程丢失，result 保持空。"""
+    project = Project(name="丙", topic="丙")
+    db.add(project)
+    await db.flush()
+    refining = AiJob(
+        project_id=project.id,
+        kind="ai_refine",
+        status="running",
+        target_shot_id="shot-1",
+        current_step="AI 优化：第 1 轮修改（第 2/3 次校验重试）",
+        detail={
+            "phase": "refine",
+            "done": 2,
+            "total": 5,
+            "steps": [
+                {"step_kind": "initial_review", "round": 0, "status": "ok", "score": 60},
+                {"step_kind": "revise", "round": 1, "status": "ok", "attempts": 1},
+                {"step_kind": "recheck", "round": 1, "status": "running", "attempts": 0},
+                {"step_kind": "revise", "round": 2, "status": "pending"},
+                {"step_kind": "recheck", "round": 2, "status": "pending"},
+            ],
+        },
+    )
+    db.add(refining)
+    await db.flush()
+
+    count = await ai_jobs_service.interrupt_stale_jobs(db)
+
+    assert count == 1
+    await db.refresh(refining)
+    assert refining.status == "failed"
+    assert refining.error_code == "interrupted"
+    assert refining.current_step is None
+    assert refining.result is None
+    statuses = [item["status"] for item in refining.detail["steps"]]
+    assert statuses == ["ok", "ok", "skipped", "skipped", "skipped"]
+    assert refining.detail["steps"][0]["score"] == 60  # 已完成步骤的明细原样保留
 
 
 # ---------------------------------------------------------------------------
@@ -790,3 +894,497 @@ async def test_latest_endpoint_declares_204_in_openapi(client: AsyncClient) -> N
 
     responses = spec["paths"]["/api/projects/{project_id}/ai-jobs/latest"]["get"]["responses"]
     assert "204" in responses
+
+
+# ---------------------------------------------------------------------------
+# ai_refine runner（后端二）：单镜优化任务
+# ---------------------------------------------------------------------------
+
+
+async def _start_refine_job(client: AsyncClient, project_id: str, shot_id: str, **payload) -> dict:
+    response = await client.post(
+        f"/api/projects/{project_id}/ai-jobs",
+        json={"kind": "ai_refine", "shot_id": shot_id, **payload},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+async def _cancel_from_db(job_id: str) -> None:
+    """库内登记取消请求（等价 cancel 接口的前半步；句柄通知由调用方做）。"""
+    from sqlalchemy import func, update
+
+    async with ai_jobs_service._open_session() as session:
+        await session.execute(
+            update(AiJob)
+            .where(AiJob.id == job_id, AiJob.status.in_(ai_jobs_service.ACTIVE_STATUSES))
+            .values(cancel_requested_at=func.now())
+        )
+        await session.commit()
+
+
+async def test_start_refine_job_validations(
+    client: AsyncClient, project: dict, storyboarded_project: dict, paused_jobs: None
+) -> None:
+    project_id = storyboarded_project["id"]
+    shot_id = storyboarded_project["shots"][0]["id"]
+
+    # max_rounds 契约 ④：1..4，出界 422（缺省 2 由 runner 侧解析）
+    for bad_rounds in (0, 5):
+        response = await client.post(
+            f"/api/projects/{project_id}/ai-jobs",
+            json={"kind": "ai_refine", "shot_id": shot_id, "max_rounds": bad_rounds},
+        )
+        assert response.status_code == 422, response.text
+
+    # 目标分镜必须属于本项目且已有场景
+    scripted = await _scripted_project(client, project)
+    no_scene = scripted["shots"][0]["id"]
+    response = await client.post(
+        f"/api/projects/{project['id']}/ai-jobs",
+        json={"kind": "ai_refine", "shot_id": no_scene},
+    )
+    assert response.status_code == 400
+    assert "还没有场景" in response.json()["detail"]
+
+    response = await client.post(
+        f"/api/projects/{project_id}/ai-jobs",
+        json={"kind": "ai_refine", "shot_id": "missing-shot"},
+    )
+    assert response.status_code == 404
+
+
+async def test_refine_job_runs_to_success_and_records_version(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    project_id = storyboarded_project["id"]
+    shot = storyboarded_project["shots"][2]
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    assert job["target_shot_id"] == shot["id"]
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "succeeded"
+    assert body["phase"] == "finalize"
+    assert (body["done"], body["total"]) == (5, 5)  # max_rounds 缺省 2 → 2R+1 = 5 步
+    assert body["progress"] == 1.0
+    assert body["error_code"] is None and body["current_step"] is None
+
+    # Mock 评审：首评 64 分带问题，修改后复评 91 分达标 → 第 2 轮整体跳过
+    steps = body["steps"]
+    assert len(steps) == 5
+    assert [item["step_kind"] for item in steps] == [
+        "initial_review",
+        "revise",
+        "recheck",
+        "revise",
+        "recheck",
+    ]
+    assert [item["status"] for item in steps] == ["ok", "ok", "ok", "skipped", "skipped"]
+    assert steps[0]["score"] == 64 and steps[2]["score"] == 91
+    assert steps[1]["attempts"] == 1
+
+    # 契约②：result 与 RefineOut 同构，含完整 shot（scene_version 供可撤销并入）
+    result = body["result"]
+    assert result["changed"] is True
+    assert (result["initial_score"], result["final_score"]) == (64, 91)
+    assert [item["applied"] for item in result["rounds"]] == [True, False]
+    assert result["shot"]["id"] == shot["id"]
+    assert result["shot"]["scene_version"] == 2
+    assert (
+        result["shot"]["scene"] == result["shot"]["scene"] and result["shot"]["dsl_status"] == "ok"
+    )
+
+    detail = (await client.get(f"/api/projects/{project_id}")).json()
+    refined = detail["shots"][2]
+    assert refined["scene_version"] == 2 and refined["dsl_status"] == "ok"
+    versions = (
+        await db.execute(
+            select(SceneVersion)
+            .where(SceneVersion.shot_id == shot["id"])
+            .order_by(SceneVersion.version)
+        )
+    ).scalars()
+    versions = list(versions)
+    assert [version.source for version in versions] == ["ai", "ai_refine"]
+    assert versions[1].issues[-1]["final_score"] == 91
+
+    # 采纳落库与 result.shot 一致：前端据此并入
+    assert refined["scene"] == result["shot"]["scene"]
+
+
+async def test_refine_job_stops_at_initial_threshold_without_changes(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    refine_llm.critiques = [{"score": 92, "verdict": "可直接发布", "issues": []}]
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "succeeded"
+    assert [item["status"] for item in body["steps"]] == [
+        "ok",
+        "skipped",
+        "skipped",
+        "skipped",
+        "skipped",
+    ]
+    assert body["steps"][0]["score"] == 92
+    assert body["done"] == 5  # 提前结束也算跑完：finalize 补满进度
+    result = body["result"]
+    assert result["changed"] is False
+    assert result["initial_score"] == result["final_score"] == 92
+    assert result["shot"]["id"] == shot["id"]  # 原样返回（契约：succeeded 恒带 shot）
+    assert result["shot"]["scene_version"] == 1
+    versions = await db.scalar(
+        select(func.count()).select_from(SceneVersion).where(SceneVersion.shot_id == shot["id"])
+    )
+    assert versions == 1  # 没采纳就没有新版本
+
+
+async def test_refine_job_keeps_original_when_edit_fails_validation(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    refine_llm.critiques = [
+        {
+            "score": 60,
+            "verdict": "v0",
+            "issues": [
+                {
+                    "severity": "major",
+                    "category": "readability",
+                    "element_id": None,
+                    "problem": "对比度不足",
+                    "suggestion": "加深",
+                }
+            ],
+        }
+    ]
+    refine_llm.invalid_edits = 3  # 3 次校验全部失败
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "succeeded"
+    steps = body["steps"]
+    assert steps[1]["status"] == "error" and steps[1]["attempts"] == 3
+    assert [item["status"] for item in steps] == ["ok", "error", "skipped", "skipped", "skipped"]
+    result = body["result"]
+    assert result["changed"] is False
+    assert "校验" in result["rounds"][0]["note"]
+    detail = (await client.get(f"/api/projects/{storyboarded_project['id']}")).json()
+    assert detail["shots"][0]["scene"] == shot["scene"]  # 原场景保留
+
+
+async def test_refine_job_keeps_original_when_score_does_not_improve(
+    client: AsyncClient,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    flat = {
+        "score": 60,
+        "verdict": "原地踏步",
+        "issues": [
+            {
+                "severity": "major",
+                "category": "readability",
+                "element_id": None,
+                "problem": "对比度不足",
+                "suggestion": "加深",
+            }
+        ],
+    }
+    refine_llm.critiques = [dict(flat), dict(flat), dict(flat)]  # 两轮复评都同分
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "succeeded"
+    assert [item["status"] for item in body["steps"]] == ["ok", "ok", "ok", "ok", "ok"]
+    assert not any(item.get("status") == "skipped" for item in body["steps"])
+    result = body["result"]
+    assert result["changed"] is False
+    assert (result["initial_score"], result["final_score"]) == (60, 60)
+    assert "未超过" in result["rounds"][0]["note"]
+    assert result["shot"]["scene_version"] == 1
+
+
+async def test_refine_job_with_single_round_counts_three_steps(
+    client: AsyncClient,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][1]
+    refine_llm.critiques = [{"score": 95, "verdict": "达标", "issues": []}]
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"], max_rounds=1)
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "succeeded"
+    assert (body["done"], body["total"]) == (3, 3)  # 2R+1 = 3
+    assert len(body["steps"]) == 3
+
+
+async def test_refine_cancel_without_adoption_leaves_scene_untouched(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    job_ref: dict[str, str] = {}
+
+    async def cancel_from_within() -> None:
+        await _cancel_from_db(job_ref["id"])
+        ai_jobs_service._handles[job_ref["id"]].request_cancel()
+
+    refine_llm.hold_critique_after = 0  # 初始评审停闸
+    refine_llm.on_critique_park = cancel_from_within
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    job_ref["id"] = job["id"]
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "cancelled"
+    assert [item["status"] for item in body["steps"]] == [
+        "cancelled",
+        "cancelled",
+        "cancelled",
+        "cancelled",
+        "cancelled",
+    ]
+    assert body["current_step"] is None
+    assert body["result"] is None  # 无采纳轮：result 按语义留空（契约②）
+    detail = (await client.get(f"/api/projects/{storyboarded_project['id']}")).json()
+    assert detail["shots"][0]["scene"] == shot["scene"]
+    versions = await db.scalar(
+        select(func.count()).select_from(SceneVersion).where(SceneVersion.shot_id == shot["id"])
+    )
+    assert versions == 1
+
+
+async def test_refine_cancel_after_adoption_backfills_best_version(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    job_ref: dict[str, str] = {}
+
+    async def cancel_from_within() -> None:
+        await _cancel_from_db(job_ref["id"])
+        ai_jobs_service._handles[job_ref["id"]].request_cancel()
+
+    refine_llm.critiques = [
+        {
+            "score": 60,
+            "verdict": "v0",
+            "issues": [
+                {
+                    "severity": "major",
+                    "category": "readability",
+                    "element_id": None,
+                    "problem": "对比度不足",
+                    "suggestion": "加深",
+                }
+            ],
+        },
+        {
+            "score": 88,
+            "verdict": "v1",
+            "issues": [
+                {
+                    "severity": "minor",
+                    "category": "readability",
+                    "element_id": None,
+                    "problem": "留白略多",
+                    "suggestion": "收紧",
+                }
+            ],
+        },
+    ]
+    refine_llm.hold_critique_after = 2  # 第 1 轮复评返回（88 分采纳）后，第 2 轮复评停闸
+    refine_llm.on_critique_park = cancel_from_within
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    job_ref["id"] = job["id"]
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "cancelled"
+    steps = body["steps"]
+    assert [item["status"] for item in steps] == ["ok", "ok", "ok", "ok", "cancelled"]
+
+    # 补写终态（契约②）：result 是完整 RefineOut 且含 shot，changed 恒 True
+    result = body["result"]
+    assert result["changed"] is True
+    assert (result["initial_score"], result["final_score"]) == (60, 88)
+    assert result["rounds"][0]["applied"] is True
+    assert result["shot"]["id"] == shot["id"]
+
+    detail = (await client.get(f"/api/projects/{storyboarded_project['id']}")).json()
+    refined = detail["shots"][0]
+    assert refined["scene_version"] == 2
+    assert refined["scene"] == result["shot"]["scene"]
+    versions = (
+        await db.execute(
+            select(SceneVersion)
+            .where(SceneVersion.shot_id == shot["id"])
+            .order_by(SceneVersion.version)
+        )
+    ).scalars()
+    versions = list(versions)
+    assert [version.source for version in versions] == ["ai", "ai_refine"]
+    assert versions[1].issues[-1]["final_score"] == 88  # 补写版本带截至中断的轨迹
+
+
+async def test_refine_llm_error_after_adoption_backfills_then_fails(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    refine_llm.critiques = [
+        {
+            "score": 60,
+            "verdict": "v0",
+            "issues": [
+                {
+                    "severity": "major",
+                    "category": "readability",
+                    "element_id": None,
+                    "problem": "对比度不足",
+                    "suggestion": "加深",
+                }
+            ],
+        },
+        {
+            "score": 88,
+            "verdict": "v1",
+            "issues": [
+                {
+                    "severity": "minor",
+                    "category": "readability",
+                    "element_id": None,
+                    "problem": "留白略多",
+                    "suggestion": "收紧",
+                }
+            ],
+        },
+    ]
+    refine_llm.critique_error_after = 2  # 第 1 轮复评返回（已采纳 88 分）后，第 2 轮复评断流
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "failed"
+    assert body["error_code"] == "llm_error"
+    assert "评审连接被重置" in body["error"]
+    assert [item["status"] for item in body["steps"]] == ["ok", "ok", "ok", "ok", "error"]
+    result = body["result"]
+    assert result["changed"] is True  # 已采纳轮先补写
+    assert (result["initial_score"], result["final_score"]) == (60, 88)
+    detail = (await client.get(f"/api/projects/{storyboarded_project['id']}")).json()
+    assert detail["shots"][0]["scene_version"] == 2
+
+
+async def test_refine_llm_error_without_adoption_has_empty_result(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    job_runner: None,
+    refine_llm: RefineFakeLLM,
+    fake_still_renderer: None,
+) -> None:
+    shot = storyboarded_project["shots"][0]
+    refine_llm.critique_error_after = 0  # 初始评审就断流
+    refine_llm.critique_error = LLMError("连接被重置")
+
+    job = await _start_refine_job(client, storyboarded_project["id"], shot["id"])
+    await _await_job(job["id"])
+
+    body = await _job_by_id(client, job["id"])
+    assert body["status"] == "failed"
+    assert body["error_code"] == "llm_error"
+    assert body["result"] is None
+    assert [item["status"] for item in body["steps"]] == [
+        "error",
+        "skipped",
+        "skipped",
+        "skipped",
+        "skipped",
+    ]
+    assert body["current_step"] is None
+    detail = (await client.get(f"/api/projects/{storyboarded_project['id']}")).json()
+    assert detail["shots"][0]["scene"] == shot["scene"]
+
+
+async def test_refine_job_is_mutually_exclusive_with_other_kinds(
+    client: AsyncClient,
+    db: AsyncSession,
+    storyboarded_project: dict,
+    paused_jobs: None,
+) -> None:
+    project_id = storyboarded_project["id"]
+    shot_id = storyboarded_project["shots"][0]["id"]
+    job = AiJob(
+        project_id=project_id,
+        kind="ai_refine",
+        status="running",
+        target_shot_id=shot_id,
+        detail={"request": {}},
+    )
+    db.add(job)
+    await db.flush()
+
+    # 唯一索引不分 kind：storyboard 任务发不进去
+    response = await client.post(f"/api/projects/{project_id}/ai-jobs", json={"kind": "storyboard"})
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "job_already_running"
+    assert detail["kind"] == "ai_refine"
+    assert detail["job_id"] == job.id
+
+    # 守卫（任务 8）：旧同步 ai-refine 与会写分镜的接口在任务期间 409
+    sync_refine = await client.post(f"/api/shots/{shot_id}/ai-refine", json={})
+    assert sync_refine.status_code == 409
+    assert sync_refine.json()["detail"]["code"] == "project_job_running"
+    storyboard_sync = await client.post(f"/api/projects/{project_id}/storyboard")
+    assert storyboard_sync.status_code == 409
