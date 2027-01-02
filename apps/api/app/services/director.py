@@ -109,6 +109,49 @@ class _Candidate:
     frames: list[StillFrame]
 
 
+# steps[] 里一步的类型（走查 #3 Part B §3）：固定次序的 2R+1 步——初始评审 +
+# 每轮修改、复评。这个字段名是前后端契约（PR 后端二定死），前端按它判断阶段。
+STEP_INITIAL_REVIEW = "initial_review"
+STEP_REVISE = "revise"
+STEP_RECHECK = "recheck"
+
+
+@dataclass
+class RefineEvent:
+    """refine_scene 的进度事件（长任务用）：回调只更新内存进度，不落库不等待。
+
+    kind：step_start（一步开始）、attempt（修改步校验重试）、step_end（一步结束，
+    评审步带 score、修改步带 attempts）、adopted（本轮复评超过最佳版本、候选被采纳，
+    candidate 是补写用的版本快照）。
+    """
+
+    kind: str
+    step: int
+    """steps[] 的索引（0 起）。"""
+    step_kind: str
+    round: int = 0
+    """轮次（1 起）；初始评审为 0。"""
+    status: str | None = None
+    """step_end 的结局：ok / error。"""
+    score: int | None = None
+    """step_end（评审步）的得分。"""
+    attempts: int = 0
+    """attempt / step_end（修改步）的校验重试序号或使用次数。"""
+    candidate: dict | None = None
+    """adopted 的版本快照：scene / layout / initial_score / score / verdict / issues / rounds。"""
+
+
+def _round_record(round_: RefineRound) -> dict:
+    """一轮的版本轨迹形态（键名 round）：场景版本的 issues 记录用，与 RefineOut 无关。"""
+    return {
+        "round": round_.index,
+        "score_before": round_.score_before,
+        "applied": round_.applied,
+        "note": round_.note,
+        "issues": round_.issues,
+    }
+
+
 def _parse_critique(data: dict) -> Critique:
     """容错解析评审输出：分数钳制到 0~100，问题条目只保留结构完整的，major 排在前面。"""
     try:
@@ -612,12 +655,15 @@ class Director:
         render_frames: FrameRenderer,
         accept: Callable[[dict], dict] | None = None,
         max_rounds: int | None = None,
+        on_event: Callable[[RefineEvent], None] | None = None,
     ) -> RefineResult:
         """视觉自检回路：评审 → 按问题修改 → 复评，最多 max_rounds 轮，达标即停。
 
         render_frames 把场景渲染成评审用静帧；accept 在复评前对候选场景施加约束（如回填锁定元素），
         抛出 ValueError 表示拒绝该候选。只保留评分最高的版本，评分没有提高时保留原场景；
         某轮复评没有超过最佳版本时，下一轮从最佳版本而不是该轮候选继续修改。
+        on_event 在每步开始、结束、校验重试与采纳时被同步调用（长任务据此上报进度；
+        回调只更新内存，不落库不等待——落库由调用方的调度循环做）。
         """
         review_kwargs = {
             "shot_id": shot_id,
@@ -626,6 +672,14 @@ class Director:
             "visual": visual,
             "duration": duration,
         }
+
+        def emit(kind: str, step: int, step_kind: str, round_: int = 0, **kwargs) -> None:
+            if on_event is not None:
+                on_event(
+                    RefineEvent(kind=kind, step=step, step_kind=step_kind, round=round_, **kwargs)
+                )
+
+        emit("step_start", 0, STEP_INITIAL_REVIEW)
         frames = await render_frames(scene)
         initial = best = current = _Candidate(
             scene,
@@ -633,6 +687,7 @@ class Director:
             await self.critique_scene(scene=scene, frames=frames, **review_kwargs),
             frames,
         )
+        emit("step_end", 0, STEP_INITIAL_REVIEW, status="ok", score=initial.critique.score)
         rounds: list[RefineRound] = []
         rounds_limit = max(1, max_rounds or self.settings.refine_max_rounds)
 
@@ -651,6 +706,7 @@ class Director:
                 )
                 break
 
+            emit("step_start", 2 * index - 1, STEP_REVISE, index)
             edited = await self.edit_scene(
                 scene=current.scene,
                 instruction=_refine_instruction(critique),
@@ -660,12 +716,27 @@ class Director:
                 locked_elements=locked_elements,
                 images=[frame.png for frame in current.frames],
                 system=prompts.REFINE_EDIT_SYSTEM,
+                on_attempt=(
+                    lambda attempt, step=2 * index - 1, round_=index: emit(
+                        "attempt", step, STEP_REVISE, round_, attempts=attempt
+                    )
+                )
+                if on_event is not None
+                else None,
             )
             if not edited.success:
                 logger.warning(
                     "视觉自检：第 %d 轮修改未通过校验：%s",
                     index,
                     [issue.message for issue in edited.issues][:3],
+                )
+                emit(
+                    "step_end",
+                    2 * index - 1,
+                    STEP_REVISE,
+                    index,
+                    status="error",
+                    attempts=edited.attempts,
                 )
                 rounds.append(
                     RefineRound(
@@ -685,6 +756,14 @@ class Director:
                     rejected = str(error)
             if rejected is not None:
                 logger.warning("视觉自检：第 %d 轮候选被拒绝：%s", index, rejected)
+                emit(
+                    "step_end",
+                    2 * index - 1,
+                    STEP_REVISE,
+                    index,
+                    status="error",
+                    attempts=edited.attempts,
+                )
                 rounds.append(
                     RefineRound(
                         index,
@@ -694,14 +773,20 @@ class Director:
                     )
                 )
                 break
+            emit(
+                "step_end", 2 * index - 1, STEP_REVISE, index, status="ok", attempts=edited.attempts
+            )
 
+            emit("step_start", 2 * index, STEP_RECHECK, index)
             frames = await render_frames(edited.scene)
             recritique = await self.critique_scene(
                 scene=edited.scene, frames=frames, **review_kwargs
             )
+            emit("step_end", 2 * index, STEP_RECHECK, index, status="ok", score=recritique.score)
             current = _Candidate(edited.scene, edited.layout, recritique, frames)
             note = f"已针对 {len(critique.issues)} 个问题修改，复评 {recritique.score} 分"
-            if recritique.score > best.critique.score:
+            improved = recritique.score > best.critique.score
+            if improved:
                 best = current
             else:
                 # 没有超过最佳版本：本轮结果不保留，下一轮从最佳版本继续，
@@ -711,6 +796,25 @@ class Director:
             rounds.append(
                 RefineRound(index, critique.score, critique.issues, applied=True, note=note)
             )
+            if improved and on_event is not None:
+                # 采纳即快照：调用方存住内存，取消 / 失败时把最后采纳的版本补写一次。
+                emit(
+                    "adopted",
+                    2 * index,
+                    STEP_RECHECK,
+                    index,
+                    candidate={
+                        "scene": best.scene,
+                        "layout": best.layout,
+                        "initial_score": initial.critique.score,
+                        "score": best.critique.score,
+                        "verdict": best.critique.verdict,
+                        "issues": best.critique.issues,
+                        # RefineRound 对象原样进快照：版本轨迹（round 键）与
+                        # RefineOut（index 键）各按自己的形态序列化。
+                        "rounds": list(rounds),
+                    },
+                )
 
         return RefineResult(
             scene=best.scene,

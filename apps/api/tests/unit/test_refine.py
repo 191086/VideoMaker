@@ -52,9 +52,12 @@ class ScriptedLLM:
 
     provider = "scripted"
 
-    def __init__(self, critiques: list[dict], *, edit: str = "bump") -> None:
+    def __init__(
+        self, critiques: list[dict], *, edit: str = "bump", invalid_edits: int = 0
+    ) -> None:
         self.critiques = list(critiques)
         self.edit_mode = edit
+        self.invalid_edits = invalid_edits
         self.edits = 0
         self.calls: list[dict] = []
 
@@ -63,7 +66,8 @@ class ScriptedLLM:
         if task == "critique":
             return self.critiques.pop(0)
         assert task == "edit"
-        if self.edit_mode == "invalid":
+        if self.edit_mode == "invalid" or self.invalid_edits > 0:
+            self.invalid_edits = max(0, self.invalid_edits - 1)
             return {"elements": []}
         self.edits += 1
         scene = copy.deepcopy(payload["scene"])
@@ -318,6 +322,116 @@ async def test_mock_director_converges_without_api_key() -> None:
     assert (result.initial_score, result.final_score) == (64, 91)
     assert [r.applied for r in result.rounds] == [True, False]
     assert validate_scene(result.scene).success
+
+
+# ---------------------------------------------------------------------------
+# 进度事件（长任务上报）：每步开始 / 结束、修改步重试、采纳快照
+# ---------------------------------------------------------------------------
+
+
+def _collect_events(director: Director, scene: dict, **kwargs):
+    events: list = []
+
+    async def run():
+        return await director.refine_scene(
+            scene=scene, render_frames=_renderer([]), **SHOT, on_event=events.append, **kwargs
+        )
+
+    return events, run
+
+
+async def test_refine_events_follow_step_sequence_with_adopted_snapshots() -> None:
+    llm = ScriptedLLM(
+        [
+            {"score": 60, "verdict": "v0", "issues": [_issue()]},
+            {"score": 88, "verdict": "v1", "issues": [_issue("minor", "留白略多")]},
+            {"score": 95, "verdict": "v2", "issues": []},
+        ]
+    )
+    events, run = _collect_events(_director(llm, rounds=2), _scene())
+    result = await run()
+
+    assert [(e.kind, e.step, e.step_kind, e.round) for e in events if e.kind == "step_start"] == [
+        ("step_start", 0, "initial_review", 0),
+        ("step_start", 1, "revise", 1),
+        ("step_start", 2, "recheck", 1),
+        ("step_start", 3, "revise", 2),
+        ("step_start", 4, "recheck", 2),
+    ]
+    ends = [(e.step, e.status, e.score, e.attempts) for e in events if e.kind == "step_end"]
+    assert ends == [
+        (0, "ok", 60, 0),  # 评审步带 score
+        (1, "ok", None, 1),  # 修改步带 attempts
+        (2, "ok", 88, 0),
+        (3, "ok", None, 1),
+        (4, "ok", 95, 0),
+    ]
+    # 每次复评超过最佳版本都发 adopted 快照：补写用的完整版本信息
+    adopted = [e for e in events if e.kind == "adopted"]
+    assert [e.round for e in adopted] == [1, 2]
+    assert [(e.candidate["score"], e.candidate["initial_score"]) for e in adopted] == [
+        (88, 60),
+        (95, 60),
+    ]
+    assert adopted[0].candidate["rounds"][0].applied is True  # 快照带 RefineRound 对象
+    assert adopted[0].candidate["scene"]["title"].endswith(" v1")
+    assert result.final_score == 95 and result.changed
+
+
+async def test_refine_events_stop_after_initial_threshold_with_no_adoption() -> None:
+    llm = ScriptedLLM([{"score": 92, "verdict": "达标", "issues": []}])
+    events, run = _collect_events(_director(llm), _scene())
+    result = await run()
+
+    assert [(e.kind, e.step) for e in events] == [("step_start", 0), ("step_end", 0)]
+    assert events[1].score == 92
+    assert not result.changed
+
+
+async def test_refine_events_report_validation_retries_and_error_end() -> None:
+    llm = ScriptedLLM(
+        [
+            {"score": 60, "verdict": "v0", "issues": [_issue()]},
+            {"score": 90, "verdict": "v1", "issues": []},
+        ],
+        invalid_edits=1,
+    )
+    events, run = _collect_events(_director(llm), _scene())
+    result = await run()
+
+    attempts = [e.attempts for e in events if e.kind == "attempt"]
+    assert attempts == [1]  # 第 1 次校验失败即将重试（最后一次失败不回调）
+    revise_end = next(e for e in events if e.kind == "step_end" and e.step == 1)
+    assert (revise_end.status, revise_end.attempts) == ("ok", 2)  # 第 2 次通过
+    assert result.changed and result.final_score == 90
+
+
+async def test_refine_events_mark_failing_revise_step_as_error() -> None:
+    llm = ScriptedLLM([{"score": 60, "verdict": "v0", "issues": [_issue()]}], edit="invalid")
+    events, run = _collect_events(_director(llm), _scene())
+    result = await run()
+
+    assert [(e.step, e.status, e.score, e.attempts) for e in events if e.kind == "step_end"] == [
+        (0, "ok", 60, 0),
+        (1, "error", None, 3),  # 3 次校验全失败：修改步 error，复评步不再开始
+    ]
+    assert not any(e.step == 2 for e in events)
+    assert not result.changed
+
+
+async def test_refine_events_mark_rejected_revise_step_as_error() -> None:
+    llm = ScriptedLLM([{"score": 60, "verdict": "v0", "issues": [_issue()]}])
+
+    def reject(candidate: dict) -> dict:
+        raise ValueError("修改与锁定的元素冲突")
+
+    events, run = _collect_events(_director(llm), _scene(), accept=reject)
+    result = await run()
+
+    end = next(e for e in events if e.kind == "step_end" and e.step == 1)
+    assert (end.status, end.attempts) == ("error", 1)
+    assert not any(e.kind == "adopted" for e in events)
+    assert not result.changed
 
 
 # ---------------------------------------------------------------------------

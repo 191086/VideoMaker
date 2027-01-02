@@ -1,9 +1,9 @@
-"""长任务机制（走查 #3）：API 进程内的后台任务与 storyboard runner。
+"""长任务机制（走查 #3）：API 进程内的后台任务与各 kind 的 runner。
 
-一套调度框架，每种 kind 注册一个 runner（storyboard / ai_refine / tts）。任务在
-调度循环里逐工作单元推进：每个单元完成就落库并更新进度，取消时立刻中断在途的
-LLM 调用，已完成的工作保留，再点生成只补剩余。不变量：数据库写入只发生在调度
-循环里，永远不会被取消打断——能被取消的协程里只有 LLM 调用。
+一套调度框架，每种 kind 注册一个 runner（storyboard / ai_refine；tts 在后续 PR
+接入）。任务在调度循环里逐工作单元推进：每个单元完成就落库并更新进度，取消时
+立刻中断在途的 LLM 调用，已完成的工作保留，再点生成只补剩余。不变量：数据库写入
+只发生在调度循环里，永远不会被取消打断——能被取消的协程里只有 LLM 调用。
 
 进度落库（ai_jobs 表）+ 进程内注册表（只用于「立刻中断」）+ 启动扫描兜底进程
 重启。接口契约与 render_jobs 同构，前端沿用导出的轮询模式。
@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -25,12 +27,25 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.review import has_errors
 from app.db.session import SessionLocal
-from app.models import AiJob, Project
-from app.schemas.api import AiJobCreate, AiJobOut, AiJobShotOut
+from app.models import AiJob, Project, Shot
+from app.schemas.api import AiJobCreate, AiJobOut, AiJobShotOut, ShotOut
+from app.schemas.scene import validate_scene
 from app.services import metrics as metrics_service
 from app.services import projects as projects_service
-from app.services.director import Director, SceneGenResult
+from app.services import render as render_service
+from app.services.director import (
+    STEP_INITIAL_REVIEW,
+    STEP_RECHECK,
+    STEP_REVISE,
+    Director,
+    RefineEvent,
+    RefineResult,
+    RefineRound,
+    SceneGenResult,
+    _round_record,
+)
 from app.services.llm import LLMError, get_llm
+from app.services.render import RenderError
 
 # 内部约定：projects_service 的 _review_shots / _scene_payload / _store_generated_scene
 # 是 projects 与 ai_jobs 共用的分镜管线实现（任务与同步路径必须同口径），改名需两处同步。
@@ -38,6 +53,7 @@ from app.services.llm import LLMError, get_llm
 logger = logging.getLogger(__name__)
 
 KIND_STORYBOARD = "storyboard"
+KIND_AI_REFINE = "ai_refine"
 
 STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
@@ -102,6 +118,92 @@ def shot_step_label(
     if attempt:
         label += f" · 第 {attempt}/{max_attempts} 次校验重试"
     return label
+
+
+def refine_steps(max_rounds: int) -> list[dict]:
+    """ai_refine 的 steps[] 明细骨架：固定次序的 2R+1 步（初始评审 + 每轮修改、复评）。
+
+    条目形态是前后端契约：step_kind（initial_review / revise / recheck，PR 后端二定死，
+    前端按它判断阶段）+ round + status；score / attempts 由进度事件补上。
+    """
+    steps = [{"step_kind": STEP_INITIAL_REVIEW, "round": 0, "status": "pending"}]
+    for round_index in range(1, max_rounds + 1):
+        steps.append({"step_kind": STEP_REVISE, "round": round_index, "status": "pending"})
+        steps.append({"step_kind": STEP_RECHECK, "round": round_index, "status": "pending"})
+    return steps
+
+
+def refine_step_label(
+    step_kind: str, round_index: int, *, attempt: int = 0, max_attempts: int = 3
+) -> str:
+    """进行中步骤的文案（设计 Part B §2）：AI 优化：第 1 轮修改（第 2/3 次校验重试）。"""
+    if step_kind == STEP_REVISE:
+        label = f"AI 优化：第 {round_index} 轮修改"
+        if attempt:
+            label += f"（第 {attempt}/{max_attempts} 次校验重试）"
+        return label
+    if step_kind == STEP_RECHECK:
+        return f"AI 优化：第 {round_index} 轮复评"
+    return "AI 优化：初始评审"
+
+
+def resolve_max_rounds(request: dict, default: int) -> int:
+    """评审轮数上限：请求显式给出优先，否则系统缺省；钳到 1..4（契约与 AiJobCreate 一致）。"""
+    raw = request.get("max_rounds")
+    if raw is None:
+        value = default
+    else:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = default
+    return max(1, min(4, value))
+
+
+def _shot_payload(shot: Shot) -> dict:
+    """分镜的接口形态（ShotOut），放进任务 result.shot：前端按它做可撤销并入。"""
+    return ShotOut.model_validate(shot).model_dump(mode="json")
+
+
+def refine_round_out(round_: RefineRound) -> dict:
+    """RefineOut.rounds 的条目形态（RefineRoundOut，键名 index）：与同步接口同构，
+    前端按 index 显示「第 N 轮」。版本轨迹的键名是 round（_round_record），不要混用。"""
+    return {
+        "index": round_.index,
+        "score_before": round_.score_before,
+        "issues": round_.issues,
+        "applied": round_.applied,
+        "note": round_.note,
+    }
+
+
+def refine_result_payload(result: RefineResult, shot: Shot) -> dict:
+    """正常结束的任务 result：与 RefineOut 同构（Part B §2.3），含完整 shot。"""
+    return {
+        "changed": result.changed,
+        "initial_score": result.initial_score,
+        "final_score": result.final_score,
+        "verdict": result.verdict,
+        "rounds": [refine_round_out(item) for item in result.rounds],
+        "remaining_issues": result.remaining_issues,
+        "shot": _shot_payload(shot),
+    }
+
+
+def refine_backfill_payload(snapshot: dict, shot: Shot) -> dict:
+    """补写终态（取消 / 失败但已有采纳轮）的任务 result：契约要求与 RefineOut 同构且含 shot。
+
+    快照来自 adopted 事件（截至中断时评分最高的版本）；rounds 停在已完成的部分。
+    """
+    return {
+        "changed": True,
+        "initial_score": int(snapshot["initial_score"]),
+        "final_score": int(snapshot["score"]),
+        "verdict": str(snapshot["verdict"]),
+        "rounds": [refine_round_out(item) for item in snapshot["rounds"]],
+        "remaining_issues": list(snapshot["issues"]),
+        "shot": _shot_payload(shot),
+    }
 
 
 def ai_job_out(job: AiJob, *, now: datetime | None = None) -> AiJobOut:
@@ -260,11 +362,16 @@ def _is_active_index_violation(error: IntegrityError) -> bool:
 async def start_ai_job(db, project_id: str, payload: AiJobCreate) -> AiJob:
     """发起任务：短事务插入 pending，登记调度协程后立即返回（202）。"""
     if payload.kind not in RUNNERS:
-        raise ValueError(f"AI 任务类型 {payload.kind} 暂未支持，目前只支持 {KIND_STORYBOARD}")
+        supported = "、".join(sorted(RUNNERS))
+        raise ValueError(f"AI 任务类型 {payload.kind} 暂未支持，目前支持：{supported}")
     if payload.kind == KIND_STORYBOARD:
         project = await projects_service.get_project(db, project_id, with_shots=True)
         if not project.shots:
             raise ValueError("还没有分镜脚本，请先生成脚本")
+    elif payload.kind == KIND_AI_REFINE:
+        shot = await projects_service.get_shot(db, str(payload.shot_id))
+        if not shot.scene:
+            raise ValueError("该分镜还没有场景，请先生成分镜")
     active = await find_active_job(db, project_id)
     if active is not None:
         raise JobConflictError(
@@ -275,7 +382,7 @@ async def start_ai_job(db, project_id: str, payload: AiJobCreate) -> AiJob:
     job = AiJob(
         project_id=project_id,
         kind=payload.kind,
-        target_shot_id=payload.shot_id if payload.kind == "ai_refine" else None,
+        target_shot_id=payload.shot_id if payload.kind == KIND_AI_REFINE else None,
         detail={"request": payload.to_request()},
     )
     db.add(job)
@@ -334,9 +441,11 @@ async def cancel_job(db, job_id: str) -> AiJob:
 
 
 async def interrupt_stale_jobs(db) -> int:
-    """把残留的 pending / running 任务置终态：已请求取消的置 cancelled（明细剩余镜
-    标 cancelled），其余 failed + interrupted（剩余镜标 skipped）——明细与终态一致，
-    前端照实显示「中断前完成了哪些镜」。部分唯一索引只约束进行中的行，置完终态即释放。"""
+    """把残留的 pending / running 任务置终态：已请求取消的置 cancelled（明细剩余条目
+    标 cancelled），其余 failed + interrupted（剩余条目标 skipped）——明细与终态一致，
+    前端照实显示「中断前完成了哪些镜」，并清掉进行中的步骤文案残影。补写候选在内存里，
+    进程重启已丢失，补写终态无从产生（result 保持空，前端按 interrupted 提示）。
+    部分唯一索引只约束进行中的行，置完终态即释放。"""
     stale = (await db.execute(select(AiJob).where(AiJob.status.in_(ACTIVE_STATUSES)))).scalars()
     jobs = list(stale)
     for job in jobs:
@@ -346,18 +455,22 @@ async def interrupt_stale_jobs(db) -> int:
             job.error_code = "interrupted"
             job.error = "服务重启导致任务中断；已完成的镜头已保留，可重新发起补齐剩余镜头"
         job.finished_at = func.now()
+        job.current_step = None
         detail = job.detail if isinstance(job.detail, dict) else {}
-        shots = detail.get("shots")
-        if isinstance(shots, list):
-            job.detail = {
-                **detail,
-                "shots": [
+        updated = False
+        new_detail = dict(detail)
+        for key in ("shots", "steps"):
+            items = detail.get(key)
+            if isinstance(items, list):
+                new_detail[key] = [
                     {**item, "status": "cancelled" if user_cancelled else "skipped"}
                     if isinstance(item, dict) and item.get("status") in DETAIL_ACTIVE
                     else item
-                    for item in shots
-                ],
-            }
+                    for item in items
+                ]
+                updated = True
+        if updated:
+            job.detail = new_detail
     await db.commit()
     return len(jobs)
 
@@ -808,4 +921,239 @@ async def _abort_cancelled(session: AsyncSession, job: AiJob, live: _Live) -> No
     await _finish(session, job.id, STATUS_CANCELLED)
 
 
-RUNNERS = {KIND_STORYBOARD: _run_storyboard}
+# ---------------------------------------------------------------------------
+# ai_refine runner：单镜的「评审 → 修改 → 复评」回路，2R+1 步
+# ---------------------------------------------------------------------------
+
+
+async def _run_ai_refine(session: AsyncSession, job: AiJob, handle: _JobHandle) -> None:
+    """单镜 AI 优化任务：整个 refine_scene 是一个可取消工作单元（LLM 调用可中断；
+    渲染静帧在线程里打断不了，子进程 120 秒自超时）。进度事件回调只改内存快照并置
+    wake，落库由这里统一做——数据库写入永远只发生在调度循环里。取消或 LLM 失败时，
+    已有采纳轮的把内存里最后采纳的版本补写一次（API 进程重启则内存丢失、无从补写）。
+    """
+    request = dict((job.detail or {}).get("request") or {})
+    max_rounds = resolve_max_rounds(request, get_settings().refine_max_rounds)
+    max_attempts = max(1, get_settings().llm_max_repair_attempts)
+
+    shot = await session.get(Shot, job.target_shot_id)
+    if shot is None or shot.project_id != job.project_id:  # 防御：发起入口已按项目校验过
+        raise _TaskFailure(code=ERROR_INTERNAL, message="目标分镜不存在，任务中止")
+    if not shot.scene:
+        raise _TaskFailure(code=ERROR_INTERNAL, message="该分镜还没有场景，任务中止")
+
+    director = Director(get_llm())
+    locked = {str(item) for item in (shot.locked_elements or [])}
+    base_props = {"subtitles": shot.subtitles or [], "narrationCues": shot.narration_cues or []}
+    tmp_dir = render_service.renders_root() / "tmp" / "refine" / f"{shot.id}-{uuid.uuid4().hex[:8]}"
+
+    live = _Live(
+        phase="refine",
+        total=1 + 2 * max_rounds,
+        steps=refine_steps(max_rounds),
+        request=request,
+    )
+    adopted: dict | None = None
+
+    def accept(candidate: dict) -> dict:
+        # 与 ai_edit_scene / 同步 ai_refine_shot 相同的锁定语义：回填后不合法就拒绝候选。
+        merged = validate_scene(
+            projects_service._apply_locked_elements(shot.scene, candidate, locked)
+        )
+        if not merged.success:
+            raise ValueError("修改与锁定的元素冲突")
+        return merged.scene
+
+    def on_event(event: RefineEvent) -> None:
+        nonlocal adopted
+        item = live.steps[event.step]
+        if event.kind == "step_start":
+            item["status"] = "running"
+            live.current_step = refine_step_label(event.step_kind, event.round)
+        elif event.kind == "attempt":
+            item["attempts"] = event.attempts
+            live.current_step = refine_step_label(
+                event.step_kind, event.round, attempt=event.attempts, max_attempts=max_attempts
+            )
+            logger.info(
+                "AI 任务 %s 优化「%s」第 %d 轮修改：第 %d 次校验未通过，开始重试",
+                job.id,
+                shot.title,
+                event.round,
+                event.attempts,
+            )
+        elif event.kind == "step_end":
+            item["status"] = event.status
+            if event.score is not None:
+                item["score"] = event.score
+            if event.attempts:
+                item["attempts"] = event.attempts
+            live.done += 1
+            live.current_step = None
+        elif event.kind == "adopted":
+            adopted = event.candidate
+            logger.info(
+                "AI 任务 %s 优化「%s」第 %d 轮采纳候选（%d → %d 分）",
+                job.id,
+                shot.title,
+                event.round,
+                event.candidate["initial_score"],
+                event.candidate["score"],
+            )
+        handle.wake.set()
+
+    async def persist() -> None:
+        job.progress = progress_ratio(live.done, live.total)
+        job.current_step = live.current_step
+        job.detail = live.detail()
+        await session.commit()
+
+    async def settle(*, running_to: str, pending_to: str) -> None:
+        """明细收尾：没到终态的步骤按结局标记，与任务终态一致，不留 running 残影。"""
+        for item in live.steps:
+            if item["status"] == "running":
+                item["status"] = running_to
+            elif item["status"] == "pending":
+                item["status"] = pending_to
+        live.current_step = None
+        await persist()
+
+    async def backfill() -> dict | None:
+        """已有采纳轮时把内存里最后采纳的版本补写一次（同正常结束的一个场景版本）。"""
+        nonlocal adopted
+        if adopted is None:
+            return None
+        snapshot = adopted
+        adopted = None
+        await projects_service._apply_refine_result(
+            session,
+            shot,
+            scene=snapshot["scene"],
+            layout=snapshot["layout"],
+            trace=[
+                *[_round_record(item) for item in snapshot["rounds"]],
+                {
+                    "final_score": snapshot["score"],
+                    "verdict": snapshot["verdict"],
+                    "issues": snapshot["issues"],
+                },
+            ],
+        )
+        logger.info(
+            "AI 任务 %s 优化「%s」补写最后采纳的版本（%d → %d 分）",
+            job.id,
+            shot.title,
+            snapshot["initial_score"],
+            snapshot["score"],
+        )
+        return refine_backfill_payload(snapshot, shot)
+
+    unit: asyncio.Future | None = None
+    try:
+        await persist()  # 初始明细（steps 全 pending）先可见
+        cancelled = handle.cancel_event.is_set()
+        result: RefineResult | None = None
+        if not cancelled:
+            unit = asyncio.ensure_future(
+                director.refine_scene(
+                    scene=shot.scene,
+                    shot_id=shot.id,
+                    shot_title=shot.title,
+                    narration=shot.narration,
+                    visual=shot.visual,
+                    duration=shot.duration,
+                    locked_elements=sorted(locked),
+                    render_frames=lambda candidate: projects_service._render_critique_frames(
+                        candidate, base_props, tmp_dir
+                    ),
+                    accept=accept,
+                    max_rounds=max_rounds,
+                    on_event=on_event,
+                )
+            )
+            handle.units.add(unit)
+            while True:
+                waiter = asyncio.ensure_future(handle.wake.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {unit, waiter}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    waiter.cancel()
+                if handle.wake.is_set():
+                    handle.wake.clear()
+                    await persist()
+                if unit in done:
+                    # unit.result() 会把单元里的 LLMError / RenderError 重抛给下面的 except；
+                    # 单元被取消则走取消收尾，调度循环不受取消影响。
+                    cancelled = unit.cancelled()
+                    if not cancelled:
+                        result = unit.result()
+                    break
+
+        if cancelled:
+            backfilled = await backfill()
+            await settle(running_to="cancelled", pending_to="cancelled")
+            await _finish(session, job.id, STATUS_CANCELLED, result=backfilled)
+            return
+
+        assert result is not None  # 非取消路径必带结果（单元异常已重抛）
+        # 提前结束（达标 / 无可执行问题 / 修改未过校验 / 锁定冲突）：余步标 skipped。
+        await settle(running_to="error", pending_to="skipped")
+        live.phase = "finalize"
+        await persist()
+        if result.changed:
+            # 正常结束照现方式写一次（带 manim 的片段在这里渲染回填，失败即任务失败）。
+            try:
+                await projects_service._apply_refine_result(
+                    session,
+                    shot,
+                    scene=result.scene,
+                    layout=result.layout,
+                    trace=projects_service._refine_trace(result),
+                )
+            except Exception as error:
+                raise _TaskFailure(
+                    code=ERROR_INTERNAL, message=f"写入优化结果失败：{error}"
+                ) from error
+        live.done = live.total
+        await persist()
+        await _finish(session, job.id, STATUS_SUCCEEDED, result=refine_result_payload(result, shot))
+    except asyncio.CancelledError:
+        # 进程关闭的整任务取消：排空在途单元（不留孤儿协程）后上抛，终态由关闭钩子兜底。
+        handle.request_cancel()
+        if unit is not None and not unit.done():
+            unit.cancel()
+            await asyncio.gather(unit, return_exceptions=True)
+        raise
+    except LLMError as error:
+        # LLM 网络错误 / 断流：已采纳轮先补写，再置失败（明细：失败步 error，余步 skipped）。
+        backfilled = await backfill()
+        await settle(running_to="error", pending_to="skipped")
+        raise _TaskFailure(code="llm_error", message=str(error), result=backfilled) from error
+    except RenderError as error:
+        # 评审静帧渲染失败（bundle 缺失等）：无采纳补写口径，按内部错误置失败。
+        await settle(running_to="error", pending_to="skipped")
+        raise _TaskFailure(code=ERROR_INTERNAL, message=f"评审静帧渲染失败：{error}") from error
+    except _TaskFailure:
+        raise
+    except Exception:
+        # 调度器自身异常退出：排空在途单元（不留孤儿协程烧 token），明细尽力收成与
+        # 终态一致，随后按 internal_error 置终态（_run_job 的通用兜底）。
+        logger.exception("AI 任务 %s 优化调度异常退出，排空在途单元并收尾明细", job.id)
+        handle.request_cancel()
+        if unit is not None and not unit.done():
+            unit.cancel()
+            await asyncio.gather(unit, return_exceptions=True)
+        try:
+            await settle(running_to="skipped", pending_to="skipped")
+        except Exception:
+            logger.warning("AI 任务 %s 明细收尾失败，由终态置写与启动扫描兜底", job.id)
+        raise
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        if unit is not None:
+            handle.units.discard(unit)
+
+
+RUNNERS = {KIND_STORYBOARD: _run_storyboard, KIND_AI_REFINE: _run_ai_refine}

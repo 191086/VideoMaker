@@ -9,7 +9,17 @@ from sqlalchemy.exc import IntegrityError
 from app.models import AiJob
 from app.schemas.api import AiJobCreate
 from app.services import ai_jobs as ai_jobs_service
-from app.services.ai_jobs import ai_job_out, progress_ratio, shot_step_label
+from app.services.ai_jobs import (
+    ai_job_out,
+    progress_ratio,
+    refine_backfill_payload,
+    refine_result_payload,
+    refine_step_label,
+    refine_steps,
+    resolve_max_rounds,
+    shot_step_label,
+)
+from app.services.director import RefineResult, RefineRound
 
 
 def test_progress_ratio_counts_completed_over_total() -> None:
@@ -30,6 +40,157 @@ def test_shot_step_label_shows_shot_and_title() -> None:
 def test_shot_step_label_appends_validation_retry() -> None:
     label = shot_step_label(4, 8, "核心原理", attempt=2, max_attempts=3)
     assert label == "生成分镜 4/8：核心原理 · 第 2/3 次校验重试"
+
+
+# ---------------------------------------------------------------------------
+# ai_refine：步骤骨架、步骤文案、max_rounds 解析与 result 组装（纯逻辑）
+# ---------------------------------------------------------------------------
+
+
+def test_refine_steps_is_two_r_plus_one_fixed_order() -> None:
+    steps = refine_steps(2)
+
+    assert len(steps) == 5  # 初始评审 + 每轮修改、复评
+    assert [item["step_kind"] for item in steps] == [
+        "initial_review",
+        "revise",
+        "recheck",
+        "revise",
+        "recheck",
+    ]
+    assert [item["round"] for item in steps] == [0, 1, 1, 2, 2]
+    assert all(item["status"] == "pending" for item in steps)
+
+
+def test_refine_step_label_covers_three_kinds_and_retry() -> None:
+    assert refine_step_label("initial_review", 0) == "AI 优化：初始评审"
+    assert refine_step_label("revise", 1) == "AI 优化：第 1 轮修改"
+    assert refine_step_label("recheck", 1) == "AI 优化：第 1 轮复评"
+    # 设计 Part B §2 的示例文案：修改步带校验重试
+    assert (
+        refine_step_label("revise", 1, attempt=2, max_attempts=3)
+        == "AI 优化：第 1 轮修改（第 2/3 次校验重试）"
+    )
+
+
+def test_resolve_max_rounds_clamps_to_contract_range() -> None:
+    assert resolve_max_rounds({}, 2) == 2  # 缺省走系统设置（默认 2）
+    assert resolve_max_rounds({"max_rounds": 3}, 2) == 3
+    assert resolve_max_rounds({"max_rounds": 0}, 2) == 1  # 契约 1..4，出界钳回
+    assert resolve_max_rounds({"max_rounds": 9}, 2) == 4
+    assert resolve_max_rounds({"max_rounds": "abc"}, 2) == 2  # 历史数据里的垃圾值回缺省
+
+
+def _refine_result() -> RefineResult:
+    issue = {"severity": "major", "problem": "文字压在曲线上"}
+    rounds = [
+        RefineRound(
+            index=1,
+            score_before=60,
+            issues=[issue],
+            applied=True,
+            note="已针对 1 个问题修改，复评 88 分",
+        )
+    ]
+    return RefineResult(
+        scene={"scene_id": "s1"},
+        layout=None,
+        changed=True,
+        initial_score=60,
+        final_score=88,
+        verdict="更好",
+        rounds=rounds,
+        remaining_issues=[issue],
+    )
+
+
+def test_refine_result_payload_matches_refine_out_shape() -> None:
+    shot = SimpleNamespace(
+        id="s1",
+        project_id="p1",
+        order_index=0,
+        title="梯度下降",
+        narration="n",
+        visual="v",
+        key_message=None,
+        transition=None,
+        components=None,
+        duration=8.0,
+        scene={},
+        layout=None,
+        locked_elements=None,
+        scene_version=2,
+        dsl_status="ok",
+        dsl_errors=None,
+        has_audio=False,
+        audio_duration=None,
+        voice=None,
+        voice_style=None,
+        voice_rate=None,
+        subtitles=None,
+        narration_cues=None,
+        updated_at=datetime(2026, 12, 31, tzinfo=UTC),
+    )
+
+    payload = refine_result_payload(_refine_result(), shot)  # type: ignore[arg-type]
+
+    assert payload["changed"] is True
+    assert (payload["initial_score"], payload["final_score"]) == (60, 88)
+    assert payload["verdict"] == "更好"
+    assert payload["rounds"][0]["index"] == 1 and payload["rounds"][0]["applied"] is True
+    assert payload["remaining_issues"][0]["problem"] == "文字压在曲线上"
+    assert payload["shot"]["id"] == "s1"
+    assert payload["shot"]["scene_version"] == 2  # 补写终态靠它做可撤销并入
+
+
+def test_refine_backfill_payload_keeps_full_refine_out_shape() -> None:
+    snapshot = {
+        "scene": {"scene_id": "s1"},
+        "layout": None,
+        "initial_score": 60,
+        "score": 88,
+        "verdict": "更好",
+        "issues": [{"severity": "minor", "problem": "留白略多"}],
+        # adopted 快照带的是 RefineRound 对象（由 _round_record / refine_round_out 各自序列化）
+        "rounds": [RefineRound(index=1, score_before=60, issues=[], applied=True, note="n")],
+    }
+    shot = SimpleNamespace(
+        id="s1",
+        scene_version=3,
+        project_id="p1",
+        order_index=0,
+        title="梯度下降",
+        narration="n",
+        visual="v",
+        key_message=None,
+        transition=None,
+        components=None,
+        duration=8.0,
+        scene={},
+        layout=None,
+        locked_elements=None,
+        dsl_status="ok",
+        dsl_errors=None,
+        has_audio=False,
+        audio_duration=None,
+        voice=None,
+        voice_style=None,
+        voice_rate=None,
+        subtitles=None,
+        narration_cues=None,
+        updated_at=datetime(2026, 12, 31, tzinfo=UTC),
+    )
+
+    payload = refine_backfill_payload(snapshot, shot)  # type: ignore[arg-type]
+
+    # 契约②：补写终态的 result 必须是完整 RefineOut（尤其 shot），changed 恒为 True
+    assert payload["changed"] is True
+    assert (payload["initial_score"], payload["final_score"]) == (60, 88)
+    assert payload["rounds"] == [
+        {"index": 1, "score_before": 60, "issues": [], "applied": True, "note": "n"}
+    ]
+    assert payload["remaining_issues"] == snapshot["issues"]
+    assert payload["shot"]["id"] == "s1"
 
 
 def _job(**overrides) -> AiJob:

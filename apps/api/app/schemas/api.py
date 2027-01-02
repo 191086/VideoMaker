@@ -558,8 +558,7 @@ class RenderJobOut(_ORM):
 class AiJobCreate(BaseModel):
     """发起 AI 任务。请求体按 kind 区分（设计文档 Part B §2.3）。
 
-    首期只实现 storyboard 的真实执行；ai_refine / tts 的 runner 在后续 PR 接入，
-    提前发起会得到 400。
+    storyboard 与 ai_refine 已接入 runner；tts 在后续 PR 接入，提前发起会得到 400。
     """
 
     kind: Literal["storyboard", "ai_refine", "tts"]
